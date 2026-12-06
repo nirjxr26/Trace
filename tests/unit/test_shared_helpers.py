@@ -60,7 +60,9 @@ def test_update_lifecycle_has_one_history_recorder() -> None:
 
     src = _source(lifecycle_mod)
     assert src.count("UpdateResultDto(") == 1, "only _record may build the DTO; run()/_run_locked must delegate"
-    assert src.count("self._record(") == 8, "7 call sites plus the definition"
+    failure_src = inspect.getsource(lifecycle_mod.UpdateLifecycle._record_failure)
+    assert "self._record(" in failure_src, "the failure path must delegate to _record"
+    assert "UpdateResultDto(" not in failure_src, "the failure path must not build its own DTO"
 
 
 def test_update_lifecycle_record_fills_the_invariant_fields() -> None:
