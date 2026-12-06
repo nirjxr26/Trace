@@ -875,3 +875,17 @@ async def test_an_error_toast_with_sqlalchemy_text_does_not_crash_the_console(
         notes = list(app._notifications)
         assert any("only moves forward" in n.message for n in notes), notes
         assert all(n.markup is False for n in notes), notes
+
+
+async def test_copy_to_clipboard_notifies_text_copied(
+    seeded_manager: DatabaseSessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = TraceApp(seeded_manager)
+    async with app.run_test():
+        notices: list[tuple[str, dict]] = []
+        monkeypatch.setattr(app, "notify", lambda message, **kwargs: notices.append((message, kwargs)))
+        app.copy_to_clipboard("2026-CR-0001")
+        assert app.clipboard == "2026-CR-0001"
+        assert notices == [("Text copied !!", {"timeout": 2})]
+        app.copy_to_clipboard("")
+        assert notices == [("Text copied !!", {"timeout": 2})]

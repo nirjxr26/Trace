@@ -35,6 +35,7 @@ class StatusModal(_BaseModal, ModalScreen[None]):
     StatusModal { align: center middle; }
     #status-title { width: 1fr; color: $accent; padding-left: 1; }
     #status-detail { height: auto; color: $muted; padding-left: 1; display: none; }
+    #palette-box { width: 48; }
     .cmd-value { width: auto; max-width: 32; text-align: right; color: $muted; }
     """
     )
@@ -108,9 +109,11 @@ class StatusModal(_BaseModal, ModalScreen[None]):
         self.app.run_worker(self._load_all(), name="status-all")
 
     def _set_value(self, row_id: str, value: str | Text) -> None:
+        from textual.css.query import NoMatches
+
         try:
             self.query_one(f"#{row_id} .cmd-value", Static).update(value)
-        except Exception:
+        except NoMatches:
             pass
 
     @staticmethod
@@ -165,10 +168,10 @@ class StatusModal(_BaseModal, ModalScreen[None]):
         if event.item is None:
             return
         if event.item.id == "row-updates":
-            self._open_detail("updates", "Settings", CHECKING_UPDATES)
+            self._open_detail("updates", "Update", CHECKING_UPDATES)
             self.app.run_worker(self._load_updates(), name="status-updates")
         elif event.item.id == "row-system":
-            self._open_detail("system", "Settings", CHECKING)
+            self._open_detail("system", "System status", CHECKING)
             self.app.run_worker(self._load_health(), name="status-health")
 
     def _open_detail(self, name: str, title: str, detail: str) -> None:
@@ -227,7 +230,7 @@ class StatusModal(_BaseModal, ModalScreen[None]):
             return
         body = Text()
         for name, _, passed in rows:
-            body.append(f"{name:<28}")
+            body.append(f"{name:<37}")
             body.append("PASS" if passed else "FAIL", style=DOT_OK if passed else DOT_BAD)
             body.append("\n")
         self.call_later(self._update_detail, body)

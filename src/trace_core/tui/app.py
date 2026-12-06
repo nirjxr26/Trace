@@ -55,7 +55,7 @@ class TraceApp(App[None]):
         Binding("2", "tab('devices')", "Devices"),
         Binding("3", "tab('imaging')", "Imaging"),
         Binding("4", "tab('audit')", "Audit"),
-        Binding("5", "tab('settings')", "Settings"),
+        Binding("5", "status", "Settings"),
         Binding("left", "prev_tab", "Prev tab", show=False),
         Binding("right", "next_tab", "Next tab", show=False),
         Binding("r", "refresh", "Refresh", show=False),
@@ -86,6 +86,11 @@ class TraceApp(App[None]):
         markup: bool = False,
     ) -> None:
         super().notify(message, title=title, severity=severity, timeout=timeout, markup=markup)
+
+    def copy_to_clipboard(self, text: str) -> None:
+        super().copy_to_clipboard(text)
+        if text:
+            self.notify("Text copied !!", timeout=2)
 
     def compose(self) -> ComposeResult:
         from trace_core.tui.screens.audit import AuditView
@@ -132,6 +137,11 @@ class TraceApp(App[None]):
         if callable(refresh):
             refresh()
 
+    def action_status(self) -> None:
+        from trace_core.tui.status import StatusModal
+
+        self.push_screen(StatusModal(self._session_manager))
+
     def action_palette(self) -> None:
         from trace_core.tui.palette import PaletteModal
 
@@ -145,10 +155,8 @@ class TraceApp(App[None]):
         from trace_core.tui.palette import command_scope
 
         command = resolve_palette_command(command)
-        if command == "app-status":
-            from trace_core.tui.status import StatusModal
-
-            self.push_screen(StatusModal(self._session_manager))
+        if command in ("app-status", "tab-settings"):
+            self.action_status()
             return
         tabs = self.query_one(TabbedContent)
         if command.startswith("tab-"):
@@ -202,10 +210,12 @@ class TraceApp(App[None]):
 
     def current_view(self) -> object | None:
         """Active tab's view widget, if it exposes refresh_data."""
+        from textual.css.query import NoMatches
+
         try:
             pane = self.query_one(TabbedContent).active_pane
             return pane.query_one("*") if pane is not None else None
-        except Exception:
+        except NoMatches:
             return None
 
 

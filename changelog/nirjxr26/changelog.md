@@ -5847,3 +5847,18 @@ irjxr26, which would imply changelog/nirjxr26/. Appended to the existing changel
 - Summary: Release v0.6.1. Bump version in project metadata, README, settings, lockfile, and sample tool version. Includes the installer and updater hardening fallback paths, semantic update exit codes, read-only trust-key binding, locked self-heal, version pointer grammar, and the storage ACL repair command. Replace the fixed 80-pause wait in the imaging UI acquisition test with a 30-second deadline: a cold imaging worker took 14.4 seconds and outlived the old window. Align the lockfile mcp requirement with the existing pyproject constraint.
 - Files: README.md, pyproject.toml, uv.lock, src/trace_core/__init__.py, src/trace_core/core/settings.py, src/trace_core/tui/screens/imaging.py, tests/unit/test_imaging_blocker_mode.py, tests/unit/test_imaging_ui.py, changelog/nirjxr26/changelog.md.
 - Verification: ruff format --check ., ruff check ., mypy --platform linux src tests passed; full suite 1796 passed, 21 skipped.
+
+## 2026-12-05
+- Summary: Show a "Text copied" toast after copying selected text in the TUI. Override TraceApp.copy_to_clipboard to notify on non-empty copies; all copy paths (mouse selection via screen.copy_text, Input/TextArea copy/cut) funnel through it.
+- Files: src/trace_core/tui/app.py, tests/unit/test_tui.py, changelog/nirjxr26/changelog.md.
+- Verification: pytest tests/unit/test_tui.py::test_copy_to_clipboard_notifies_text_copied -q; ruff format --check, ruff check, mypy on touched files.
+
+## 2026-12-05
+- Summary: Narrow the Settings status popup (width 56 to 48, StatusModal CSS only, palette unchanged), right-align PASS/FAIL detail rows to the popup inner edge under esc, retitle drill-in views to Update and System status, and show the Text copied !! toast for 2 seconds.
+- Files: src/trace_core/tui/status.py, src/trace_core/tui/app.py, tests/unit/test_tui.py, tests/unit/test_tui_status.py, changelog/nirjxr26/changelog.md.
+- Verification: not run per instruction; tests updated and run at push time.
+
+## 2026-12-06
+- Summary: Fix repo drift and dead code. Docs: STATUS.md (v0.6.1, 1796 tests, 28 migrations, shipped Devices/Imaging/MCP), system-design.md (9 packages, 25,130 lines, 28 migrations, deferred MCP HTTP/OAuth), README install pins v0.3.6 to v0.6.1 and TUI tab list, specs for installers (real flags, no root check, 55 contract tests), updates (removed update history) and TUI (4 tabs, Settings popup). Code: key 5 and palette tab-settings open the shipped StatusModal; delete unmounted SettingsView; narrow broad excepts in TraceApp.current_view and StatusModal._set_value to NoMatches. Tests: key 5 popup test, audit pagination tab switch uses key 1.
+- Files: README.md, docs/STATUS.md, docs/architecture/system-design.md, docs/specs/installers.md, docs/specs/updates.md, docs/specs/tui.md, src/trace_core/tui/app.py, src/trace_core/tui/status.py, src/trace_core/tui/screens/settings.py (deleted), tests/unit/test_tui_status.py, tests/unit/test_audit_pagination.py, tests/updates/test_tui_updates.py, tests/unit/test_shared_helpers.py, changelog/nirjxr26/changelog.md.
+- Verification: ruff format --check, ruff check, mypy pass. Full suite first run: 6 failures from the deleted SettingsView and the renamed Update title; both test files fixed and pass (42 passed), full mypy clean (281 files). Full suite rerun pending.

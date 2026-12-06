@@ -503,7 +503,7 @@ async def test_audit_view_detail_is_not_refetched_when_the_tab_is_revisited(
         await pilot.pause()
         with _selects(session_manager) as seen:
             for _ in range(2):
-                await pilot.press("5")
+                await pilot.press("1")
                 await pilot.pause()
                 await pilot.press("4")
                 await pilot.pause()
