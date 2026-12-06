@@ -55,6 +55,19 @@ def _source(module) -> str:  # type: ignore[no-untyped-def]
     return inspect.getsource(module)
 
 
+def test_logging_survives_a_closed_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+    import sys
+
+    from trace_core.core import logging as trace_logging
+
+    closed = io.StringIO()
+    closed.close()
+    monkeypatch.setattr(sys, "stderr", closed)
+    trace_logging.configure_logging()
+    trace_logging.get_logger().info("still writes")
+
+
 def test_update_lifecycle_has_one_history_recorder() -> None:
     from trace_core.updates import lifecycle as lifecycle_mod
 

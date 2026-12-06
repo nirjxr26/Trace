@@ -2,14 +2,36 @@
 
 from __future__ import annotations
 
+import io
 import sys
-from typing import Any
+from typing import Any, TextIO, cast
+
+
+class _CurrentStderr(io.TextIOBase):
+    """Write to the current sys.stderr and never raise.
+
+    structlog's PrintLoggerFactory captures the stream it is given. A runner or
+    caller that replaces sys.stderr can leave that captured stream closed, and a
+    log call then raised ValueError in the middle of an operation.
+    """
+
+    def write(self, text: str) -> int:
+        try:
+            return sys.stderr.write(text)
+        except (OSError, ValueError):
+            return 0
+
+    def flush(self) -> None:
+        try:
+            sys.stderr.flush()
+        except (OSError, ValueError):
+            pass
 
 
 def configure_logging() -> None:
     import structlog
 
-    structlog.configure(logger_factory=structlog.PrintLoggerFactory(file=sys.stderr))
+    structlog.configure(logger_factory=structlog.PrintLoggerFactory(file=cast(TextIO, _CurrentStderr())))
 
 
 def get_logger() -> Any:

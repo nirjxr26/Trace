@@ -5854,6 +5854,11 @@ irjxr26, which would imply changelog/nirjxr26/. Appended to the existing changel
 - Verification: pytest tests/unit/test_tui.py::test_copy_to_clipboard_notifies_text_copied -q; ruff format --check, ruff check, mypy on touched files.
 
 ## 2026-12-06
+- Summary: Make structured logging write to the current sys.stderr and never raise. A captured stream closed by a test runner made log calls raise ValueError mid-operation, which surfaced as intermittent MCP INTERNAL errors and a migration test failure. The stderr binding test now asserts output behavior instead of the factory's private file attribute.
+- Files: src/trace_core/core/logging.py, tests/unit/test_shared_helpers.py, tests/updates/test_cache_invalidate.py, changelog/nirjxr26/changelog.md.
+- Verification: closed-stderr regression test passes; ruff and mypy clean; full suite 1799 passed, 21 skipped.
+
+## 2026-12-06
 - Summary: Merge the duplicated FAILED-history blocks in the update runner into one _record_failure helper shared by the exception and interruption paths.
 - Files: src/trace_core/updates/lifecycle.py, changelog/nirjxr26/changelog.md.
 - Verification: ruff and mypy clean on the file; 61 update lifecycle/recovery tests passed; full suite green before push.
