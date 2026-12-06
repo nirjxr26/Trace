@@ -6,14 +6,13 @@ operator-provided path — never in the DB, source, exports, or anchors.
 
 import hashlib
 import hmac
-import re
 
 from trace_core.core.errors import ApplicationError
+from trace_core.core.keyid import KEY_PREFIX, KEY_SUFFIX_RE, key_id_for_pubkey
 from trace_core.core.settings import DEV_SECRET_SENTINEL
 
 HMAC_KEY_ID = "hmac-v1"
-ED25519_PREFIX = "ed25519:"
-_KEY_SUFFIX_RE = re.compile(r"^[0-9a-f]{16}$")
+ED25519_PREFIX = KEY_PREFIX
 _KEYSTORE_UNAVAILABLE_MESSAGE = (
     "Ledger signing key {key_id} unavailable in keystore; case writes are paused until it is restored."
 )
@@ -86,9 +85,7 @@ def active_key_id() -> str:
     if not raw:
         return HMAC_KEY_ID
     first = raw.split()[0]
-    if first == HMAC_KEY_ID or (
-        first.startswith(ED25519_PREFIX) and _KEY_SUFFIX_RE.match(first[len(ED25519_PREFIX) :])
-    ):
+    if first == HMAC_KEY_ID or (first.startswith(ED25519_PREFIX) and KEY_SUFFIX_RE.match(first[len(ED25519_PREFIX) :])):
         return first
     _warn_pointer("Ignoring malformed signing-key pointer; using HMAC envelope.", raw[:64])
     return HMAC_KEY_ID
@@ -115,7 +112,7 @@ def init_key(label: str = "default") -> str:
         encoding=serialization.Encoding.Raw,
         format=serialization.PublicFormat.Raw,
     )
-    key_id = f"{ED25519_PREFIX}{hashlib.sha256(raw_pub).hexdigest()[:16]}"
+    key_id = key_id_for_pubkey(raw_pub)
     priv_path = _keystore_dir() / f"{key_id[len(ED25519_PREFIX) :]}.key"
     pub_path = _keystore_dir() / f"{key_id[len(ED25519_PREFIX) :]}.pub"
     # H-51: key files went out unsynced and in the wrong order, so a crash after the
@@ -186,7 +183,7 @@ def _key_file(suffix: str, ext: str):  # type: ignore[no-untyped-def]
     """
     from trace_core.core.fs import check_contained
 
-    if not _KEY_SUFFIX_RE.match(suffix):
+    if not KEY_SUFFIX_RE.match(suffix):
         raise ValueError(f"Refusing malformed signing key id suffix: {suffix!r}")
     root = _keystore_dir()
     return check_contained(root / f"{suffix}.{ext}", root, what="signing key")

@@ -1,34 +1,34 @@
-import base64
 import hashlib
 import json
 import os
 import tempfile
 from pathlib import Path
-from typing import Literal
 
-from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
-from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
 from trace_core.core.errors import ValidationError
 from trace_core.core.fs import fsync_dir
+from trace_core.core.sealed import (
+    ALGORITHM,
+    derive_key,
+    kdf_iterations_valid,
+    unb64,
+)
+from trace_core.core.sealed import (
+    KDF_ITERATIONS as ITERATIONS,
+)
+from trace_core.core.sealed import (
+    b64 as _b64,
+)
 
-ALGORITHM: Literal["AES-256-GCM/PBKDF2-SHA256-600k"] = "AES-256-GCM/PBKDF2-SHA256-600k"
-ITERATIONS = 600_000
-MIN_ITERATIONS = 1_000
-MAX_ITERATIONS = 5_000_000
 AAD = b"trace-imaging-seal-v1"
 CHUNK_SIZE = 1024 * 1024
 MAX_HEADER = 4096
 
 
-def _b64(data: bytes) -> str:
-    return base64.b64encode(data).decode("ascii")
-
-
 def _unb64(text: str) -> bytes:
     try:
-        return base64.b64decode(text.encode("ascii"), validate=True)
+        return unb64(text, strict=True)
     except Exception as exc:
         raise ValidationError("Sealed image header is malformed.") from exc
 
@@ -36,11 +36,9 @@ def _unb64(text: str) -> bytes:
 def _derive_key(passphrase: str, salt: bytes, iterations: int):
     if not passphrase:
         raise ValidationError("A non-empty passphrase is required for sealed images.")
-    if not MIN_ITERATIONS <= iterations <= MAX_ITERATIONS:
+    if not kdf_iterations_valid(iterations):
         raise ValidationError("Sealed image parameters outside acceptable range.")
-    return PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=iterations).derive(
-        passphrase.encode("utf-8")
-    )
+    return derive_key(passphrase, salt, iterations)
 
 
 def seal_file(source: Path, target: Path, passphrase: str, plaintext_sha256: str) -> tuple[int, dict]:

@@ -5854,6 +5854,11 @@ irjxr26, which would imply changelog/nirjxr26/. Appended to the existing changel
 - Verification: pytest tests/unit/test_tui.py::test_copy_to_clipboard_notifies_text_copied -q; ruff format --check, ruff check, mypy on touched files.
 
 ## 2026-12-06
+- Summary: Deduplicate the Ed25519 key-id grammar into core/keyid.py (audit keystore, release trust store, updater signing, bootstrap anchor) and the passphrase-sealing constants, base64 helpers and PBKDF2 derivation into core/sealed.py (audit bundles, imaging vaults). Make the devices poll-resume test wait on the observed poll instead of a fixed sleep.
+- Files: src/trace_core/core/keyid.py (new), src/trace_core/core/sealed.py (new), src/trace_core/audit/signing.py, src/trace_core/audit/vault.py, src/trace_core/updates/signing.py, src/trace_core/updates/trust.py, src/trace_core/updates/bootstrap.py, src/trace_core/imaging/vault.py, tests/unit/test_tui_devices.py, changelog/nirjxr26/changelog.md.
+- Verification: targeted suites 72 + 193 + 9 passed; ruff and mypy clean; full suite green.
+
+## 2026-12-06
 - Summary: Quality pass over scanned modules. MCP tools and resources share one instrumentation span; KeysModal keys derive from view bindings; version regex and imaging state sets are defined once; file device adapter classifies OSError by cause; unbound-variable and ignored-result bugs fixed in case creation, lock release, shim removal and alias resolution; PG URL credential split uses rpartition; redundant imports, dead code and stale claims removed.
 - Files: src/trace_core/{mcp,updates,imaging,devices,tui,cases,core}, src/trace_updater, tests, changelog/nirjxr26/changelog.md.
 - Verification: ruff format --check and ruff check clean; mypy clean over src tests; full suite 1798 passed, 21 skipped.

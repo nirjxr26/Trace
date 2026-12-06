@@ -1,13 +1,12 @@
-import re
 from pathlib import Path
 
+from trace_core.core import keyid
 from trace_core.core.fs import check_contained, ensure_dir
 from trace_core.core.settings import settings
 
 _TRUST_ROOT_CACHE: tuple[str, Path] | None = None
 
-KEY_PREFIX = "ed25519:"
-_KEY_SUFFIX_RE = re.compile(r"^[0-9a-f]{16}$")
+KEY_PREFIX = keyid.KEY_PREFIX
 
 
 def _key_suffix(key_id: str) -> str:
@@ -20,10 +19,10 @@ def _key_suffix(key_id: str) -> str:
     """
     from trace_core.updates.errors import UpdateVerificationError
 
-    candidate = key_id.strip()
-    if not candidate.startswith(KEY_PREFIX) or not _KEY_SUFFIX_RE.match(candidate[len(KEY_PREFIX) :]):
+    suffix = keyid.key_suffix(key_id)
+    if not suffix:
         raise UpdateVerificationError(f"malformed release key id {key_id!r}")
-    return candidate[len(KEY_PREFIX) :]
+    return suffix
 
 
 def trust_root() -> Path:
