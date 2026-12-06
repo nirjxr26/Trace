@@ -5854,6 +5854,11 @@ irjxr26, which would imply changelog/nirjxr26/. Appended to the existing changel
 - Verification: pytest tests/unit/test_tui.py::test_copy_to_clipboard_notifies_text_copied -q; ruff format --check, ruff check, mypy on touched files.
 
 ## 2026-12-06
+- Summary: Release v0.6.2. Bump version in project metadata, README, settings, lockfile and sample tool version. Ships the TUI Settings popup fix, docs sync, the quality pass (shared key-id and sealing primitives, shared MCP instrumentation, single imaging state sets, update failure recorder) and the logging fix that removed intermittent MCP INTERNAL errors.
+- Files: README.md, pyproject.toml, uv.lock, src/trace_core/__init__.py, src/trace_core/core/settings.py, src/trace_core/tui/screens/imaging.py, tests/unit/test_imaging_blocker_mode.py, changelog/nirjxr26/changelog.md.
+- Verification: ruff format --check ., ruff check ., mypy --platform linux src tests and the full suite run before push.
+
+## 2026-12-06
 - Summary: Make structured logging write to the current sys.stderr and never raise. A captured stream closed by a test runner made log calls raise ValueError mid-operation, which surfaced as intermittent MCP INTERNAL errors and a migration test failure. The stderr binding test now asserts output behavior instead of the factory's private file attribute.
 - Files: src/trace_core/core/logging.py, tests/unit/test_shared_helpers.py, tests/updates/test_cache_invalidate.py, changelog/nirjxr26/changelog.md.
 - Verification: closed-stderr regression test passes; ruff and mypy clean; full suite 1799 passed, 21 skipped.
