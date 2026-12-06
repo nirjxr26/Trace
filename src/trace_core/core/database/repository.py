@@ -41,17 +41,17 @@ class SqlAlchemyBaseRepository[ModelT, EntityT, IdT](ABC):
     @abstractmethod
     def _to_domain(self, model: ModelT) -> EntityT:
         """Convert ORM model to domain entity."""
-        raise NotImplementedError
+        ...
 
     @abstractmethod
     def _to_model(self, entity: EntityT) -> ModelT:
         """Convert domain entity to ORM model."""
-        raise NotImplementedError
+        ...
 
     @abstractmethod
     def _update_model(self, model: ModelT, entity: EntityT) -> None:
         """Apply mutable fields from entity onto ORM model."""
-        raise NotImplementedError
+        ...
 
     def create(self, entity: EntityT) -> EntityT:
         """Persist a new entity."""

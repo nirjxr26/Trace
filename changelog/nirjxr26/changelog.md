@@ -5853,6 +5853,11 @@ irjxr26, which would imply changelog/nirjxr26/. Appended to the existing changel
 - Files: src/trace_core/tui/app.py, tests/unit/test_tui.py, changelog/nirjxr26/changelog.md.
 - Verification: pytest tests/unit/test_tui.py::test_copy_to_clipboard_notifies_text_copied -q; ruff format --check, ruff check, mypy on touched files.
 
+## 2026-12-06
+- Summary: Quality pass over scanned modules. MCP tools and resources share one instrumentation span; KeysModal keys derive from view bindings; version regex and imaging state sets are defined once; file device adapter classifies OSError by cause; unbound-variable and ignored-result bugs fixed in case creation, lock release, shim removal and alias resolution; PG URL credential split uses rpartition; redundant imports, dead code and stale claims removed.
+- Files: src/trace_core/{mcp,updates,imaging,devices,tui,cases,core}, src/trace_updater, tests, changelog/nirjxr26/changelog.md.
+- Verification: ruff format --check and ruff check clean; mypy clean over src tests; full suite 1798 passed, 21 skipped.
+
 ## 2026-12-05
 - Summary: Narrow the Settings status popup (width 56 to 48, StatusModal CSS only, palette unchanged), right-align PASS/FAIL detail rows to the popup inner edge under esc, retitle drill-in views to Update and System status, and show the Text copied !! toast for 2 seconds.
 - Files: src/trace_core/tui/status.py, src/trace_core/tui/app.py, tests/unit/test_tui.py, tests/unit/test_tui_status.py, changelog/nirjxr26/changelog.md.

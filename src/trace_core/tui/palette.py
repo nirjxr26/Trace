@@ -5,6 +5,7 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
+from textual.widget import Widget
 from textual.widgets import Input, Label, ListItem, ListView, Static
 
 from trace_core.core.cli.completion import filter_completions
@@ -206,18 +207,18 @@ class PaletteModal(_BaseModal, ModalScreen[str | None]):
     async def _typed(self, event: Input.Changed) -> None:
         await self._fill(event.value)
 
-    async def _choose(self, target: str | None) -> None:
+    def _choose(self, target: str | None) -> None:
         self.dismiss(target)
 
     @on(Input.Submitted)
     async def _submitted(self, event: Input.Submitted) -> None:
         view = self.query_one(PALETTE_LIST_SELECTOR, ListView)
         highlighted = view.highlighted_child
-        await self._choose(highlighted.id if highlighted is not None else None)
+        self._choose(highlighted.id if highlighted is not None else None)
 
     @on(ListView.Selected)
     async def _selected(self, event: ListView.Selected) -> None:
-        await self._choose(event.item.id if event.item is not None else None)
+        self._choose(event.item.id if event.item is not None else None)
 
 
 class KeysModal(_BaseModal, ModalScreen[None]):
@@ -230,60 +231,45 @@ class KeysModal(_BaseModal, ModalScreen[None]):
     #keys-box Static { height: 1; }
     """
 
-    GROUPS: tuple[tuple[str, tuple[tuple[str, str], ...]], ...] = (
-        (
-            "Navigation",
+    @staticmethod
+    def _view_keys(view: type[Widget]) -> tuple[tuple[str, str], ...]:
+        from textual.binding import Binding
+
+        return tuple(
+            (binding.key, str(binding.description).lower())
+            for binding in view.BINDINGS
+            if isinstance(binding, Binding) and binding.show
+        )
+
+    @classmethod
+    def groups(cls) -> tuple[tuple[str, tuple[tuple[str, str], ...]], ...]:
+        from trace_core.tui.app import _TAB_ORDER
+        from trace_core.tui.screens.audit import AuditView
+        from trace_core.tui.screens.cases import CasesView
+        from trace_core.tui.screens.devices import DevicesView
+        from trace_core.tui.screens.imaging import ImagingView
+
+        tabs = tuple(tab.capitalize() for tab in _TAB_ORDER)
+        return (
             (
-                ("1 – 4", "switch tabs  Cases · Devices · Imaging · Audit"),
-                ("← / →", "prev / next tab"),
-                ("↑ / ↓", "move / select"),
-                ("Enter", "open / select"),
-                ("Esc", "back / cancel"),
-                ("/", "search"),
-                ("r", "refresh"),
-                ("Ctrl+P", "command palette"),
-                ("q", "quit"),
+                "Navigation",
+                (
+                    (f"1 – {len(_TAB_ORDER)}", "switch tabs  " + " · ".join(tabs)),
+                    ("← / →", "prev / next tab"),
+                    ("↑ / ↓", "move / select"),
+                    ("Enter", "open / select"),
+                    ("Esc", "back / cancel"),
+                    ("/", "search"),
+                    ("r", "refresh"),
+                    ("Ctrl+P", "command palette"),
+                    ("q", "quit"),
+                ),
             ),
-        ),
-        (
-            "Cases",
-            (
-                ("c / e / w", "create · edit · review"),
-                ("x / a / p", "seal · archive · purge"),
-                ("u", "restore archived"),
-                ("r", "recent-first toggle"),
-                ("v", "raw JSON drawer"),
-            ),
-        ),
-        (
-            "Devices",
-            (
-                ("i", "inspect device"),
-                ("c", "check write protection"),
-                ("a", "acknowledge unverified source"),
-                ("k", "cycle device kind"),
-            ),
-        ),
-        (
-            "Imaging",
-            (
-                ("n", "reserve an imaging operation"),
-                ("a / p", "acquire fixture / physical"),
-                ("v", "verify image"),
-                ("s / u", "seal / unseal image"),
-                ("x", "cancel or abandon"),
-                ("c", "choose case"),
-            ),
-        ),
-        (
-            "Audit",
-            (
-                ("s", "scope to case  (Audit)"),
-                ("e", "export bundle  (Audit)"),
-                ("a", "verify against anchor  (Audit)"),
-            ),
-        ),
-    )
+            ("Cases", cls._view_keys(CasesView)),
+            ("Devices", cls._view_keys(DevicesView)),
+            ("Imaging", cls._view_keys(ImagingView)),
+            ("Audit", cls._view_keys(AuditView)),
+        )
 
     def compose(self) -> ComposeResult:
         from rich.text import Text
@@ -294,7 +280,7 @@ class KeysModal(_BaseModal, ModalScreen[None]):
         with Vertical(id="keys-box"):
             yield Label("Keys  (Esc backs out)")
             with VerticalScroll(id="keys-scroll"):
-                for title, items in self.GROUPS:
+                for title, items in self.groups():
                     yield Static(title, classes="group-title")
                     for key, desc in items:
                         txt = Text()

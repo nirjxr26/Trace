@@ -14,6 +14,7 @@ disk outright, and resolve-against-enumerated-set, the real-hardware opt-in flag
 serial echo complete the control.
 """
 
+import ctypes
 import ctypes.wintypes as wintypes
 import json
 import sys
@@ -323,7 +324,6 @@ def _index_of(node: str) -> int | None:
 
 
 def _windll():  # type: ignore[no-untyped-def]
-    import ctypes
 
     return ctypes.windll.kernel32 if sys.platform == "win32" else None
 
@@ -333,7 +333,6 @@ def _query_dos_devices() -> set[str]:
     kernel = _windll()
     if kernel is None:
         return set()
-    import ctypes
 
     size = DOS_DEVICE_BUFFER
     while True:
@@ -356,7 +355,6 @@ def _system_volume_letters() -> tuple[str, ...]:
     kernel = _windll()
     if kernel is None:
         return ()
-    import ctypes
 
     letters: list[str] = []
     for query in (kernel.GetWindowsDirectoryW, kernel.GetSystemDirectoryW):
@@ -373,7 +371,6 @@ def _volume_disk_number(letter: str) -> int | None:
     kernel = _windll()
     if kernel is None:
         return None
-    import ctypes
 
     create_file = kernel.CreateFileW
     create_file.restype = wintypes.HANDLE
@@ -414,8 +411,6 @@ def _try_open(node: str) -> tuple[int | None, int]:
     kernel = _windll()
     if kernel is None:
         return None, 0
-    import ctypes
-    import ctypes.wintypes as wintypes
 
     create_file = kernel.CreateFileW
     create_file.restype = wintypes.HANDLE
@@ -445,7 +440,6 @@ def _close(handle: int) -> None:
     kernel = _windll()
     if kernel is None:
         return
-    import ctypes.wintypes as wintypes
 
     if not kernel.CloseHandle(wintypes.HANDLE(handle)):
         import structlog
@@ -457,7 +451,6 @@ def _device_ioctl(handle: int, code: int, in_buffer: int, in_size: int, out_size
     kernel = _windll()
     if kernel is None:
         return None
-    import ctypes
 
     buffer = ctypes.create_string_buffer(out_size)
     returned = ctypes.c_ulong(0)
@@ -483,7 +476,6 @@ def _geometry_size(handle: int) -> int | None:
 
 
 def _query_text(handle: int, key: str) -> str | None:
-    import ctypes
 
     query = _property_query()
     if query is None:
@@ -508,7 +500,6 @@ def _property_query():  # type: ignore[no-untyped-def]
     """
     if _windll() is None:
         return None
-    import ctypes
 
     query = ctypes.create_string_buffer(PROPERTY_QUERY_SIZE)
     ctypes.memmove(query, bytes([0, STORAGE_PROPERTY_QUERY, StorageDeviceProperty, 0, 0, 0, 0, 0]), 8)
@@ -558,7 +549,6 @@ def _decode(raw: bytes, key: str) -> str | None:
 
 
 def _interface(handle: int) -> DeviceInterface:
-    import ctypes
 
     query = _property_query()
     if query is None:

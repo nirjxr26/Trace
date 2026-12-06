@@ -106,8 +106,6 @@ def _case_table_row(c: CaseResponseDto, bp: str, term_w: int, active_number: str
 
 def render_case_table(cases: list[CaseResponseDto], active_number: str | None = None) -> None:
     """Render streamlined table grouped by middle code CR/NR/CLI with space between groups. Responsive XS-XL."""
-    from trace_core.core.ui.renderers import breakpoint_width
-
     bp, term_w = breakpoint_width()
     columns = _case_table_columns(bp, term_w)
     grouped, order = _group_cases(cases)

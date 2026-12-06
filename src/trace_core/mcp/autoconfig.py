@@ -70,7 +70,7 @@ def trace_exe() -> str:
     exe = shutil.which("trace")
     if exe:
         return exe
-    return str(direct)
+    raise RuntimeError(f"Could not find the trace executable ({direct} is missing and trace is not on PATH).")
 
 
 def server_args() -> list[str]:

@@ -100,7 +100,7 @@ def _remove_shims() -> bool:
         if not shim.exists():
             continue
         try:
-            _remove(shim)
+            ok = _remove(shim) and ok
         except OSError:
             ok = False
     return ok

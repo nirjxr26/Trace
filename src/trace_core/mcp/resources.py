@@ -1,45 +1,20 @@
 import json
-import time
-import uuid
 
-import structlog
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ResourceError
 
-from trace_core.audit.builder import command_context
 from trace_core.mcp.errors import map_error
-from trace_core.mcp.identity import active_operator
-from trace_core.mcp.server import ServerContext
+from trace_core.mcp.server import ServerContext, Span, instrumented
 
 
 def _resource(ctx: ServerContext, name: str, operation):  # type: ignore[no-untyped-def]
-    correlation_id = uuid.uuid4().hex
-    started = time.monotonic()
-    operator = "unknown"
-    outcome = "ok"
-    error_code = ""
-    logger = structlog.get_logger()
+    span = Span()
     try:
-        with command_context(f"mcp resource {name}"):
-            operator_row = active_operator(ctx.session_manager)
-            operator = f"{operator_row.name}@{operator_row.host}"
+        with instrumented(ctx, name, "resource", span):
             return json.dumps(operation(), ensure_ascii=False, separators=(",", ":"))
     except Exception as exc:
-        outcome = "error"
-        mapped = map_error(exc, correlation_id)
-        error_code = mapped["code"]
-        raise ResourceError(f"{error_code}: {mapped['message']} [{correlation_id}]") from None
-    finally:
-        duration_ms = int((time.monotonic() - started) * 1000)
-        logger.info(
-            "mcp_resource_read",
-            resource=name,
-            correlation_id=correlation_id,
-            operator=operator,
-            duration_ms=duration_ms,
-            outcome=outcome,
-            error_code=error_code,
-        )
+        mapped = span.mapped or map_error(exc, span.correlation_id)
+        raise ResourceError(f"{mapped['code']}: {mapped['message']} [{span.correlation_id}]") from None
 
 
 def register(server: MCPServer, ctx: ServerContext) -> None:

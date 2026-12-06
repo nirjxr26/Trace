@@ -40,7 +40,6 @@ def state_file_paths() -> tuple[Path, ...]:
         cache_path(),
         marker_path(),
         storage_state_path("update-active.json"),
-        storage_state_path("update-result.json"),
     )
 
 

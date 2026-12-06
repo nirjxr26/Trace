@@ -110,7 +110,6 @@ class TraceApp(App[None]):
         yield Static(_hint_text(TAB_HINTS["cases"]), id="hint")
 
     def on_mount(self) -> None:
-        self.query_one("#hint", Static).update(_hint_text(TAB_HINTS["cases"]))
         view = self.current_view()
         focus = getattr(view, "focus_default", None)
         if callable(focus):
@@ -119,17 +118,17 @@ class TraceApp(App[None]):
     def action_tab(self, tab_id: str) -> None:
         self.query_one(TabbedContent).active = tab_id if tab_id in _TAB_ORDER else "cases"
 
-    def action_prev_tab(self) -> None:
+    def _cycle_tab(self, step: int) -> None:
         tabs = self.query_one(TabbedContent)
         current = tabs.active or _TAB_ORDER[0]
         idx = _TAB_ORDER.index(current) if current in _TAB_ORDER else 0
-        tabs.active = _TAB_ORDER[(idx - 1) % len(_TAB_ORDER)]
+        tabs.active = _TAB_ORDER[(idx + step) % len(_TAB_ORDER)]
+
+    def action_prev_tab(self) -> None:
+        self._cycle_tab(-1)
 
     def action_next_tab(self) -> None:
-        tabs = self.query_one(TabbedContent)
-        current = tabs.active or _TAB_ORDER[0]
-        idx = _TAB_ORDER.index(current) if current in _TAB_ORDER else 0
-        tabs.active = _TAB_ORDER[(idx + 1) % len(_TAB_ORDER)]
+        self._cycle_tab(1)
 
     def action_refresh(self) -> None:
         view = self.current_view()

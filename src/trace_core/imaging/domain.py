@@ -254,6 +254,10 @@ def require_fixture_source(kind: ImagingSourceKind) -> None:
         )
 
 
+TERMINAL_STATES = frozenset({ImagingState.BYTE_VERIFIED, ImagingState.FAILED, ImagingState.QUARANTINED})
+FAILURE_STATES = frozenset({ImagingState.INTERRUPTED, ImagingState.FAILED, ImagingState.QUARANTINED})
+INACTIVE_STATES = TERMINAL_STATES | {ImagingState.INTERRUPTED}
+
 _VALID_TRANSITIONS: dict[ImagingState, set[ImagingState]] = {
     ImagingState.PREPARING: {ImagingState.ACQUIRING, ImagingState.INTERRUPTED, ImagingState.FAILED},
     ImagingState.ACQUIRING: {ImagingState.VERIFYING, ImagingState.INTERRUPTED, ImagingState.FAILED},

@@ -15,6 +15,8 @@ from trace_core.core.clock import now_utc
 from trace_core.core.fs import check_contained, check_device_contained, sha256_file
 from trace_core.devices._subprocess import EACCES_DETAIL
 from trace_core.devices.domain import (
+    DeviceAccessDeniedError,
+    DeviceError,
     DeviceFingerprint,
     DeviceGoneError,
     DeviceInfo,
@@ -108,12 +110,16 @@ class FileDevice:
             raise DeviceGoneError(device.node)
         try:
             content_hash = sha256_file(path) if present else None
-        except OSError as exc:
+        except FileNotFoundError as exc:
             # The device can vanish between the existence check and the read. A raw
             # FileNotFoundError escaped the device taxonomy, so `capture_cli_errors`
             # mapped it to a generic EXIT_ERROR and the ledger recorded no cause at all,
             # instead of the DEVICE_DISAPPEARED an operator needs to see.
             raise DeviceGoneError(device.node) from exc
+        except PermissionError as exc:
+            raise DeviceAccessDeniedError(f"{device.node}: {EACCES_DETAIL}") from exc
+        except OSError as exc:
+            raise DeviceError(f"Could not read {device.node}: {exc}") from exc
         serial_value = (
             synthetic_serial(content_hash)
             if content_hash is not None

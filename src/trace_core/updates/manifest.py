@@ -8,6 +8,8 @@ MAX_MANIFEST_BYTES = 1_048_576
 # Ed25519 needs the whole message in memory, so this cap is the memory bound.
 # A release publishes a wheel plus an sdist; 10 GiB only made the happy path OOM-prone.
 MAX_ARTIFACT_BYTES = 512 * 1_048_576
+VERSION_PATTERN = r"^[0-9]+\.[0-9]+\.[0-9]+([._-][a-zA-Z0-9]+)*(\+[a-zA-Z0-9._-]+)?$"
+VERSION_MAX_LENGTH = 64
 
 
 class ManifestArtifact(BaseModel):
@@ -24,7 +26,7 @@ class ReleaseManifest(BaseModel):
     schema_: int = Field(alias="schema", ge=1)
     product: str = Field(min_length=1, max_length=64)
     channel: str
-    version: str = Field(pattern=r"^[0-9]+\.[0-9]+\.[0-9]+([._-][a-zA-Z0-9]+)*(\+[a-zA-Z0-9._-]+)?$", max_length=64)
+    version: str = Field(pattern=VERSION_PATTERN, max_length=VERSION_MAX_LENGTH)
     release_id: str = Field(min_length=1, max_length=64)
     published_at: str | None = None
     minimum_supported_version: str | None = Field(default=None, min_length=1)

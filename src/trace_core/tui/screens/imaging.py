@@ -35,16 +35,6 @@ TABLE_COLUMNS = (("Case", 14), ("Status", 12))
 UTC_TIMESTAMP_FORMAT = "%d %b %Y, %H:%M UTC"
 BYTE_VERIFIED_REQUIRED = "Select a byte-verified image first."
 
-_STATE_STYLE = {
-    ImagingState.PREPARING: THEME_TOKENS["muted"],
-    ImagingState.ACQUIRING: THEME_HEX["blue"],
-    ImagingState.VERIFYING: THEME_HEX["amber"],
-    ImagingState.BYTE_VERIFIED: THEME_HEX["green"],
-    ImagingState.INTERRUPTED: THEME_HEX["amber"],
-    ImagingState.FAILED: THEME_HEX["red"],
-    ImagingState.QUARANTINED: THEME_HEX["red"],
-}
-
 
 class _InspectModal(_BaseModal):
     CSS = (
@@ -294,9 +284,6 @@ class ImagingView(TablePane[ImagingOperation]):
             header_id=HEADER_ID,
             table_factory=lambda: DataTable(id=TABLE_ID, cursor_type="row", show_header=False, classes="pane-table"),
         )
-
-    def on_mount(self) -> None:
-        super().on_mount()
 
     def on_unmount(self) -> None:
         self._closing = True

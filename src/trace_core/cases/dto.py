@@ -51,25 +51,7 @@ class CaseResponseDto(BaseResponseDto):
     @classmethod
     def from_domain(cls, case: Case) -> "CaseResponseDto":
         """Factory method to convert domain Case to DTO."""
-        return cls(
-            id=case.id,
-            number=case.number,
-            title=case.title,
-            lead_examiner=case.lead_examiner,
-            status=case.status,
-            opened_at=case.opened_at,
-            closed_at=case.closed_at,
-            closed_by=case.closed_by,
-            closure_reason=case.closure_reason,
-            archived_at=case.archived_at,
-            archived_by=case.archived_by,
-            version=case.version,
-            updated_at=case.updated_at,
-            description=case.description,
-            notes=case.notes,
-            tags=case.tags,
-            is_deleted=case.is_deleted,
-        )
+        return cls.model_validate(case)
 
 
 class CaseFilterDto(BaseFilterDto):

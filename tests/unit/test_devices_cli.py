@@ -395,7 +395,7 @@ def test_the_key_reference_documents_every_tab_and_device_keys() -> None:
     from trace_core.tui.palette import KeysModal
     from trace_core.tui.screens.devices import DevicesView
 
-    rendered = " ".join(f"{key} {desc}" for _, items in KeysModal.GROUPS for key, desc in items)
+    rendered = " ".join(f"{key} {desc}" for _, items in KeysModal.groups() for key, desc in items)
     assert str(len(_TAB_ORDER)) in rendered
     assert "Devices" in rendered
     for binding in DevicesView.BINDINGS:

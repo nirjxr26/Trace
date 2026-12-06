@@ -598,7 +598,7 @@ def test_the_palette_and_keys_offer_only_what_the_tui_runs() -> None:
     assert not {"updates-install", "uninstall", "database-migrate", "updates-check"} & names, (
         "settings actions live in the status popup, not as palette commands"
     )
-    advertised = " ".join(f"{key} {description}" for _, items in KeysModal.GROUPS for key, description in items)
+    advertised = " ".join(f"{key} {description}" for _, items in KeysModal.groups() for key, description in items)
     assert "install update" not in advertised
 
 
