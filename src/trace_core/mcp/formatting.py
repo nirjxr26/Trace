@@ -1,38 +1,10 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from typing import Any
 
 from trace_core.core.formatting import format_bytes
-
-_CASE_TOOLS = {
-    "trace_case_get",
-    "trace_case_list",
-    "trace_case_create",
-    "trace_case_update",
-    "trace_case_review",
-    "trace_case_close",
-    "trace_case_archive",
-    "trace_case_restore",
-    "trace_case_purge",
-}
-_AUDIT_TOOLS = {
-    "trace_audit_list",
-    "trace_audit_get",
-    "trace_audit_keys_list",
-    "trace_audit_keys_init",
-    "trace_audit_keys_rotate",
-    "trace_audit_export",
-    "trace_audit_decrypt",
-}
-_DEVICE_TOOLS = {
-    "trace_device_list",
-    "trace_device_observed",
-    "trace_device_history",
-    "trace_device_links",
-    "trace_device_link",
-    "trace_device_unlink",
-}
 
 
 def _compact(payload: object) -> str:
@@ -46,7 +18,7 @@ def _stamp(value: object) -> str:
     return text
 
 
-def _clip(value: object, limit: int = 160) -> str:
+def _clip(value: object, limit: int = 240) -> str:
     text = " ".join(str(value).split())
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
@@ -59,7 +31,7 @@ def _pager(payload: dict[str, Any]) -> str:
     pager = payload.get("pagination")
     if not isinstance(pager, dict):
         return ""
-    parts = [f"{key} {pager[key]}" for key in ("limit", "offset") if pager.get(key) is not None]
+    parts = [f"{key} {pager[key]}" for key in ("total", "limit", "offset") if pager.get(key) is not None]
     return " · " + " · ".join(parts) if parts else ""
 
 
@@ -255,17 +227,40 @@ def _generic_text(payload: dict[str, Any]) -> str:
     return "\n".join(lines) or "Done."
 
 
+_RENDERERS: dict[str, Callable[[dict[str, Any]], str]] = {
+    "trace_status": _status_text,
+    "trace_case_get": _case_text,
+    "trace_case_list": _case_text,
+    "trace_case_create": _case_text,
+    "trace_case_update": _case_text,
+    "trace_case_review": _case_text,
+    "trace_case_close": _case_text,
+    "trace_case_archive": _case_text,
+    "trace_case_restore": _case_text,
+    "trace_case_purge": _case_text,
+    "trace_audit_list": _audit_text,
+    "trace_audit_get": _audit_text,
+    "trace_audit_keys_list": _audit_text,
+    "trace_audit_keys_init": _audit_text,
+    "trace_audit_keys_rotate": _audit_text,
+    "trace_audit_verify": _verify_text,
+    "trace_audit_export": _generic_text,
+    "trace_audit_decrypt": _generic_text,
+    "trace_device_list": _device_text,
+    "trace_device_observed": _device_text,
+    "trace_device_history": _device_text,
+    "trace_device_links": _device_text,
+    "trace_device_link": _device_text,
+    "trace_device_unlink": _device_text,
+    "trace_update_install": _generic_text,
+    "trace_recovery": _generic_text,
+    "trace_db_migrate": _generic_text,
+    "trace_uninstall": _generic_text,
+}
+
+
 def format_tool_text(tool: str, payload: dict[str, Any]) -> str:
     if "code" in payload and "message" in payload:
         return _compact(payload)
-    if tool == "trace_status":
-        return _status_text(payload)
-    if tool == "trace_audit_verify":
-        return _verify_text(payload)
-    if tool in _CASE_TOOLS:
-        return _case_text(payload)
-    if tool in _AUDIT_TOOLS:
-        return _audit_text(payload)
-    if tool in _DEVICE_TOOLS:
-        return _device_text(payload)
-    return _generic_text(payload)
+    renderer = _RENDERERS.get(tool)
+    return renderer(payload) if renderer is not None else _generic_text(payload)

@@ -185,7 +185,12 @@ def _list(ctx: ServerContext, request: AuditListRequest) -> dict:
     return to_result(
         {
             "items": [item.model_dump(mode="json") for item in items],
-            "pagination": {"limit": request.limit, "offset": request.offset, "returned": len(items)},
+            "pagination": {
+                "limit": request.limit,
+                "offset": request.offset,
+                "returned": len(items),
+                "total": service.count_events(filter_dto),
+            },
         }
     )
 

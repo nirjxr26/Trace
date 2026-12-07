@@ -37,9 +37,19 @@ def envelope(code: str, message: str, correlation_id: str, *, retryable: bool = 
     }
 
 
+def _pydantic_detail(exc: PydanticValidationError) -> str:
+    errors = exc.errors()
+    if not errors:
+        return "The tool arguments are invalid."
+    first = errors[0]
+    field = ".".join(str(part) for part in first.get("loc", ()) if part != "body")
+    reason = str(first.get("msg", "")).strip()
+    return f"Invalid argument {field}: {reason}" if field else f"Invalid argument: {reason}"
+
+
 def _safe_message(exc: Exception) -> str:
     if isinstance(exc, PydanticValidationError):
-        return "The tool arguments are invalid."
+        return _pydantic_detail(exc)
     if isinstance(exc, ValidationError | DomainError):
         return str(exc)
     return "The operation was refused. No further details are available."

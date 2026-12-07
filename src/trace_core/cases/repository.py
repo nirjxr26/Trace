@@ -3,7 +3,7 @@
 import uuid
 from typing import Any, Protocol
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import Select, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -33,6 +33,7 @@ class CaseRepository(Protocol):
     def get_by_number(self, number: str) -> Case | None: ...
     def resolve(self, identifier: str) -> Case | None: ...
     def list_cases(self, filters: CaseFilterDto | None = None) -> list[Case]: ...
+    def count_cases(self, filters: CaseFilterDto | None = None) -> int: ...
     def update(self, entity: Case) -> Case: ...
     def delete(self, entity_id: uuid.UUID, purge: bool = False, expected_version: int | None = None) -> bool: ...
     def soft_delete(self, case_id: uuid.UUID, expected_version: int, archived_by: str | None = None) -> bool: ...
@@ -145,19 +146,15 @@ class SqlAlchemyCaseRepository(SqlAlchemyBaseRepository[CaseModel, Case, uuid.UU
             pass
         return self.get_by_number(identifier)
 
-    def list_cases(self, filters: CaseFilterDto | None = None) -> list[Case]:
-        """List cases with search, status filters, deterministic sorting, and pagination."""
-        f = filters or CaseFilterDto()
+    @staticmethod
+    def _filtered(f: CaseFilterDto) -> Select[tuple[CaseModel]]:
         stmt = select(CaseModel)
-
         if f.deleted_only:
             stmt = stmt.where(CaseModel.is_deleted.is_(True))
         elif not f.include_deleted:
             stmt = stmt.where(CaseModel.is_deleted.is_(False))
-
         if f.status is not None:
             stmt = stmt.where(CaseModel.status == f.status.value)
-
         normalized_search = (f.search.strip() or None) if f.search else None
         if normalized_search:
             stmt = stmt.where(
@@ -169,16 +166,23 @@ class SqlAlchemyCaseRepository(SqlAlchemyBaseRepository[CaseModel, Case, uuid.UU
                     ilike_literal(CaseModel.notes, normalized_search),
                 )
             )
+        return stmt
 
+    def list_cases(self, filters: CaseFilterDto | None = None) -> list[Case]:
+        """List cases with search, status filters, deterministic sorting, and pagination."""
+        f = filters or CaseFilterDto()
+        stmt = self._filtered(f)
         if f.recent:
             stmt = stmt.order_by(CaseModel.updated_at.desc(), CaseModel.id.asc())
         else:
             stmt = stmt.order_by(CaseModel.opened_at.desc(), CaseModel.id.asc())
-
-        stmt = paginate(stmt, f.limit, f.offset)
-
-        models = self.session.scalars(stmt).all()
+        models = self.session.scalars(paginate(stmt, f.limit, f.offset)).all()
         return [self._to_domain(m) for m in models]
+
+    def count_cases(self, filters: CaseFilterDto | None = None) -> int:
+        f = filters or CaseFilterDto()
+        stmt = self._filtered(f).with_only_columns(func.count()).order_by(None)
+        return int(self.session.scalar(stmt) or 0)
 
     def soft_delete(self, case_id: uuid.UUID, expected_version: int, archived_by: str | None = None) -> bool:
         """Mark a case as archived/deleted without corrupting investigation status."""

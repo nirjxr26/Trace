@@ -40,7 +40,7 @@ def test_recent_respects_caller_pagination(mcp_manager: DatabaseSessionManager, 
     assert response.is_error is False
     payload = response.structured_content
     assert len(payload["items"]) == 3
-    assert payload["pagination"] == {"limit": 3, "offset": 0, "returned": 3}
+    assert payload["pagination"] == {"limit": 3, "offset": 0, "returned": 3, "total": 8}
 
 
 def test_device_links_node_honors_limit(mcp_manager: DatabaseSessionManager, mcp_client: ClientHarness) -> None:
