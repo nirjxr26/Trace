@@ -579,6 +579,9 @@ async def test_the_device_table_has_no_horizontal_scroller(session_manager, devi
     """The table and its header must fit the sidebar with a real row present. This ran
     empty before, so it passed while a single device overflowed both: the DataTable
     scrolled sideways and the header's count clipped off the panel."""
+    import asyncio
+    import time
+
     from textual.widgets import DataTable
 
     from trace_core.devices.helpers import do_inspect
@@ -593,6 +596,10 @@ async def test_the_device_table_has_no_horizontal_scroller(session_manager, devi
         await _settle(app, pilot)
         await pilot.pause()
         table = app.query_one("#device-table", DataTable)
+        deadline = time.monotonic() + 5
+        while table.scrollable_content_region.width == 0 and time.monotonic() < deadline:
+            await pilot.pause()
+            await asyncio.sleep(0.05)
         assert table.scrollbar_size_horizontal == 0
         assert table.scrollable_content_region.width >= sum(width for _, width in TABLE_COLUMNS)
         assert table.max_scroll_x == 0, (
