@@ -589,7 +589,7 @@ def test_the_audit_block_omits_the_section_when_no_device_was_filed(session_mana
         def append(self, text: str, *a, **k) -> None:  # noqa: ANN002, ANN003, ARG002
             sink.append(text)
 
-    CasesView._append_history(view, _Body(), case, events)
+    CasesView._append_history(view, _Body(), events)
     assert "DEVICE LINKED" not in "".join(sink), "an empty section is noise"
 
 

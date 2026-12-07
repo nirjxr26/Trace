@@ -1,5 +1,5 @@
 import re
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -109,27 +109,23 @@ class CaseReviewArgs(StrictModel):
     reason: str = Field(default="", max_length=2000)
 
 
-class CaseCloseArgs(StrictModel):
+class IdentifierConfirmArgs(StrictModel):
     identifier: str = Field(min_length=1, max_length=200)
+    confirm: str = Field(min_length=1, max_length=200)
+
+    @model_validator(mode="after")
+    def confirm_identifier(self) -> "IdentifierConfirmArgs":
+        if self.confirm != self.identifier:
+            raise ValueError("confirm must repeat the case number or UUID.")
+        return self
+
+
+class CaseCloseArgs(IdentifierConfirmArgs):
     reason: str = Field(min_length=1, max_length=2000)
-    confirm: str = Field(min_length=1, max_length=200)
-
-    @model_validator(mode="after")
-    def confirm_identifier(self) -> "CaseCloseArgs":
-        if self.confirm != self.identifier:
-            raise ValueError("confirm must repeat the case number or UUID.")
-        return self
 
 
-class CaseDeleteArgs(StrictModel):
-    identifier: str = Field(min_length=1, max_length=200)
-    confirm: str = Field(min_length=1, max_length=200)
-
-    @model_validator(mode="after")
-    def confirm_identifier(self) -> "CaseDeleteArgs":
-        if self.confirm != self.identifier:
-            raise ValueError("confirm must repeat the case number or UUID.")
-        return self
+class CaseDeleteArgs(IdentifierConfirmArgs):
+    pass
 
 
 class DeviceMutationArgs(StrictModel):
@@ -156,27 +152,23 @@ class BundleArgs(StrictModel):
         return value
 
 
-class AuditExportArgs(BundleArgs):
+class OverwriteConfirmArgs(BundleArgs):
+    overwrite: bool = False
+    confirm: str | None = None
+
+    @model_validator(mode="after")
+    def confirm_overwrite(self) -> "OverwriteConfirmArgs":
+        if self.overwrite and self.confirm != CONFIRM_OVERWRITE:
+            raise ValueError(f"confirm must be '{CONFIRM_OVERWRITE}' when overwrite is true.")
+        return self
+
+
+class AuditExportArgs(OverwriteConfirmArgs):
     encrypt: bool = False
-    overwrite: bool = False
-    confirm: str | None = None
-
-    @model_validator(mode="after")
-    def confirm_overwrite(self) -> "AuditExportArgs":
-        if self.overwrite and self.confirm != CONFIRM_OVERWRITE:
-            raise ValueError(f"confirm must be '{CONFIRM_OVERWRITE}' when overwrite is true.")
-        return self
 
 
-class AuditDecryptArgs(BundleArgs):
-    overwrite: bool = False
-    confirm: str | None = None
-
-    @model_validator(mode="after")
-    def confirm_overwrite(self) -> "AuditDecryptArgs":
-        if self.overwrite and self.confirm != CONFIRM_OVERWRITE:
-            raise ValueError(f"confirm must be '{CONFIRM_OVERWRITE}' when overwrite is true.")
-        return self
+class AuditDecryptArgs(OverwriteConfirmArgs):
+    pass
 
 
 class KeyArgs(StrictModel):
@@ -203,31 +195,27 @@ class ConfirmArgs(StrictModel):
     confirm: str = Field(min_length=1, max_length=64)
 
 
-class UninstallArgs(ConfirmArgs):
+class ConfirmedArgs(ConfirmArgs):
+    expected: ClassVar[str]
+
     @field_validator("confirm")
     @classmethod
     def check(cls, value: str) -> str:
-        if value != CONFIRM_UNINSTALL:
-            raise ValueError(f"confirm must be '{CONFIRM_UNINSTALL}'.")
+        if value != cls.expected:
+            raise ValueError(f"confirm must be '{cls.expected}'.")
         return value
 
 
-class RecoveryArgs(ConfirmArgs):
-    @field_validator("confirm")
-    @classmethod
-    def check(cls, value: str) -> str:
-        if value != CONFIRM_RECOVERY:
-            raise ValueError(f"confirm must be '{CONFIRM_RECOVERY}'.")
-        return value
+class UninstallArgs(ConfirmedArgs):
+    expected: ClassVar[str] = CONFIRM_UNINSTALL
 
 
-class DbMigrateArgs(ConfirmArgs):
-    @field_validator("confirm")
-    @classmethod
-    def check(cls, value: str) -> str:
-        if value != CONFIRM_MIGRATE:
-            raise ValueError(f"confirm must be '{CONFIRM_MIGRATE}'.")
-        return value
+class RecoveryArgs(ConfirmedArgs):
+    expected: ClassVar[str] = CONFIRM_RECOVERY
+
+
+class DbMigrateArgs(ConfirmedArgs):
+    expected: ClassVar[str] = CONFIRM_MIGRATE
 
 
 def checked[StrictT: StrictModel](model: type[StrictT], values: dict[str, Any]) -> StrictT:

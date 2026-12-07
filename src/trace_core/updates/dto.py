@@ -4,20 +4,19 @@ from pydantic import Field, field_validator
 
 from trace_core.core.clock import now_utc
 from trace_core.core.dto import BaseDto
+from trace_core.updates.domain import UpdateChannel
 
 
 class UpdateResultDto(BaseDto):
     from_version: str
     to_version: str
     started_at: datetime = Field(default_factory=now_utc)
-    channel: str = "stable"
+    channel: str = UpdateChannel.STABLE
     result: str
 
     @field_validator("channel")
     @classmethod
     def _channel_known(cls, value: str) -> str:
-        from trace_core.updates.domain import UpdateChannel
-
         return UpdateChannel.validate(value)
 
     @field_validator("result")

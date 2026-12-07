@@ -20,7 +20,7 @@ def is_update_available(current: str, manifest: ReleaseManifest) -> bool:
     return _parse_version(manifest.version) > _parse_version(current)
 
 
-CHANNEL_COMPATIBILITY: dict[str, set[str]] = {
+CHANNEL_COMPATIBILITY: dict[UpdateChannel, set[UpdateChannel]] = {
     UpdateChannel.STABLE: {UpdateChannel.STABLE},
     UpdateChannel.BETA: {UpdateChannel.STABLE, UpdateChannel.BETA},
 }
@@ -39,7 +39,8 @@ def is_installable(
         raise UpdatePolicyBlockedError(f"unknown channel {channel!r}")
     if forensic_active:
         return False, "forensic operation active"
-    if manifest.channel not in CHANNEL_COMPATIBILITY.get(channel, {channel}):
+    current_channel = UpdateChannel(channel)
+    if manifest.channel not in CHANNEL_COMPATIBILITY.get(current_channel, {current_channel}):
         return False, f"channel {manifest.channel!r} not enabled on {channel}"
     if manifest.minimum_supported_version:
         if _parse_version(current) < _parse_version(manifest.minimum_supported_version):

@@ -137,7 +137,7 @@ def heal_schema_drift() -> bool:
                 continue
             with db_manager.engine.begin() as fix:
                 action(fix)
-                if verifier is not None and not verifier(fix):
+                if not verifier(fix):
                     raise RuntimeError(f"Migration {name} failed re-verification; rolled back, not repaired.")
             healed.append(name)
     if healed:

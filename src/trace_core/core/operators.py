@@ -62,11 +62,11 @@ def current_identity() -> tuple[str, str]:
     """OS user + host. Metadata for attribution, never proof of login."""
     try:
         user = getpass.getuser().strip()
-    except Exception as exc:
+    except OSError as exc:
         raise ApplicationError(_IDENTITY_REFUSAL) from exc
     try:
         host = socket.gethostname().strip()
-    except Exception as exc:
+    except OSError as exc:
         raise ApplicationError(_IDENTITY_REFUSAL) from exc
     if not user or not host:
         raise ApplicationError(_IDENTITY_REFUSAL)
@@ -133,7 +133,8 @@ def require_role(session: Session, *roles: str, action: str = DEFAULT_ACTION) ->
     operator = find_operator(session, name, host)
     if operator is None:
         raise AuthorizationError(f"Operator '{name}' on '{host}' is not provisioned and may not {action}.")
-    if operator.status != STATUS_ACTIVE or operator.role.upper() not in {r.upper() for r in roles}:
+    allowed = {r.upper() for r in roles}
+    if operator.status != STATUS_ACTIVE or operator.role.upper() not in allowed:
         raise AuthorizationError(f"Operator '{operator.name}' with role '{operator.role}' may not {action}.")
     return operator
 

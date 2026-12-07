@@ -36,9 +36,7 @@ class DossierScroll(VerticalScroll):
             width = self.scrollable_content_region.width
         except Exception:
             width = 60
-        if width < 20:
-            width = 66
-        return rule_width(width, 66)
+        return min(width, rule_width(width, 66))
 
     def divider(self) -> Text:
         """Muted rule sized to this pane. Recalculated on every render."""
@@ -158,6 +156,7 @@ class ThothSpinner(Static):
     def __init__(self, text: str = "", *, interval: float = 0.08, id: str | None = None) -> None:
         super().__init__(id=id)
         self._tick_timer: Timer | None = None
+        self._interval = interval
         self._spinner = SpinnerComponent(color=THEME_HEX["muted"], interval=interval, speed=SHIMMER_SPEED)
         self._message = MessageComponent(
             action_words=[text],
@@ -168,7 +167,7 @@ class ThothSpinner(Static):
         )
 
     def on_mount(self) -> None:
-        self._tick_timer = self.set_interval(0.08, self.tick)
+        self._tick_timer = self.set_interval(self._interval, self.tick)
         self.tick()
 
     def on_unmount(self) -> None:
@@ -266,10 +265,9 @@ class TablePane[T](Vertical):
         for idx, row in enumerate(new_items):
             self._items[idx] = row
             for col, value in enumerate(self.row_cells(row, idx == cursor)):
-                try:
-                    table.update_cell_at(Coordinate(idx, col), value)
-                except Exception:
-                    pass
+                coordinate = Coordinate(idx, col)
+                if table.is_valid_coordinate(coordinate):
+                    table.update_cell_at(coordinate, value)
         self._after_fill(table)
 
     def _rebuild_rows(self, new_items: list[T], new_keys: list[str]) -> None:
@@ -280,11 +278,8 @@ class TablePane[T](Vertical):
         cursor = table.cursor_row if table.cursor_row is not None else 0
         for idx, row in enumerate(self._items):
             table.add_row(*self.row_cells(row, idx == cursor), key=new_keys[idx])
-        try:
-            if self._items:
-                table.move_cursor(row=min(cursor, len(self._items) - 1))
-        except Exception:
-            pass
+        if self._items:
+            table.move_cursor(row=min(cursor, len(self._items) - 1))
         self._after_fill(table)
 
     def _after_fill(self, table: DataTable) -> None:

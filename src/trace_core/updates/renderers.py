@@ -3,7 +3,7 @@ from thothspinner.rich import ThothSpinner
 
 from trace_core.core.ui.renderers import closing_block, console, safe_text, step_line
 from trace_core.core.ui.theme import THEME_HEX
-from trace_core.updates.domain import UpdateFailureStage
+from trace_core.updates.domain import UpdateFailureStage, UpdateResult
 from trace_core.updates.dto import UpdateResultDto
 from trace_core.updates.stages import (
     STAGE_ORDER,
@@ -185,7 +185,7 @@ class UpdateProgressDisplay(ProgressCallback):
             version_note = f"Still on v{safe_text(active)}."
         else:
             version_note = f"Active release is v{safe_text(active)}; it was v{safe_text(current)} before the update."
-        if dto.result == "SUCCESS":
+        if dto.result == UpdateResult.SUCCESS:
             for stage in STAGE_ORDER:
                 self.statuses[stage] = StageStatus.DONE
             self._stop()

@@ -1,3 +1,4 @@
+import binascii
 import hashlib
 import json
 import os
@@ -20,16 +21,16 @@ from trace_core.core.sealed import (
 from trace_core.core.sealed import (
     b64 as _b64,
 )
+from trace_core.imaging.stream import CHUNK_SIZE
 
 AAD = b"trace-imaging-seal-v1"
-CHUNK_SIZE = 1024 * 1024
 MAX_HEADER = 4096
 
 
 def _unb64(text: str) -> bytes:
     try:
         return unb64(text, strict=True)
-    except Exception as exc:
+    except (binascii.Error, ValueError) as exc:
         raise ValidationError("Sealed image header is malformed.") from exc
 
 

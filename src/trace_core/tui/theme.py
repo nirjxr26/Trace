@@ -88,7 +88,7 @@ def integrity_line(verified: bool | None, checked: int = 0, *, sampled: int | No
 
 def detail_placeholder(has_rows: bool, empty_message: str) -> Text:
     """Detail-pane placeholder shared by Cases/Audit: empty-list message vs select hint."""
-    return Text(empty_message if not has_rows else "Select an entry…", style="dim")
+    return Text(empty_message if not has_rows else "Select an entry…", style=THEME_TOKENS["muted"])
 
 
 def table_head_text(columns: list[tuple[str, int]]) -> str:

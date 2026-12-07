@@ -24,7 +24,7 @@ from trace_core.core.ui.renderers import format_india_datetime, sanitize_termina
 from trace_core.core.ui.theme import THEME_HEX, THEME_TOKENS
 from trace_core.imaging.domain import ImagingOperation
 from trace_core.tui.actions import run_guarded
-from trace_core.tui.design.text import NO_SELECTION_CASE, section_head
+from trace_core.tui.design.text import NO_SELECTION_CASE, section_head, state_label
 from trace_core.tui.design.tokens import TITLE_STYLE
 from trace_core.tui.design.widgets import ListDetailPane, sync_detail_width, unknown_command
 from trace_core.tui.forms import CaseForm, RawModal, TextInputModal, TypedConfirmModal, YesNoModal
@@ -35,7 +35,6 @@ TABLE_ID = "case-table"
 CASE_HEADER_ID = "case-header"
 TABLE_COLUMNS = (("Case #", 16), ("Status", 10))
 _CASE_COMMAND_ALIASES = {"close": "seal"}
-_NO_SELECTION = NO_SELECTION_CASE
 _TITLE_STYLE = TITLE_STYLE
 
 
@@ -151,7 +150,6 @@ class CasesView(TablePane[CaseResponseDto]):
         self.fill_table(self._cases, [c.number for c in self._cases])
 
     def row_cells(self, case: CaseResponseDto, selected: bool) -> list:  # type: ignore[no-untyped-def]
-        from trace_core.core.ui.renderers import sanitize_terminal
         from trace_core.tui.theme import SELECT_PREFIX
 
         first = f"{SELECT_PREFIX}{case.number}" if selected else f"  {case.number}"
@@ -180,14 +178,14 @@ class CasesView(TablePane[CaseResponseDto]):
 
         body = Text()
         self._append_head(
-            body, case, rule, status_label(case.status, case.is_deleted), status_style(case.status, case.is_deleted)
+            body, case, status_label(case.status, case.is_deleted), status_style(case.status, case.is_deleted)
         )
         self._append_meta(body, case, rule)
-        self._append_integrity(body, events, rule, case.number)
-        self._append_history(body, case, events)
+        self._append_integrity(body, events, case.number)
+        self._append_history(body, events)
         self.query_one("#case-dossier", Static).update(body)
 
-    def _append_integrity(self, body, events, rule, case_number) -> None:  # type: ignore[no-untyped-def]
+    def _append_integrity(self, body, events, case_number) -> None:  # type: ignore[no-untyped-def]
         from trace_core.audit.verifier import verify_event
         from trace_core.tui.theme import integrity_line
 
@@ -213,7 +211,7 @@ class CasesView(TablePane[CaseResponseDto]):
         body.append_text(integrity_line(verified, len(events or ()), sampled=self._dossier_total(case_number)))
         body.append("\n")
 
-    def _append_head(self, body, case, rule, status_label, status_color) -> None:  # type: ignore[no-untyped-def]
+    def _append_head(self, body, case, status_label, status_color) -> None:  # type: ignore[no-untyped-def]
         # Identity + status + examiner. Panel padding is 1; one blank line per section.
         body.append(f"{sanitize_terminal(case.number)}\n", style=THEME_HEX["blue"])
         body.append(f"{sanitize_terminal(case.title or 'Untitled')}\n", style=_TITLE_STYLE)
@@ -242,27 +240,23 @@ class CasesView(TablePane[CaseResponseDto]):
                 body.append(f"{sanitize_terminal(case.closure_reason)}\n")
         width = max(20, len(str(getattr(rule, "plain", rule))) - 4)
         if case.description:
-            section_head(body, "DESCRIPTION")
-            for line in textwrap.wrap(
-                sanitize_terminal(case.description),
-                width=width,
-                initial_indent="  ",
-                subsequent_indent="  ",
-            ):
-                body.append(f"{line}\n")
+            self._append_wrapped(body, "DESCRIPTION", case.description, width)
         if case.notes:
-            section_head(body, "NOTES")
-            for line in textwrap.wrap(
-                sanitize_terminal(case.notes),
-                width=width,
-                initial_indent="  ",
-                subsequent_indent="  ",
-            ):
-                body.append(f"{line}\n")
-        self._append_linked_devices(body, rule, self._case_devices(case.number))
-        self._append_imaging(body, rule, case.number)
+            self._append_wrapped(body, "NOTES", case.notes, width)
+        self._append_linked_devices(body, self._case_devices(case.number))
+        self._append_imaging(body, case.number)
 
-    def _append_imaging(self, body: Text, rule: Text, case_number: str) -> None:
+    def _append_wrapped(self, body: Text, title: str, value: str, width: int) -> None:
+        section_head(body, title)
+        for line in textwrap.wrap(
+            sanitize_terminal(value),
+            width=width,
+            initial_indent="  ",
+            subsequent_indent="  ",
+        ):
+            body.append(f"{line}\n")
+
+    def _append_imaging(self, body: Text, case_number: str) -> None:
         from pydantic import ValidationError as PydanticValidationError
 
         from trace_core.imaging.service import ImagingService
@@ -282,7 +276,7 @@ class CasesView(TablePane[CaseResponseDto]):
             return
         for operation in operations[:3]:
             state = operation.state.value
-            body.append(f"  {state.replace('_', ' ').title()}", style=THEME_HEX["value"])
+            body.append(f"  {state_label(state)}", style=THEME_HEX["value"])
             if state == "PREPARING":
                 body.append(" — reservation only; no image acquired", style="dim")
             elif state == "BYTE_VERIFIED":
@@ -294,7 +288,7 @@ class CasesView(TablePane[CaseResponseDto]):
         if len(operations) > 3:
             body.append("  Additional operations not shown; use the Imaging tab.\n", style="dim")
 
-    def _append_linked_devices(self, body, rule, devices) -> None:  # type: ignore[no-untyped-def]
+    def _append_linked_devices(self, body, devices) -> None:  # type: ignore[no-untyped-def]
         if devices is None:
             section_head(body, "LINKED DEVICE")
             body.append("Couldn't read device links for this case.")
@@ -399,7 +393,7 @@ class CasesView(TablePane[CaseResponseDto]):
         self._event_total[case_number] = total
         return total
 
-    def _append_history(self, body, case, events) -> None:  # type: ignore[no-untyped-def]
+    def _append_history(self, body, events) -> None:  # type: ignore[no-untyped-def]
         # HISTORY proof block shared by dossier renders.
         if events is None:
             section_head(body, "HISTORY")
@@ -435,7 +429,7 @@ class CasesView(TablePane[CaseResponseDto]):
     def _require_selected(self) -> CaseResponseDto | None:
         case = self._selected()
         if case is None:
-            self.app.notify(_NO_SELECTION, severity="warning")
+            self.app.notify(NO_SELECTION_CASE, severity="warning")
         return case
 
     def action_raw(self) -> None:

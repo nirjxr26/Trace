@@ -266,7 +266,7 @@ def peek_cached_update() -> dict[str, Any] | None:
 
     try:
         cached = check_cache.read_check_cache()
-    except (OSError, ValueError, TypeError):
+    except OSError:
         return None
     payload = (cached or {}).get("payload") or {}
     if payload.get("available") and payload.get("target"):

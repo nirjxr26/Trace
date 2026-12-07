@@ -4,23 +4,24 @@ from collections.abc import Callable
 from typing import Any
 
 PALETTE_ALIASES = {
-    "tab-verify": "app-status",
-    "tab-integrity": "app-status",
-    "tab-db": "app-status",
-    "tab-database": "app-status",
-    "tab-updates": "app-status",
-    "tab-settings": "app-status",
-    "db-migrate": "app-status",
-    "database-migrate": "app-status",
-    "settings": "app-status",
-    "system-status": "app-status",
-    "status": "app-status",
+    "tab-verify",
+    "tab-integrity",
+    "tab-db",
+    "tab-database",
+    "tab-updates",
+    "tab-settings",
+    "db-migrate",
+    "database-migrate",
+    "settings",
+    "system-status",
+    "status",
 }
+PALETTE_DEFAULT = "app-status"
 
 
 def resolve_palette_command(command: str) -> str:
     """Map stale palette ids to current ids. Single source for app._palette_done."""
-    return PALETTE_ALIASES.get(command, command)
+    return PALETTE_DEFAULT if command in PALETTE_ALIASES else command
 
 
 def run_guarded(view: Any, fn: Callable[[], str | None]) -> None:
@@ -45,10 +46,11 @@ def confirm_overwrite(view: Any, path: str | None, on_yes: Callable[[], None]) -
 
     from trace_core.tui.forms import YesNoModal
 
-    if Path(path).exists():
-        view.app.push_screen(
-            YesNoModal(f"Overwrite existing file {path}?"),
-            lambda ok: on_yes() if ok else None,
-        )
-    else:
+    def _confirmed(ok: bool | None) -> None:
+        if ok:
+            on_yes()
+
+    if not Path(path).exists():
         on_yes()
+        return
+    view.app.push_screen(YesNoModal(f"Overwrite existing file {path}?"), _confirmed)

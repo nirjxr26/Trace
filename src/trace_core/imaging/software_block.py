@@ -41,11 +41,8 @@ def _systemd_automount_state() -> str:
         Path("/usr/lib/systemd/system"),
         Path("/run/systemd/generator"),
     ):
-        try:
-            automount_units = tuple(directory.glob("*.automount"))
-            mount_units = tuple(directory.glob("*.mount"))
-        except OSError:
-            return "UNKNOWN"
+        automount_units = tuple(directory.glob("*.automount"))
+        mount_units = tuple(directory.glob("*.mount"))
         if automount_units:
             return "ENABLED"
         for unit in mount_units:

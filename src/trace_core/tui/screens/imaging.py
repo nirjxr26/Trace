@@ -20,7 +20,7 @@ from trace_core.devices.renderers import format_bytes
 from trace_core.imaging.domain import ImagingInterruptedError, ImagingOperation, ImagingSourceKind, ImagingState
 from trace_core.imaging.service import ImagingService
 from trace_core.tui.actions import run_guarded
-from trace_core.tui.design.text import kv_row, section_head
+from trace_core.tui.design.text import kv_row, section_head, state_label
 from trace_core.tui.design.tokens import LABEL_LG, STAGE_TONES
 from trace_core.tui.design.widgets import ListDetailPane, ModalFrame, SegmentedProgress
 from trace_core.tui.forms import CasePicker, TextInputModal, YesNoModal, _BaseModal
@@ -49,9 +49,6 @@ class _InspectModal(_BaseModal):
             with Horizontal(id="palette-head"):
                 yield Static(title, id="status-title")
                 yield Static("esc", id="palette-esc")
-
-    def action_dismiss_cancel(self) -> None:
-        self.dismiss(None)
 
 
 class PieceHashesModal(_InspectModal):
@@ -272,7 +269,7 @@ class ImagingView(TablePane[ImagingOperation]):
     def _service(self) -> ImagingService:
         return ImagingService(self._manager)
 
-    def compose(self):  # type: ignore[no-untyped-def]
+    def compose(self) -> ComposeResult:
         yield ListDetailPane(
             top_id="imaging-top",
             left_id="imaging-left",
@@ -335,9 +332,9 @@ class ImagingView(TablePane[ImagingOperation]):
             ]
         self.fill_table(operations, [str(operation.id) for operation in operations])
 
-    def row_cells(self, operation: ImagingOperation, selected: bool) -> list[str]:  # type: ignore[no-untyped-def]
+    def row_cells(self, operation: ImagingOperation, selected: bool) -> list[str]:
         prefix = SELECT_PREFIX if selected else "  "
-        state = operation.state.value.replace("_", " ").title()
+        state = state_label(operation.state.value)
         return [
             f"{prefix}{operation.case_number}",
             state,
@@ -428,7 +425,7 @@ class ImagingView(TablePane[ImagingOperation]):
             "manifest_version": "trace-imaging-manifest-v1",
             "format": "RAW",
             "byte_integrity": "verified",
-            "tool_version": "0.6.2",
+            "tool_version": "0.6.3",
             "expected_bytes": 8_000_000_000,
             "copied_bytes": 7_812_345_678,
             "acquisition_sha256": digest,

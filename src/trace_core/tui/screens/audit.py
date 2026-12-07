@@ -18,7 +18,7 @@ from trace_core.core.ui.renderers import sanitize_terminal
 from trace_core.core.ui.theme import THEME_TOKENS
 from trace_core.tui.actions import confirm_overwrite, run_guarded
 from trace_core.tui.design.text import kv_row, section_head
-from trace_core.tui.design.tokens import LABEL_MD, LABEL_SM
+from trace_core.tui.design.tokens import LABEL_SM
 from trace_core.tui.design.widgets import ListDetailPane, sync_detail_width, unknown_command
 from trace_core.tui.forms import RawModal, TextInputModal
 from trace_core.tui.widgets import DossierScroll, TablePane
@@ -184,10 +184,6 @@ class AuditView(TablePane[AuditEventSummaryDto]):
             return
         self.render_detail()
 
-    @staticmethod
-    def _detail_row(body: Text, label: str, value: str) -> None:
-        kv_row(body, label, value, LABEL_MD)
-
     def _append_integrity(
         self, body: Text, event: AuditEventDto, intact: bool | None, hash_ok: bool | None, key_problem: str
     ) -> None:
@@ -200,12 +196,12 @@ class AuditView(TablePane[AuditEventSummaryDto]):
             chain = "Mismatch"
         else:
             chain = "Not verified"
-        self._detail_row(body, "Chain status", chain)
+        kv_row(body, "Chain status", chain)
         signature = "Verified" if event.signature and intact is True and not key_problem else "Not verified"
-        self._detail_row(body, "Signature", signature)
+        kv_row(body, "Signature", signature)
         if key_problem:
             signing = "Development key" if key_problem == "insecure_key" else "Key unavailable"
-            self._detail_row(body, "Signing key", signing)
+            kv_row(body, "Signing key", signing)
             body.append("This is a key problem, not evidence of tampering.\n", style=DOT_BAD)
 
     @staticmethod
@@ -250,10 +246,10 @@ class AuditView(TablePane[AuditEventSummaryDto]):
     def _append_event_details(self, body: Text, e: AuditEventDto, utc: str, ist: str, unreadable: bool) -> None:
         body.append(f"#{e.seq} · {action_title(e.action.value)}\n", style=THEME_TOKENS["accent"])
         section_head(body, "EVENT DETAILS")
-        self._detail_row(body, "Event", e.action.value)
-        self._detail_row(body, "Case", subject_case_label(e.subject_case_number))
-        self._detail_row(body, "Actor", e.actor)
-        self._detail_row(body, "Timestamp", f"{utc} / {ist}")
+        kv_row(body, "Event", e.action.value)
+        kv_row(body, "Case", subject_case_label(e.subject_case_number))
+        kv_row(body, "Actor", e.actor)
+        kv_row(body, "Timestamp", f"{utc} / {ist}")
         if unreadable:
             body.append("unreadable — details cannot be shown\n", style="dim")
 
@@ -266,9 +262,9 @@ class AuditView(TablePane[AuditEventSummaryDto]):
             record = self._observed().get(node)
             serial = e.subject_device_serial or str(details.get("serial") or "")
             body.append(f"  {sanitize_terminal(device_heading(node, record.model if record else None, None))}\n")
-            self._detail_row(body, "Node", node)
-            self._detail_row(body, "Serial", serial)
-            self._detail_row(body, "Evidence label", str(details.get("label") or ""))
+            kv_row(body, "Node", node)
+            kv_row(body, "Serial", serial)
+            kv_row(body, "Evidence label", str(details.get("label") or ""))
         else:
             body.append("  No subject device recorded.\n", style="dim")
         return node
@@ -284,7 +280,7 @@ class AuditView(TablePane[AuditEventSummaryDto]):
             for field in changed:
                 old = fit_text(format_change_value(before.get(field)), 42)
                 new = fit_text(format_change_value(after.get(field)), 42)
-                self._detail_row(body, field.replace("_", " ").title(), f"{old} → {new}")
+                kv_row(body, field.replace("_", " ").title(), f"{old} → {new}")
 
     def render_detail(self) -> None:
         from datetime import UTC

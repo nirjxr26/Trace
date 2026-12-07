@@ -5,6 +5,7 @@ from typing import BinaryIO, Protocol
 from trace_core.imaging.domain import (
     ImagingSource,
     ImagingSourceChangedError,
+    ImagingSourceKind,
     ImagingSourceReadError,
     ImagingSourceUnavailableError,
 )
@@ -168,12 +169,12 @@ class BlockDeviceSource:
         return None, os.open(self.node, flags)
 
     def _identity_of(self, fd: int) -> tuple[int, int]:
-        stat = os.fstat(fd)
-        return stat.st_dev, stat.st_ino
+        file_stat = os.fstat(fd)
+        return file_stat.st_dev, file_stat.st_ino
 
 
 def open_source(source: ImagingSource, expected_stat: os.stat_result | None = None) -> SourceReader:
-    if source.kind.value == "OS":
+    if source.kind is ImagingSourceKind.OS:
         return BlockDeviceSource(source.node, source.size_bytes)
     if expected_stat is None:
         raise ImagingSourceUnavailableError("The fixture source has no recorded file identity.")

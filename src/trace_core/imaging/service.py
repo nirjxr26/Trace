@@ -1,7 +1,6 @@
 import hashlib
 import json
 import os
-from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO, Literal
@@ -29,6 +28,7 @@ from trace_core.core.operators import (
 from trace_core.core.service import BaseService
 from trace_core.core.settings import settings
 from trace_core.devices.domain import WpVerdict
+from trace_core.devices.synthetic import synthetic_serial
 from trace_core.imaging.destination import (
     append_partial,
     checkpoint_path,
@@ -71,7 +71,15 @@ from trace_core.imaging.domain import (
 from trace_core.imaging.repository import SqlAlchemyImagingRepository
 from trace_core.imaging.software_block import preflight_software_write_block
 from trace_core.imaging.source import SourceReader, open_source
-from trace_core.imaging.stream import CHUNK_SIZE, PIECE_SIZE, copy_raw_with_regions, hash_stream
+from trace_core.imaging.stream import (
+    CHUNK_SIZE,
+    PIECE_SIZE,
+    Cancelled,
+    Progress,
+    ProgressWithDigest,
+    copy_raw_with_regions,
+    hash_stream,
+)
 from trace_core.imaging.vault import ALGORITHM, open_sealed, seal_file
 from trace_core.updates.lock import update_lock
 
@@ -80,9 +88,6 @@ _CHECKPOINT_BYTES = 64 * 1024 * 1024
 _VIEW_IMAGING = "view imaging operations"
 _IMAGING_OPERATION = "Imaging operation"
 _PARTIAL_MISMATCH = "The partial image does not match the resume checkpoint."
-Progress = Callable[[int, int], None]
-CheckpointProgress = Callable[[int, int, str], None]
-Cancelled = Callable[[], bool]
 
 
 class ImagingService(BaseService):
@@ -698,7 +703,7 @@ class ImagingService(BaseService):
     def _check_synthetic_source(
         source: ImagingSource, stream_digest: str, new_regions: tuple[ImagingBadRegion, ...], offset: int
     ) -> None:
-        if source.synthetic and not new_regions and source.serial != f"SYNTH-{stream_digest[:32]}" and offset == 0:
+        if source.synthetic and not new_regions and source.serial != synthetic_serial(stream_digest) and offset == 0:
             raise ImagingSourceChangedError("The fixture source no longer matches its preflight identity.")
 
     def _acquire_bytes(
@@ -784,7 +789,7 @@ class ImagingService(BaseService):
         cancelled: Cancelled | None,
         bad_regions: list[ImagingBadRegion] | None = None,
         digest: str = "",
-    ) -> tuple[CheckpointProgress, Cancelled]:
+    ) -> tuple[ProgressWithDigest, Cancelled]:
         position = {"bytes": offset}
         digest_state = {"value": digest}
         regions = bad_regions if bad_regions is not None else []

@@ -13,6 +13,7 @@ from trace_core.core.ui.renderers import (
     console,
     render_minimalist_table,
     render_output,
+    render_section_title,
 )
 from trace_core.core.ui.theme import THEME_HEX, THEME_TOKENS
 from trace_core.devices.domain import WpVerdict
@@ -146,8 +147,6 @@ def _inspection_card(inspection: InspectionDto, case_numbers: list[str] | None =
         tight=True,
     )
     if case_numbers:
-        from trace_core.core.ui.renderers import render_section_title
-
         console.print("")
         render_section_title("CASES")
         console.print("")

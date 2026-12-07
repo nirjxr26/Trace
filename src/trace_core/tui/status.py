@@ -26,6 +26,10 @@ CHECKING = "Checking…"
 CHECKING_UPDATES = "Checking for updates…"
 
 
+def _cached_target(cached: dict[str, Any] | None) -> str:
+    return str((cached or {}).get("target") or "")
+
+
 class StatusModal(_BaseModal, ModalScreen[None]):
     """Read-only status rows. Updates and System status drill in place."""
 
@@ -120,7 +124,7 @@ class StatusModal(_BaseModal, ModalScreen[None]):
     def _update_label(cached: dict[str, Any] | None) -> str | Text:
         if cached is None:
             return "Not checked"
-        target = str(cached.get("target") or "")
+        target = _cached_target(cached)
         if target:
             return f"Available {target}"
         return "Up to date"
@@ -214,7 +218,7 @@ class StatusModal(_BaseModal, ModalScreen[None]):
         except Exception as exc:
             self.call_later(self._update_detail, self._bad(f"Check failed · {_detail(exc)}"))
             return
-        target = str((payload or {}).get("target") or "")
+        target = _cached_target(payload)
         detail: str | Text = (
             f"Update available to {target}\nInstall with: trace update install"
             if target

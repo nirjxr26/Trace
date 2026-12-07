@@ -291,15 +291,19 @@ def test_every_when_label_is_now_timestamp() -> None:
 def test_the_label_columns_stay_aligned_after_the_rename() -> None:
     """`Timestamp` is wider than `When`; a hand-padded column that is not re-padded
     knocks every sibling label out of alignment."""
+    import inspect
+
+    from trace_core.tui.design.text import kv_row
     from trace_core.tui.design.tokens import LABEL_MD
     from trace_core.tui.screens import audit as audit_screen
     from trace_core.tui.screens import devices as devices_screen
 
     assert LABEL_MD == 16
-    for module in (audit_screen, devices_screen):
-        source = inspect_source(module)
-        assert "kv_row(body, label, value, LABEL_MD)" in source
-        assert "LABEL_MD" in source
+    assert inspect.signature(kv_row).parameters["width"].default == LABEL_MD
+    assert "kv_row(body, label, value, LABEL_MD)" in inspect_source(devices_screen)
+    for line in inspect_source(audit_screen).splitlines():
+        if "kv_row(" in line:
+            assert "LABEL_MD" not in line
 
 
 def inspect_source(module) -> str:  # noqa: ANN001

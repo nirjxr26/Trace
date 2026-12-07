@@ -42,22 +42,21 @@ def previous_path(base: str | Path) -> Path:
     return Path(base) / "previous-version"
 
 
-def read_active(base: str | Path) -> str | None:
-    p = active_path(base)
-    if not p.exists():
+def _read_pointer(path: Path) -> str | None:
+    if not path.exists():
         return None
-    return p.read_text(encoding="utf-8").strip() or None
+    return path.read_text(encoding="utf-8").strip() or None
+
+
+def read_active(base: str | Path) -> str | None:
+    return _read_pointer(active_path(base))
 
 
 def read_previous(base: str | Path) -> str | None:
-    p = previous_path(base)
-    if not p.exists():
-        return None
-    return p.read_text(encoding="utf-8").strip() or None
+    return _read_pointer(previous_path(base))
 
 
 def _binding_path(staging_dir: Path, name: str) -> Path:
-    from trace_core.core.fs import check_contained
     from trace_core.updates.verifier import assert_safe_filename
 
     assert_safe_filename(name)
@@ -90,15 +89,13 @@ def _stage_artifact_locked(
     tmp = check_contained(staging_dir / f"{src.name}.partial", staging_dir)
     if expected_sha256 is None:
         raise UpdateVerificationError("staging requires an expected hash")
-    offset = _stage_copy(src, staging_dir, dst, tmp, expected_sha256, binding)
-    return offset
+    staged_path = _stage_copy(src, staging_dir, dst, tmp, expected_sha256, binding)
+    return staged_path
 
 
 def _stage_copy(
     src: Path, staging_dir: Path, dst: Path, tmp: Path, expected_sha256: str | None, binding: dict | None
 ) -> Path:
-    from trace_core.core.fs import atomic_write_lines
-
     offset = 0
     if tmp.exists():
         prior = _read_binding(staging_dir, src.name)
@@ -202,21 +199,25 @@ def _stage_release_locked(
 
 def prune_retention(base: str | Path, keep_backups: int = RETENTION_BACKUPS) -> None:
     """Single source for retention. Prunes old staging tx dirs, artifact cache, keeps N backups."""
-    import shutil as _shutil
-
     cutoff = time.time() - RETENTION_STAGING_DAYS * 86400
     staging = Path(base) / "staging"
     if staging.is_dir():
         for child in staging.iterdir():
+            if not child.is_dir():
+                continue
             try:
-                if child.is_dir() and child.stat().st_mtime < cutoff:
-                    _shutil.rmtree(child, ignore_errors=True)
+                expired = child.stat().st_mtime < cutoff
             except OSError:
                 continue
+            if expired:
+                shutil.rmtree(child, ignore_errors=True)
     backups = Path(base) / "backups"
     if backups.is_dir():
         try:
             files = sorted([p for p in backups.iterdir() if p.is_file()], key=lambda p: p.stat().st_mtime, reverse=True)
+        except OSError:
+            files = []
+        try:
             for stale in files[keep_backups:]:
                 stale.unlink(missing_ok=True)
         except OSError:
@@ -235,12 +236,16 @@ def _set_active(base: str | Path, version: str) -> None:
     fsync_dir(Path(base))
 
 
+def _require_complete_release(root: Path, version: str, message: str) -> None:
+    target = check_contained(root / version, root)
+    if not target.is_dir() or not any(target.iterdir()):
+        raise FileNotFoundError(message)
+
+
 def activate(base: str | Path, version: str) -> None:
     with update_lock():
         root = releases_root(base)
-        target = check_contained(root / version, root)
-        if not target.is_dir() or not any(target.iterdir()):
-            raise FileNotFoundError(f"release {version} is not a complete staged release")
+        _require_complete_release(root, version, f"release {version} is not a complete staged release")
         current = read_active(base)
         if current and current != version:
             atomic_write_lines(previous_path(base), [current])
@@ -254,8 +259,6 @@ def rollback(base: str | Path) -> str:
         previous = read_previous(base)
         if not previous:
             raise FileNotFoundError("no previous version to restore")
-        target = check_contained(root / previous, root)
-        if not target.is_dir() or not any(target.iterdir()):
-            raise FileNotFoundError(f"previous release {previous} is not intact")
+        _require_complete_release(root, previous, f"previous release {previous} is not intact")
         _set_active(base, previous)
         return previous

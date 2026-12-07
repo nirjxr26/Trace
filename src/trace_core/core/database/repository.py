@@ -3,7 +3,7 @@
 from abc import ABC, abstractmethod
 from typing import Any, TypeVar
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from trace_core.core.clock import now_utc
@@ -112,8 +112,6 @@ class SqlAlchemyBaseRepository[ModelT, EntityT, IdT](ABC):
 
     def count(self, include_deleted: bool = False) -> int:
         """Count total entities matching soft-delete criteria."""
-        from sqlalchemy import func
-
         stmt = select(func.count()).select_from(self.model_cls)
         if hasattr(self.model_cls, "is_deleted") and not include_deleted:
             stmt = stmt.where(getattr(self.model_cls, "is_deleted").is_(False))

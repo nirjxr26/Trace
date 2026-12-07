@@ -40,6 +40,7 @@ _ALLOWED: dict[UpdateState, set[UpdateState]] = {
     UpdateState.INSTALLING: {UpdateState.MIGRATING, UpdateState.ROLLING_BACK, UpdateState.FAILED},
     UpdateState.MIGRATING: {UpdateState.HEALTH_CHECK, UpdateState.ROLLING_BACK, UpdateState.FAILED},
     UpdateState.HEALTH_CHECK: {UpdateState.COMPLETED, UpdateState.ROLLING_BACK, UpdateState.FAILED},
+    UpdateState.COMPLETED: set(),
     UpdateState.ROLLING_BACK: {UpdateState.ROLLED_BACK, UpdateState.RECOVERY_REQUIRED, UpdateState.FAILED},
     # ROLLED_BACK has no outgoing edge. It is a durable terminal: the rollback already ran
     # and previous-version now names the release that failed, so re-entering would

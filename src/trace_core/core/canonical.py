@@ -55,7 +55,7 @@ def _normalize_value(value: Any) -> Any:
         return canonical_ts(value)
     if isinstance(value, dict):
         # json.dumps(sort_keys=True) does the ordering; normalisation only recurses.
-        return {k: _normalize_value(value[k]) for k in value}
+        return {k: _normalize_value(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [_normalize_value(v) for v in value]
     return value
@@ -64,9 +64,13 @@ def _normalize_value(value: Any) -> Any:
 def canonical_json(obj: dict[str, Any]) -> bytes:
     """Serialize dict to canonical JSON bytes for hashing."""
     normalized = _normalize_value(obj)
-    return json.dumps(normalized, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode(
-        "utf-8"
-    )
+    return json.dumps(
+        normalized,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")
 
 
 def canonical_json_str(obj: dict[str, Any]) -> str:

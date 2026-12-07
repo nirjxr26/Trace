@@ -43,6 +43,10 @@ def synthetic_serial(content_hash: str) -> str:
     return f"SYNTH-{content_hash[:SYNTHETIC_SERIAL_WIDTH]}"
 
 
+def is_synthetic_serial(serial: str) -> bool:
+    return serial.startswith("SYNTH-")
+
+
 def synthetic_serial_variants(serial: str) -> tuple[str, ...]:
     """Stored forms of a synthetic serial: the current width plus its legacy truncation."""
     variants = [serial]
@@ -57,7 +61,3 @@ def absent_serial(node: str, *, size_bytes: int | None = None, model: str | None
     """Serial for a device that vanished: deterministic, never content-derived [D13]."""
     observed = f"absent:{node}:{size_bytes if size_bytes is not None else '?'}:{model or '?'}"
     return synthetic_serial(hashlib.sha256(observed.encode()).hexdigest())
-
-
-def is_synthetic_serial(serial: str) -> bool:
-    return serial.startswith("SYNTH-")

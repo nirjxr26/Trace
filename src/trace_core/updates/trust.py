@@ -35,21 +35,19 @@ def trust_root() -> Path:
     return root
 
 
-def trust_key_path(key_id: str) -> Path:
+def _contained_key_path(key_id: str, relative: Path, what: str) -> Path:
     from trace_core.updates.errors import UpdateVerificationError
 
     root = trust_root()
     try:
-        return check_contained(root / f"{_key_suffix(key_id)}.pub", root, what="trust key")
+        return check_contained(root / relative, root, what=what)
     except ValueError as e:
         raise UpdateVerificationError(f"refusing trust path for {key_id!r}") from e
+
+
+def trust_key_path(key_id: str) -> Path:
+    return _contained_key_path(key_id, Path(f"{_key_suffix(key_id)}.pub"), "trust key")
 
 
 def revoked_path(key_id: str) -> Path:
-    from trace_core.updates.errors import UpdateVerificationError
-
-    root = trust_root()
-    try:
-        return check_contained(root / "revoked" / _key_suffix(key_id), root, what="revocation marker")
-    except ValueError as e:
-        raise UpdateVerificationError(f"refusing trust path for {key_id!r}") from e
+    return _contained_key_path(key_id, Path("revoked") / _key_suffix(key_id), "revocation marker")

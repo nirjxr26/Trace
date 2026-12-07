@@ -161,9 +161,6 @@ class RawModal(_BaseModal):
         self._body = body
 
     def compose(self) -> ComposeResult:
-        from textual.containers import VerticalScroll
-        from textual.widgets import Static
-
         with ModalFrame(widget_id="raw-box"):
             yield Label(self._title)
             with VerticalScroll(id="raw-body"):
@@ -463,8 +460,6 @@ class CasePicker(_BaseModal):
         self._search_timer: Timer | None = None
 
     def compose(self) -> ComposeResult:
-        from textual.widgets import Input, ListView
-
         with ModalFrame(widget_id="case-pick-box"):
             with Vertical(id="case-pick-head"):
                 yield Label(self._title, id="case-pick-title")
@@ -479,7 +474,7 @@ class CasePicker(_BaseModal):
         self.query_one("#case-pick-filter", Input).focus()
 
     def _rebuild(self, term: str) -> None:
-        from textual.widgets import ListItem, ListView
+        from textual.widgets import ListItem
 
         try:
             self._rows = self._load(term.strip())

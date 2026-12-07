@@ -158,8 +158,6 @@ def _list(
         limit=limit,
         offset=offset,
     )
-    if recent:
-        filter_dto = filter_dto.model_copy(update={"recent": True})
     items = CaseService(ctx.session_manager).list_cases(filter_dto)
     return to_result(
         {

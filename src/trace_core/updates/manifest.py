@@ -10,6 +10,7 @@ MAX_MANIFEST_BYTES = 1_048_576
 MAX_ARTIFACT_BYTES = 512 * 1_048_576
 VERSION_PATTERN = r"^[0-9]+\.[0-9]+\.[0-9]+([._-][a-zA-Z0-9]+)*(\+[a-zA-Z0-9._-]+)?$"
 VERSION_MAX_LENGTH = 64
+_MAX_ERROR_DETAILS = 5
 
 
 class ManifestArtifact(BaseModel):
@@ -65,10 +66,11 @@ def _validate(data: dict[str, Any]) -> ReleaseManifest:
     try:
         return ReleaseManifest.model_validate(data)
     except PydanticValidationError as e:
-        errs = e.errors()[:5]
+        all_errs = e.errors()
+        errs = all_errs[:_MAX_ERROR_DETAILS]
         details = "; ".join(f"{'.'.join(map(str, err['loc']))}: {err['msg']}" for err in errs)
-        if len(e.errors()) > 5:
-            details += f"; +{len(e.errors()) - 5} more"
+        if len(all_errs) > _MAX_ERROR_DETAILS:
+            details += f"; +{len(all_errs) - _MAX_ERROR_DETAILS} more"
         raise UpdateVerificationError(f"invalid manifest: {details}") from e
 
 
