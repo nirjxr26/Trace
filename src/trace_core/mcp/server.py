@@ -14,7 +14,7 @@ from trace_core import __version__
 from trace_core.audit.builder import command_context
 from trace_core.core.database.session import DatabaseSessionManager, db_manager
 from trace_core.mcp import MCP_PROTOCOL_VERSION, SERVER_NAME
-from trace_core.mcp.errors import map_error, result
+from trace_core.mcp.errors import is_error_exception, map_error, result
 from trace_core.mcp.identity import active_operator
 
 
@@ -48,7 +48,8 @@ def mcp_tool(
     def register(fn: Callable[..., Any]) -> Callable[..., Any]:
         wrapped = decorator(fn)
         tool = server._tool_manager.get_tool(name)
-        assert tool is not None, f"tool {name} was not registered"
+        if tool is None:
+            raise RuntimeError(f"tool {name} was not registered")
         base_model = tool.fn_metadata.arg_model
         strict_model = type(
             f"{name}StrictArguments",
@@ -78,13 +79,14 @@ def instrumented(ctx: ServerContext, label: str, kind: Literal["tool", "resource
     command = f"mcp {label}" if kind == "tool" else f"mcp resource {label}"
     try:
         with command_context(command):
-            operator_row = active_operator(ctx.session_manager)
-            span.operator = f"{operator_row.name}@{operator_row.host}"
+            operator = active_operator(ctx.session_manager)
+            span.operator = f"{operator.name}@{operator.host}"
             yield span
     except Exception as exc:
-        span.outcome = "error"
+        counts_as_error = is_error_exception(exc)
+        span.outcome = "error" if counts_as_error else "ok"
         span.mapped = map_error(exc, span.correlation_id)
-        span.error_code = span.mapped["code"]
+        span.error_code = span.mapped["code"] if counts_as_error else ""
         if kind == "tool":
             logger.error(
                 "mcp_tool_failure",
@@ -107,8 +109,6 @@ def instrumented(ctx: ServerContext, label: str, kind: Literal["tool", "resource
 
 
 def execute(ctx: ServerContext, tool: str, operation: Callable[[], dict[str, Any]]) -> Any:
-    from trace_core.updates.errors import UpdateNotAvailableError
-
     span = Span()
     try:
         with instrumented(ctx, tool, "tool", span):
@@ -116,4 +116,4 @@ def execute(ctx: ServerContext, tool: str, operation: Callable[[], dict[str, Any
         return result(payload)
     except Exception as exc:
         mapped = span.mapped or map_error(exc, span.correlation_id)
-        return result(mapped, is_error=not isinstance(exc, UpdateNotAvailableError))
+        return result(mapped, is_error=is_error_exception(exc))

@@ -1,6 +1,6 @@
 import hashlib
-from collections.abc import Callable
-from typing import Any, BinaryIO, Protocol
+from collections.abc import Callable, Iterator
+from typing import BinaryIO, Protocol
 
 from trace_core.imaging.domain import ImagingBadRegion, ImagingInterruptedError, ImagingSourceReadError
 
@@ -15,28 +15,19 @@ class RawSource(Protocol):
     def seek(self, offset: int, /) -> object: ...
 
 
+class HashLike(Protocol):
+    def update(self, data: bytes) -> None: ...
+
+    def hexdigest(self) -> str: ...
+
+
 Progress = Callable[[int, int], None]
 ProgressWithDigest = Callable[[int, int, str], None]
 Cancelled = Callable[[], bool]
 
 
-def _read_chunk(
-    source: RawSource,
-    wanted: int,
-    absolute_offset: int,
-    allowed: int,
-    bad_regions: list[ImagingBadRegion],
-    on_bad_region: Callable[[ImagingBadRegion], None] | None,
-) -> bytes:
-    try:
-        chunk = source.read(wanted)
-    except ImagingSourceReadError as exc:
-        source.seek(absolute_offset + wanted)
-        chunk = b"\0" * wanted
-        region = ImagingBadRegion(offset=absolute_offset, length=wanted, cause=str(exc)[:512])
-        bad_regions.append(region)
-        if on_bad_region is not None:
-            on_bad_region(region)
+def _read_chunk(source: RawSource, wanted: int, allowed: int) -> bytes:
+    chunk = source.read(wanted)
     if chunk is None:
         raise BlockingIOError("Source read did not complete.")
     if not chunk:
@@ -46,7 +37,37 @@ def _read_chunk(
     return chunk
 
 
-def _write_chunk(chunk: bytes, destination: BinaryIO, digest: Any) -> int:
+def _zero_bad_region(
+    source: RawSource,
+    wanted: int,
+    absolute_offset: int,
+    cause: str,
+    bad_regions: list[ImagingBadRegion],
+    on_bad_region: Callable[[ImagingBadRegion], None] | None,
+) -> bytes:
+    source.seek(absolute_offset + wanted)
+    region = ImagingBadRegion(offset=absolute_offset, length=wanted, cause=cause[:512])
+    bad_regions.append(region)
+    if on_bad_region is not None:
+        on_bad_region(region)
+    return b"\0" * wanted
+
+
+def _next_chunk(
+    source: RawSource,
+    wanted: int,
+    absolute_offset: int,
+    allowed: int,
+    bad_regions: list[ImagingBadRegion],
+    on_bad_region: Callable[[ImagingBadRegion], None] | None,
+) -> bytes:
+    try:
+        return _read_chunk(source, wanted, allowed)
+    except ImagingSourceReadError as exc:
+        return _zero_bad_region(source, wanted, absolute_offset, str(exc), bad_regions, on_bad_region)
+
+
+def _write_chunk(chunk: bytes, destination: BinaryIO, digest: HashLike) -> int:
     written_total = 0
     while written_total < len(chunk):
         written = destination.write(chunk[written_total:])
@@ -65,7 +86,7 @@ def copy_raw_with_regions(
     offset: int = 0,
     progress: Progress | None = None,
     progress_with_digest: ProgressWithDigest | None = None,
-    digest: Any | None = None,
+    digest: HashLike | None = None,
     cancelled: Cancelled | None = None,
     on_bad_region: Callable[[ImagingBadRegion], None] | None = None,
 ) -> tuple[int, str, tuple[ImagingBadRegion, ...]]:
@@ -83,7 +104,7 @@ def copy_raw_with_regions(
         if cancelled is not None and cancelled():
             raise ImagingInterruptedError("Acquisition cancelled; a resume checkpoint was written.")
         wanted = min(CHUNK_SIZE, remaining - copied)
-        chunk = _read_chunk(source, wanted, offset + copied, remaining - copied, bad_regions, on_bad_region)
+        chunk = _next_chunk(source, wanted, offset + copied, remaining - copied, bad_regions, on_bad_region)
         copied += _write_chunk(chunk, destination, digest)
         if progress_with_digest is not None:
             progress_with_digest(offset + copied, expected_bytes, digest.hexdigest())
@@ -97,35 +118,21 @@ def copy_raw(source: RawSource, destination: BinaryIO, expected_bytes: int, **kw
     return copied, digest
 
 
+def _chunks(stream: BinaryIO, size: int) -> Iterator[bytes]:
+    while True:
+        chunk = stream.read(size)
+        if chunk is None:
+            raise BlockingIOError(IMAGE_READ_FAILED)
+        if not chunk:
+            return
+        yield chunk
+
+
 def hash_stream(stream: BinaryIO) -> str:
     digest = hashlib.sha256()
-    while True:
-        chunk = stream.read(CHUNK_SIZE)
-        if chunk is None:
-            raise BlockingIOError(IMAGE_READ_FAILED)
-        if not chunk:
-            break
+    for chunk in _chunks(stream, CHUNK_SIZE):
         digest.update(chunk)
     return digest.hexdigest()
-
-
-def verify_raw(image: BinaryIO, expected_bytes: int, expected_sha256: str) -> bool:
-    if expected_bytes < 0:
-        raise ValueError("Expected byte count must not be negative.")
-
-    digest = hashlib.sha256()
-    count = 0
-    while True:
-        chunk = image.read(CHUNK_SIZE)
-        if chunk is None:
-            raise BlockingIOError(IMAGE_READ_FAILED)
-        if not chunk:
-            break
-        count += len(chunk)
-        if count > expected_bytes:
-            return False
-        digest.update(chunk)
-    return count == expected_bytes and digest.hexdigest() == expected_sha256
 
 
 def verify_raw_with_pieces(
@@ -139,12 +146,7 @@ def verify_raw_with_pieces(
     pieces: list[str] = []
     count = 0
     piece_count = 0
-    while True:
-        chunk = image.read(piece_size)
-        if chunk is None:
-            raise BlockingIOError(IMAGE_READ_FAILED)
-        if not chunk:
-            break
+    for chunk in _chunks(image, piece_size):
         count += len(chunk)
         if count > expected_bytes:
             return False, ()

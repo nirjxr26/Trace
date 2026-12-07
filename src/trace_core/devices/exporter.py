@@ -6,9 +6,11 @@ the same atomic helper so a partial export never replaces a good file.
 """
 
 import json
+from collections.abc import Iterator
 from pathlib import Path
 
-from sqlalchemy import func, select
+from sqlalchemy import ColumnElement, func, select
+from sqlalchemy.orm import Session
 
 from trace_core.core.fs import atomic_write_lines
 from trace_core.devices.models import CaseDeviceModel, DeviceFingerprintModel
@@ -32,7 +34,7 @@ def _record_dict(row: DeviceFingerprintModel) -> dict[str, object]:
         "source": row.source,
         "verdict": row.verdict,
         "unknown_cause": row.unknown_cause,
-        "inspected_at": row.inspected_at.isoformat() if row.inspected_at else None,
+        "inspected_at": row.inspected_at.isoformat(),
         "inspected_by": row.inspected_by,
     }
 
@@ -42,25 +44,23 @@ def _node_subquery(case_number: str):
 
 
 def export_observations(
-    session,  # type: ignore[no-untyped-def]
+    session: Session,
     out_path: str | Path,
     *,
     case_number: str | None = None,
     serial: str | None = None,
-) -> Path:  # type: ignore[no-untyped-def]
+) -> Path:
     """Write device observations to a JSONL file. Both filters are optional and combine."""
-    count_stmt = select(func.count()).select_from(DeviceFingerprintModel)
-    stmt = select(DeviceFingerprintModel).order_by(DeviceFingerprintModel.inspected_at.asc())
+    filters: list[ColumnElement[bool]] = []
     if case_number:
-        nodes = _node_subquery(case_number)
-        count_stmt = count_stmt.where(DeviceFingerprintModel.node.in_(nodes))
-        stmt = stmt.where(DeviceFingerprintModel.node.in_(nodes))
+        filters.append(DeviceFingerprintModel.node.in_(_node_subquery(case_number)))
     if serial:
-        count_stmt = count_stmt.where(DeviceFingerprintModel.serial == serial)
-        stmt = stmt.where(DeviceFingerprintModel.serial == serial)
+        filters.append(DeviceFingerprintModel.serial == serial)
+    count_stmt = select(func.count()).select_from(DeviceFingerprintModel).where(*filters)
+    stmt = select(DeviceFingerprintModel).where(*filters).order_by(DeviceFingerprintModel.inspected_at.asc())
     count = session.scalar(count_stmt) or 0
 
-    def _lines():  # type: ignore[no-untyped-def]
+    def _lines() -> Iterator[str]:
         yield _header(count)
         for row in session.scalars(stmt).yield_per(500):
             yield json.dumps(_record_dict(row), ensure_ascii=False) + "\n"

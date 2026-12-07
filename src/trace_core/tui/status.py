@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from rich.text import Text
@@ -15,7 +16,7 @@ from textual.widgets import ListItem, ListView, Static
 
 from trace_core.core.ui.renderers import sanitize_terminal
 from trace_core.tui.forms import _BaseModal
-from trace_core.tui.palette import PALETTE_CSS
+from trace_core.tui.palette import PALETTE_CSS, PALETTE_TITLE_CSS
 from trace_core.tui.theme import DOT_BAD, DOT_OK
 
 if TYPE_CHECKING:
@@ -24,6 +25,14 @@ if TYPE_CHECKING:
 MAX_ERROR_DETAIL = 500
 CHECKING = "Checking…"
 CHECKING_UPDATES = "Checking for updates…"
+
+STATUS_ROWS: tuple[tuple[str, str, bool], ...] = (
+    ("row-database", "Migrate DB", True),
+    ("row-updates", "Check updates", False),
+    ("row-system", "System status", False),
+    ("row-integrity", "Audit integrity", True),
+)
+_ROW_IDS = tuple(row_id for row_id, _, _ in STATUS_ROWS)
 
 
 def _cached_target(cached: dict[str, Any] | None) -> str:
@@ -35,11 +44,11 @@ class StatusModal(_BaseModal, ModalScreen[None]):
 
     CSS = (
         PALETTE_CSS
+        + PALETTE_TITLE_CSS
         + """
     StatusModal { align: center middle; }
-    #status-title { width: 1fr; color: $accent; padding-left: 1; }
     #status-detail { height: auto; color: $muted; padding-left: 1; display: none; }
-    #palette-box { width: 48; }
+    StatusModal #palette-box { width: 48; }
     .cmd-value { width: auto; max-width: 32; text-align: right; color: $muted; }
     """
     )
@@ -60,43 +69,17 @@ class StatusModal(_BaseModal, ModalScreen[None]):
             with Horizontal(id="palette-head"):
                 yield Static("Settings", id="status-title")
                 yield Static("esc", id="palette-esc")
-            yield ListView(
-                ListItem(
-                    Horizontal(
-                        Static("Migrate DB", classes="cmd-label"),
-                        Static(CHECKING, classes="cmd-value"),
-                        classes="cmd-columns",
-                    ),
-                    id="row-database",
-                    disabled=True,
-                ),
-                ListItem(
-                    Horizontal(
-                        Static("Check updates", classes="cmd-label"),
-                        Static(CHECKING, classes="cmd-value"),
-                        classes="cmd-columns",
-                    ),
-                    id="row-updates",
-                ),
-                ListItem(
-                    Horizontal(
-                        Static("System status", classes="cmd-label"),
-                        Static(CHECKING, classes="cmd-value"),
-                        classes="cmd-columns",
-                    ),
-                    id="row-system",
-                ),
-                ListItem(
-                    Horizontal(
-                        Static("Audit integrity", classes="cmd-label"),
-                        Static(CHECKING, classes="cmd-value"),
-                        classes="cmd-columns",
-                    ),
-                    id="row-integrity",
-                    disabled=True,
-                ),
-                id="palette-list",
-            )
+            with ListView(id="palette-list"):
+                for row_id, label, disabled in STATUS_ROWS:
+                    yield ListItem(
+                        Horizontal(
+                            Static(label, classes="cmd-label"),
+                            Static(CHECKING, classes="cmd-value"),
+                            classes="cmd-columns",
+                        ),
+                        id=row_id,
+                        disabled=disabled,
+                    )
             yield Static("", id="status-detail")
 
     async def on_mount(self) -> None:
@@ -115,10 +98,12 @@ class StatusModal(_BaseModal, ModalScreen[None]):
     def _set_value(self, row_id: str, value: str | Text) -> None:
         from textual.css.query import NoMatches
 
+        if row_id not in _ROW_IDS:
+            raise ValueError(f"unknown status row: {row_id}")
         try:
             self.query_one(f"#{row_id} .cmd-value", Static).update(value)
         except NoMatches:
-            pass
+            self.log.warning(f"status row not mounted: {row_id}")
 
     @staticmethod
     def _update_label(cached: dict[str, Any] | None) -> str | Text:
@@ -137,24 +122,24 @@ class StatusModal(_BaseModal, ModalScreen[None]):
     def _good(message: str) -> Text:
         return Text(message, style=DOT_OK)
 
-    async def _load_all(self) -> None:
+    def _collect_status(self) -> tuple[Any, bool, Any]:
         from trace_core.audit.service import AuditService
         from trace_core.core.database.health import fetch_db_snapshot
 
-        def gather() -> tuple[Any, bool, Any, int | None]:
-            snapshot = fetch_db_snapshot(self._manager)
-            healthy, _ = health_rows(self._manager)
-            result = AuditService(self._manager).verify()
-            mismatch = result.first_mismatch_seq if not result.is_valid else None
-            return snapshot, healthy, result, mismatch
+        snapshot = fetch_db_snapshot(self._manager)
+        healthy, _ = health_rows(self._manager)
+        result = AuditService(self._manager).verify()
+        return snapshot, healthy, result
 
+    async def _load_all(self) -> None:
         try:
-            snapshot, healthy, result, mismatch = await asyncio.to_thread(gather)
+            snapshot, healthy, result = await asyncio.to_thread(self._collect_status)
         except Exception as exc:
             message = self._bad(f"Check failed · {_detail(exc)}")
             for row_id in ("row-database", "row-system", "row-integrity"):
                 self.call_later(self._set_value, row_id, message)
             return
+        mismatch = result.first_mismatch_seq if not result.is_valid else None
         database = self._good("Connected") if snapshot.healthy else self._bad(f"Unreachable · {snapshot.message}")
         system = self._good("Healthy") if healthy else self._bad("Unhealthy")
         if result.is_valid:
@@ -163,9 +148,9 @@ class StatusModal(_BaseModal, ModalScreen[None]):
             integrity = self._bad(f"Mismatch · seq {mismatch}")
         else:
             integrity = self._bad("Mismatch")
-        self.call_later(self._set_value, "row-database", database)
-        self.call_later(self._set_value, "row-system", system)
-        self.call_later(self._set_value, "row-integrity", integrity)
+        rows = (("row-database", database), ("row-system", system), ("row-integrity", integrity))
+        for row_id, value in rows:
+            self.call_later(self._set_value, row_id, value)
 
     @on(ListView.Selected, "#palette-list")
     def _selected(self, event: ListView.Selected) -> None:
@@ -252,35 +237,31 @@ def health_rows(manager: DatabaseSessionManager | None) -> tuple[bool, list[tupl
     from trace_core.core.database.session import db_manager
 
     manager = manager or db_manager
-    rows: list[tuple[str, str, bool]] = []
-    for check in (_python_check, _signing_key_check):
-        try:
-            rows.append(check())
-        except Exception as exc:
-            rows.append((check.__name__.strip("_").replace("_check", "").title(), _detail(exc), False))
-    try:
+
+    def database_rows() -> list[tuple[str, str, bool]]:
         snapshot = fetch_db_snapshot(manager)
-    except Exception as exc:
-        rows.append(("Database", _detail(exc), False))
-    else:
-        rows.append(("Database", sanitize_terminal(snapshot.message)[:MAX_ERROR_DETAIL], snapshot.healthy))
+        rows = [("Database", sanitize_terminal(snapshot.message)[:MAX_ERROR_DETAIL], snapshot.healthy)]
         if snapshot.healthy:
             pending = len(snapshot.pending)
             rows.append(("Migrations", f"{pending} pending" if pending else "up to date", pending == 0))
         else:
             rows.append(("Migrations", "skipped", True))
-    try:
-        rows.append(_ledger_check(manager))
-    except Exception as exc:
-        rows.append(("Records", _detail(exc), False))
-    try:
-        rows.append(_protection_check(manager))
-    except Exception as exc:
-        rows.append(("Records Protected", _detail(exc), False))
-    try:
-        rows.append(_storage_check(probe=False))
-    except Exception as exc:
-        rows.append(("Storage", _detail(exc), False))
+        return rows
+
+    checks: tuple[tuple[str, Callable[[], list[tuple[str, str, bool]]]], ...] = (
+        ("Python", lambda: [_python_check()]),
+        ("Signing Key", lambda: [_signing_key_check()]),
+        ("Database", database_rows),
+        ("Records", lambda: [_ledger_check(manager)]),
+        ("Records Protected", lambda: [_protection_check(manager)]),
+        ("Storage", lambda: [_storage_check(probe=False)]),
+    )
+    rows: list[tuple[str, str, bool]] = []
+    for label, check in checks:
+        try:
+            rows.extend(check())
+        except Exception as exc:
+            rows.append((label, _detail(exc), False))
     return all(passed for _, _, passed in rows), rows
 
 

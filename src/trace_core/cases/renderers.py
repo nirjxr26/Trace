@@ -22,49 +22,30 @@ from trace_core.core.ui.renderers import (
 from trace_core.core.ui.theme import THEME_TOKENS
 from trace_core.core.ui.theme import THEME_TOKENS as TOK
 
+_CASE_NUMBER_COL = (COLUMN_CASE_NUMBER, {"style": THEME_TOKENS["accent"], "no_wrap": True, "max_width": 16})
+_STATUS_COL = ("Status", {"justify": "left", "no_wrap": True, "max_width": 10})
+_EXAMINER_COL = ("Examiner", {"style": THEME_TOKENS["label"], "overflow": "ellipsis", "max_width": 14})
+_EXAMINER_WIDE_COL = ("Examiner", {**_EXAMINER_COL[1], "max_width": 16})
+_OPENED_COL = ("Opened", {"style": THEME_TOKENS["muted"], "no_wrap": True, "max_width": 14})
+_TAGS_COL = ("Tags", {"style": THEME_TOKENS["tag"], "overflow": "ellipsis", "max_width": 20})
+
 
 def _case_table_columns(bp: str, term_w: int) -> list[tuple[str, dict[str, Any]]]:
     """Single source for case columns. XS 3-col, narrow MD 4-col, wide 5-col, XL 6-col."""
     from trace_core.core.ui.renderers import title_max_width
 
+    title_opts: dict[str, Any] = {"style": THEME_TOKENS["value"], "overflow": "ellipsis"}
+    title_width = title_max_width(bp, term_w)
+    if title_width is not None:
+        title_opts["max_width"] = title_width
+    title_col = ("Title", title_opts)
+
     if bp == "XS":
-        return [
-            (COLUMN_CASE_NUMBER, {"style": THEME_TOKENS["accent"], "no_wrap": True, "max_width": 16}),
-            (
-                "Title",
-                {"style": THEME_TOKENS["value"], "overflow": "ellipsis", "max_width": title_max_width(bp, term_w)},
-            ),
-            ("Status", {"justify": "left", "no_wrap": True, "max_width": 10}),
-        ]
-    if bp in ("MD", "LG") and term_w < 100:
-        return [
-            (COLUMN_CASE_NUMBER, {"style": THEME_TOKENS["accent"], "no_wrap": True, "max_width": 16}),
-            (
-                "Title",
-                {"style": THEME_TOKENS["value"], "overflow": "ellipsis", "max_width": title_max_width(bp, term_w)},
-            ),
-            ("Examiner", {"style": THEME_TOKENS["label"], "overflow": "ellipsis", "max_width": 14}),
-            ("Status", {"justify": "left", "no_wrap": True, "max_width": 10}),
-        ]
+        return [_CASE_NUMBER_COL, title_col, _STATUS_COL]
     if bp in ("MD", "LG"):
-        return [
-            (COLUMN_CASE_NUMBER, {"style": THEME_TOKENS["accent"], "no_wrap": True, "max_width": 16}),
-            (
-                "Title",
-                {"style": THEME_TOKENS["value"], "overflow": "ellipsis", "max_width": title_max_width(bp, term_w)},
-            ),
-            ("Examiner", {"style": THEME_TOKENS["label"], "overflow": "ellipsis", "max_width": 14}),
-            ("Status", {"justify": "left", "no_wrap": True, "max_width": 10}),
-            ("Opened", {"style": THEME_TOKENS["muted"], "no_wrap": True, "max_width": 14}),
-        ]
-    return [
-        (COLUMN_CASE_NUMBER, {"style": THEME_TOKENS["accent"], "no_wrap": True, "max_width": 16}),
-        ("Title", {"style": THEME_TOKENS["value"], "overflow": "ellipsis"}),
-        ("Examiner", {"style": THEME_TOKENS["label"], "overflow": "ellipsis", "max_width": 16}),
-        ("Status", {"justify": "left", "no_wrap": True, "max_width": 10}),
-        ("Opened", {"style": THEME_TOKENS["muted"], "no_wrap": True, "max_width": 14}),
-        ("Tags", {"style": THEME_TOKENS["tag"], "overflow": "ellipsis", "max_width": 20}),
-    ]
+        columns = [_CASE_NUMBER_COL, title_col, _EXAMINER_COL, _STATUS_COL]
+        return columns if term_w < 100 else [*columns, _OPENED_COL]
+    return [_CASE_NUMBER_COL, title_col, _EXAMINER_WIDE_COL, _STATUS_COL, _OPENED_COL, _TAGS_COL]
 
 
 def _group_cases(cases: list[CaseResponseDto]) -> tuple[dict[str, list[CaseResponseDto]], list[str]]:

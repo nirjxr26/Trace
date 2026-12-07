@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from rich.text import Text
@@ -9,6 +10,7 @@ from textual import on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
 from textual.notifications import SeverityLevel
+from textual.widget import Widget
 from textual.widgets import Static, TabbedContent, TabPane
 
 from trace_core.core.ui.theme import THEME_HEX
@@ -18,25 +20,21 @@ from trace_core.tui.theme import TRACE_THEME
 if TYPE_CHECKING:
     from trace_core.core.database.session import DatabaseSessionManager
 
-TAB_HINTS: dict[str, str] = {
-    "cases": "↑↓ Navigate   / Search   Ctrl+P Commands   q Quit",
-    "devices": "↑↓ Navigate   / Search   Ctrl+P Commands   q Quit",
-    "audit": "↑↓ Navigate   Enter Open   / Search   Ctrl+P Commands   q Quit",
-    "imaging": "↑↓ Operations   / Search   Ctrl+P Commands   q Quit",
+TAB_HINTS: dict[str, tuple[tuple[str, str], ...]] = {
+    "cases": (("↑↓", "Navigate"), ("/", "Search"), ("Ctrl+P", "Commands"), ("q", "Quit")),
+    "devices": (("↑↓", "Navigate"), ("/", "Search"), ("Ctrl+P", "Commands"), ("q", "Quit")),
+    "audit": (("↑↓", "Navigate"), ("Enter", "Open"), ("/", "Search"), ("Ctrl+P", "Commands"), ("q", "Quit")),
+    "imaging": (("↑↓", "Operations"), ("/", "Search"), ("Ctrl+P", "Commands"), ("q", "Quit")),
 }
 
 _TAB_ORDER = ("cases", "devices", "imaging", "audit")
 
 
-def _hint_text(hint: str) -> Text:
+def _hint_text(hints: Sequence[tuple[str, str]]) -> Text:
     text = Text()
-    for index, part in enumerate(hint.split("   ")):
-        token = part.strip()
-        if not token:
-            continue
+    for index, (key, label) in enumerate(hints):
         if index:
             text.append("   ")
-        key, _, label = token.partition(" ")
         text.append(key, style=THEME_HEX["value"])
         if label:
             text.append(f" {label}", style=THEME_HEX["muted"])
@@ -184,25 +182,41 @@ class TraceApp(App[None]):
 
     @on(TabbedContent.TabActivated)
     def _tab_switched(self, event: TabbedContent.TabActivated) -> None:
-        from textual.css.query import NoMatches
-
         tab = event.pane.id or "cases"
         if tab == self._last_tab:
             return
         self._last_tab = tab
+        self._update_hint(tab)
+        view = self._pane_view(event.pane)
+        if view is None:
+            return
+        self._activate_view(view)
+        self._focus_view(view)
+
+    def _update_hint(self, tab: str) -> None:
+        from textual.css.query import NoMatches
+
         try:
-            self.query_one("#hint", Static).update(_hint_text(TAB_HINTS.get(tab, "")))
+            self.query_one("#hint", Static).update(_hint_text(TAB_HINTS.get(tab, ())))
         except NoMatches:
             pass  # initial activation fires before the hint bar mounts
+
+    def _pane_view(self, pane: TabPane) -> Widget | None:
+        from textual.css.query import NoMatches
+
         try:
-            view = event.pane.query_one("*")
+            return pane.query_one("*")
         except NoMatches:
-            return  # content mounts lazily; each view refreshes in its own on_mount
+            return None  # content mounts lazily; each view refreshes in its own on_mount
+
+    def _activate_view(self, view: Widget) -> None:
         enter = getattr(view, "activate", None)
         if not callable(enter):
             enter = getattr(view, "refresh_data", None)
         if callable(enter):
             enter()
+
+    def _focus_view(self, view: Widget) -> None:
         focus = getattr(view, "focus_default", None)
         if callable(focus):
             focus()

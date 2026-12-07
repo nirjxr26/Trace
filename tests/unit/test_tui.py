@@ -784,9 +784,9 @@ def test_audit_hint_points_to_commands_and_only_bound_keys() -> None:
     from trace_core.tui.screens.audit import AuditView
 
     hint = TAB_HINTS["audit"]
-    assert "Ctrl+P Commands" in hint
+    assert ("Ctrl+P", "Commands") in hint
     bound = {str(b.key) for b in AuditView.BINDINGS if isinstance(b, Binding)} | {"q", "r", "enter"}
-    advertised = {token for token in hint.split() if len(token) == 1 and token.isalpha()}
+    advertised = {key for key, _ in hint if len(key) == 1 and key.isalpha()}
     assert not advertised - bound, f"hint advertises unbound keys: {advertised - bound}"
 
 

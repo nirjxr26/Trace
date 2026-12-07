@@ -1,20 +1,28 @@
 """Case repository port interface and SQLAlchemy adapter implementation."""
 
 import uuid
-from typing import Protocol
+from typing import Any, Protocol
 
 from sqlalchemy import or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from trace_core.cases.domain import Case, CaseStatus, normalize_number
+from trace_core.cases.domain import (
+    MAX_SEQUENCE as _MAX_SEQUENCE,
+)
+from trace_core.cases.domain import (
+    Case,
+    CaseStatus,
+    format_case_number,
+    normalize_number,
+    parse_case_number,
+)
+from trace_core.cases.dto import CaseFilterDto
 from trace_core.cases.models import CaseModel, CaseSequenceModel, PurgedNumberModel
-from trace_core.core.canonical import _coerce_utc_required, coerce_utc, parse_trailing_seq
+from trace_core.core.canonical import coerce_utc, coerce_utc_required, parse_trailing_seq
 from trace_core.core.clock import now_utc
 from trace_core.core.database.repository import SqlAlchemyBaseRepository, ilike_literal, paginate
 from trace_core.core.domain import parse_enum_value
-
-_MAX_SEQUENCE = 9999
 
 
 class CaseRepository(Protocol):
@@ -24,16 +32,7 @@ class CaseRepository(Protocol):
     def get_by_id(self, entity_id: uuid.UUID) -> Case | None: ...
     def get_by_number(self, number: str) -> Case | None: ...
     def resolve(self, identifier: str) -> Case | None: ...
-    def list_cases(
-        self,
-        status: CaseStatus | None = None,
-        search: str | None = None,
-        include_deleted: bool = False,
-        limit: int | None = None,
-        offset: int | None = None,
-        recent: bool = False,
-        deleted_only: bool = False,
-    ) -> list[Case]: ...
+    def list_cases(self, filters: CaseFilterDto | None = None) -> list[Case]: ...
     def update(self, entity: Case) -> Case: ...
     def delete(self, entity_id: uuid.UUID, purge: bool = False, expected_version: int | None = None) -> bool: ...
     def soft_delete(self, case_id: uuid.UUID, expected_version: int, archived_by: str | None = None) -> bool: ...
@@ -44,6 +43,29 @@ class CaseRepository(Protocol):
     def count(self, include_deleted: bool = False) -> int: ...
 
 
+_COPIED_FIELDS = (
+    "number",
+    "title",
+    "lead_examiner",
+    "closed_by",
+    "closure_reason",
+    "archived_by",
+    "version",
+    "description",
+    "notes",
+    "tags",
+    "is_deleted",
+)
+
+
+def _model_values(case: Case) -> dict[str, Any]:
+    values: dict[str, Any] = {name: getattr(case, name) for name in _COPIED_FIELDS}
+    values["status"] = case.status.value
+    values["closed_at"] = case.closed_at
+    values["archived_at"] = case.archived_at
+    return values
+
+
 class SqlAlchemyCaseRepository(SqlAlchemyBaseRepository[CaseModel, Case, uuid.UUID], CaseRepository):
     """Case persistence repository extending generic CRUD."""
 
@@ -51,72 +73,39 @@ class SqlAlchemyCaseRepository(SqlAlchemyBaseRepository[CaseModel, Case, uuid.UU
         super().__init__(session=session, model_cls=CaseModel)
 
     def lock_for_imaging(self, case_id: uuid.UUID) -> Case | None:
-        statement = (
-            update(CaseModel)
-            .where(CaseModel.id == case_id)
-            .values(version=CaseModel.version, updated_at=CaseModel.updated_at)
-        )
-        self.session.execute(statement)
-        self.session.expire_all()
-        return self.get_by_id(case_id)
+        statement = select(CaseModel).where(CaseModel.id == case_id)
+        if self.session.get_bind().dialect.name == "postgresql":
+            model = self.session.scalar(statement.with_for_update())
+        else:
+            self.session.execute(update(CaseModel).where(CaseModel.id == case_id).values(version=CaseModel.version))
+            model = self.session.scalar(statement)
+        return self._to_domain(model) if model else None
 
     def _to_domain(self, model: CaseModel) -> Case:
-        return Case(
+        values: dict[str, Any] = {name: getattr(model, name) for name in _COPIED_FIELDS}
+        values.update(
             id=model.id,
-            number=model.number,
-            title=model.title,
-            lead_examiner=model.lead_examiner,
             status=parse_enum_value(CaseStatus, model.status)
             or (CaseStatus.CLOSED if model.closed_at else CaseStatus.OPEN),
-            opened_at=_coerce_utc_required(model.opened_at),
+            opened_at=coerce_utc_required(model.opened_at),
             closed_at=coerce_utc(model.closed_at),
-            closed_by=model.closed_by,
-            closure_reason=model.closure_reason,
             archived_at=coerce_utc(model.archived_at),
-            archived_by=model.archived_by,
-            version=model.version,
-            updated_at=_coerce_utc_required(model.updated_at),
-            description=model.description,
-            notes=model.notes,
-            tags=list(model.tags or []),
-            is_deleted=model.is_deleted,
+            updated_at=coerce_utc_required(model.updated_at),
         )
+        values["tags"] = list(model.tags or [])
+        return Case(**values)
 
     def _to_model(self, case: Case) -> CaseModel:
         return CaseModel(
             id=case.id,
-            number=case.number,
-            title=case.title,
-            lead_examiner=case.lead_examiner,
-            status=case.status.value,
             opened_at=case.opened_at,
-            closed_at=case.closed_at,
-            closed_by=case.closed_by,
-            closure_reason=case.closure_reason,
-            archived_at=case.archived_at,
-            archived_by=case.archived_by,
-            version=case.version,
             updated_at=case.updated_at,
-            description=case.description,
-            notes=case.notes,
-            tags=case.tags,
-            is_deleted=case.is_deleted,
+            **_model_values(case),
         )
 
     def _update_model(self, model: CaseModel, entity: Case) -> None:
-        model.title = entity.title
-        model.lead_examiner = entity.lead_examiner
-        model.status = entity.status.value
-        model.description = entity.description
-        model.notes = entity.notes
-        model.tags = entity.tags
-        model.closed_at = entity.closed_at
-        model.closed_by = entity.closed_by
-        model.closure_reason = entity.closure_reason
-        model.archived_at = entity.archived_at
-        model.archived_by = entity.archived_by
-        model.version = entity.version
-        model.is_deleted = entity.is_deleted
+        for name, value in _model_values(entity).items():
+            setattr(model, name, value)
 
     def get_by_number(self, number: str) -> Case | None:
         """Fetch a case by human-readable case number."""
@@ -135,12 +124,13 @@ class SqlAlchemyCaseRepository(SqlAlchemyBaseRepository[CaseModel, Case, uuid.UU
 
     def note_manual_number(self, number: str) -> None:
         """Advance the year counter past a high manual number so autos never collide."""
-        parts = normalize_number(number).split("-")
-        if len(parts) != 3 or not parts[0].isdigit() or not parts[2].isdigit():
+        parsed = parse_case_number(number)
+        if parsed is None:
             return
-        row = self.session.scalar(select(CaseSequenceModel).where(CaseSequenceModel.year == int(parts[0])))
-        if row is not None and int(parts[2]) > row.last_sequence:
-            row.last_sequence = int(parts[2])
+        year, _, sequence = parsed
+        row = self.session.scalar(select(CaseSequenceModel).where(CaseSequenceModel.year == year))
+        if row is not None and sequence > row.last_sequence:
+            row.last_sequence = sequence
             self.session.flush()
 
     def resolve(self, identifier: str) -> Case | None:
@@ -155,28 +145,20 @@ class SqlAlchemyCaseRepository(SqlAlchemyBaseRepository[CaseModel, Case, uuid.UU
             pass
         return self.get_by_number(identifier)
 
-    def list_cases(
-        self,
-        status: CaseStatus | None = None,
-        search: str | None = None,
-        include_deleted: bool = False,
-        limit: int | None = None,
-        offset: int | None = None,
-        recent: bool = False,
-        deleted_only: bool = False,
-    ) -> list[Case]:
+    def list_cases(self, filters: CaseFilterDto | None = None) -> list[Case]:
         """List cases with search, status filters, deterministic sorting, and pagination."""
+        f = filters or CaseFilterDto()
         stmt = select(CaseModel)
 
-        if deleted_only:
+        if f.deleted_only:
             stmt = stmt.where(CaseModel.is_deleted.is_(True))
-        elif not include_deleted:
+        elif not f.include_deleted:
             stmt = stmt.where(CaseModel.is_deleted.is_(False))
 
-        if status is not None:
-            stmt = stmt.where(CaseModel.status == status.value)
+        if f.status is not None:
+            stmt = stmt.where(CaseModel.status == f.status.value)
 
-        normalized_search = (search.strip() or None) if search else None
+        normalized_search = (f.search.strip() or None) if f.search else None
         if normalized_search:
             stmt = stmt.where(
                 or_(
@@ -188,12 +170,12 @@ class SqlAlchemyCaseRepository(SqlAlchemyBaseRepository[CaseModel, Case, uuid.UU
                 )
             )
 
-        if recent:
+        if f.recent:
             stmt = stmt.order_by(CaseModel.updated_at.desc(), CaseModel.id.asc())
         else:
             stmt = stmt.order_by(CaseModel.opened_at.desc(), CaseModel.id.asc())
 
-        stmt = paginate(stmt, limit, offset)
+        stmt = paginate(stmt, f.limit, f.offset)
 
         models = self.session.scalars(stmt).all()
         return [self._to_domain(m) for m in models]
@@ -272,7 +254,9 @@ class SqlAlchemyCaseRepository(SqlAlchemyBaseRepository[CaseModel, Case, uuid.UU
     def delete(self, entity_id: uuid.UUID, purge: bool = False, expected_version: int | None = None) -> bool:
         """Delete case entity. Forensic path requires OCC version."""
         if expected_version is None:
-            raise ValueError("expected_version is required for forensic delete")
+            from trace_core.core.errors import ValidationError
+
+            raise ValidationError("expected_version is required for forensic delete")
         if purge:
             return self.purge(entity_id, expected_version=expected_version)
         return self.soft_delete(entity_id, expected_version=expected_version)
@@ -281,7 +265,9 @@ class SqlAlchemyCaseRepository(SqlAlchemyBaseRepository[CaseModel, Case, uuid.UU
         """Update case entity with optimistic concurrency checking."""
         model = self._fetch(entity.id)
         if not model:
-            raise ValueError(f"Case with id {entity.id} does not exist.")
+            from trace_core.core.errors import NotFoundError
+
+            raise NotFoundError("Case", str(entity.id))
 
         self._guard_sealed(model, entity)
         self._guard_version(model, entity.version, "Case", entity.number)
@@ -325,7 +311,6 @@ class SqlAlchemyCaseRepository(SqlAlchemyBaseRepository[CaseModel, Case, uuid.UU
     def get_next_sequence_number(self, year: int | None = None) -> str:
         """Atomically allocate the next sequential case number for the year (e.g. '2026-CR-0001')."""
         current_year = year or now_utc().year
-        prefix = f"{current_year}-CR-"
 
         stmt = select(CaseSequenceModel).where(CaseSequenceModel.year == current_year).with_for_update()
         seq_record = self._ensure_seq_record(current_year, self.session.scalar(stmt))
@@ -333,7 +318,7 @@ class SqlAlchemyCaseRepository(SqlAlchemyBaseRepository[CaseModel, Case, uuid.UU
         for _ in range(_MAX_SEQUENCE):
             seq_record.last_sequence += 1
             self.session.flush()
-            candidate = f"{prefix}{seq_record.last_sequence:04d}"
+            candidate = format_case_number(current_year, "CR", seq_record.last_sequence)
             # Candidate must be unused and not tombstoned.
             if self.get_by_number(candidate) is None and not self.is_purged(candidate):
                 return candidate

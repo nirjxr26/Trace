@@ -28,8 +28,12 @@ def json_safe(value: Any) -> Any:
     return value
 
 
+def encode_payload(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+
+
 def size_guard(payload: dict[str, Any]) -> dict[str, Any]:
-    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
+    encoded = encode_payload(payload)
     if len(encoded.encode("utf-8")) > MAX_RESPONSE_BYTES:
         raise ToolFailure(
             "RESPONSE_TOO_LARGE",
@@ -39,7 +43,5 @@ def size_guard(payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
-def to_result(value: Any) -> dict[str, Any]:
-    if isinstance(value, dict):
-        return size_guard(json_safe(value))
-    return size_guard({"items": json_safe(value)})
+def to_result(payload: dict[str, Any]) -> dict[str, Any]:
+    return size_guard(json_safe(payload))

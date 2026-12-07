@@ -96,7 +96,9 @@ class DeviceShellCommandHandler(BaseShellHandler):
         if serial is None:
             self.unknown_action("history", "device history needs a device serial. Try `device help`.")
             return False
-        render_history(do_history(None, serial, _positive_int(_flag(args, "--limit", "-n"), 10)), output=output)
+        render_history(
+            do_history(None, serial, _positive_int_or_default(_flag(args, "--limit", "-n"), 10)), output=output
+        )
         return True
 
     def _link(self, act: str, args: list[str], node: str) -> bool:
@@ -128,14 +130,14 @@ class DeviceShellCommandHandler(BaseShellHandler):
         return True
 
     def _check(self, args: list[str], node: str, output: str) -> bool:
-        from trace_core.devices.commands import confirm_override
+        from trace_core.devices.commands import require_override_confirmation
         from trace_core.devices.helpers import do_check
         from trace_core.devices.renderers import render_gate
 
         real = any(flag in args for flag in _PHYSICAL_FLAGS)
         acknowledged = any(flag in args for flag in _ACK_FLAGS)
-        needs_consent = acknowledged and "--yes" not in args and "-y" not in args
-        if not needs_consent or confirm_override():
+        assume_yes = "--yes" in args or "-y" in args
+        if require_override_confirmation(acknowledged, assume_yes):
             render_gate(
                 do_check(
                     None,
@@ -149,21 +151,14 @@ class DeviceShellCommandHandler(BaseShellHandler):
         return True
 
     def _export(self, args: list[str]) -> bool:
-        from trace_core.core.database.session import db_manager
         from trace_core.core.ui.renderers import render_success
-        from trace_core.devices.exporter import export_observations
+        from trace_core.devices.helpers import do_export
 
         out = _flag(args, "--out")
         if not out:
             self.unknown_action("export", "device export needs --out <file>. Try `device help`.")
             return False
-        with db_manager.session() as session:
-            path = export_observations(
-                session,
-                out,
-                case_number=_flag(args, "--case") or None,
-                serial=_flag(args, "--serial") or None,
-            )
+        path = do_export(out, case_number=_flag(args, "--case") or None, serial=_flag(args, "--serial") or None)
         render_success(f"Wrote device observations to {path}.")
         return True
 
@@ -227,12 +222,16 @@ def _flags_for(action: str) -> tuple[str, ...]:
 
 def _complete_nodes(prefix: str) -> list[tuple[str, str]]:
     """Enumerated nodes plus their short ids. Completion never fails the line."""
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from trace_core.core.errors import ApplicationError
+    from trace_core.devices._subprocess import HelperFailure
     from trace_core.devices.helpers import do_list
     from trace_core.devices.service import short_id
 
     try:
         devices = do_list(None, "all")
-    except Exception:
+    except (ApplicationError, HelperFailure, SQLAlchemyError):
         return []
     lowered = prefix.lower()
     found: list[tuple[str, str]] = []
@@ -246,7 +245,7 @@ def _complete_nodes(prefix: str) -> list[tuple[str, str]]:
     return found
 
 
-def _positive_int(raw: str | None, default: int) -> int:
+def _positive_int_or_default(raw: str | None, default: int) -> int:
     """A limit must be a positive whole number. Bad input falls back rather than raising."""
     if raw is None:
         return default
@@ -260,6 +259,7 @@ def _positive_int(raw: str | None, default: int) -> int:
 def _complete_serials(prefix: str) -> list[tuple[str, str]]:
     """Serials of devices that have been observed, so `history` takes a real argument."""
     from sqlalchemy import select
+    from sqlalchemy.exc import SQLAlchemyError
 
     from trace_core.core.database.session import db_manager
     from trace_core.devices.models import DeviceFingerprintModel
@@ -269,19 +269,22 @@ def _complete_serials(prefix: str) -> list[tuple[str, str]]:
             serials = session.scalars(
                 select(DeviceFingerprintModel.serial).distinct().order_by(DeviceFingerprintModel.serial)
             ).all()
-    except Exception:
+    except SQLAlchemyError:
         return []
     lowered = prefix.lower()
     return [(serial, "observed device") for serial in serials if serial.lower().startswith(lowered)]
 
 
 def _flag(args: list[str], *names: str) -> str | None:
+    wanted = set(names)
     for index, token in enumerate(args):
-        if token in names and index + 1 < len(args):
+        name, separator, value = token.partition("=")
+        if name not in wanted:
+            continue
+        if separator:
+            return value
+        if index + 1 < len(args):
             return args[index + 1]
-        for name in names:
-            if token.startswith(f"{name}="):
-                return token.split("=", 1)[1]
     return None
 
 

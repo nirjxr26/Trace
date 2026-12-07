@@ -19,7 +19,6 @@ NO_CONNECTION = "no connection"
 RECORDS_NAME = "Records"
 PROTECTED_NAME = "Records protected"
 SIGNING_KEY_NAME = "Signing key"
-DATABASE_CHECKS = ("Migrations", RECORDS_NAME, PROTECTED_NAME)
 
 
 def _python_check() -> tuple[str, str, bool]:
@@ -107,6 +106,13 @@ def _protection_check(manager: DatabaseSessionManager) -> tuple[str, str, bool]:
     return (PROTECTED_NAME, "yes — edits refused", True)
 
 
+_FORENSIC_CHECKS = (
+    (_ledger_check, RECORDS_NAME),
+    (_protection_check, PROTECTED_NAME),
+)
+DATABASE_CHECKS = ("Migrations", *(name for _, name in _FORENSIC_CHECKS))
+
+
 class _Results:
     """Collects rows and the names that failed, so each check can be one small function."""
 
@@ -148,11 +154,11 @@ def _database_results(results: _Results) -> None:
             results.record("Migrations", f"{len(snap.pending)} pending — run `trace db migrate`", False)
         else:
             results.record("Migrations", f"up to date ({len(snap.applied)} applied)", True)
-    for check in (_ledger_check, _protection_check):
+    for check, label in _FORENSIC_CHECKS:
         try:
             results.record(*check(db_manager))
         except Exception as exc:
-            results.record(check.__name__.replace("_check", "").title(), f"couldn't check ({exc})", False)
+            results.record(label, f"couldn't check ({exc})", False)
 
 
 def _render_header() -> None:

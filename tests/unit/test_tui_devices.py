@@ -81,7 +81,7 @@ async def test_the_devices_hint_is_declared() -> None:
     from trace_core.tui.app import TAB_HINTS
 
     assert "devices" in TAB_HINTS
-    assert "Ctrl+P Commands" in TAB_HINTS["devices"]
+    assert ("Ctrl+P", "Commands") in TAB_HINTS["devices"]
 
 
 async def test_search_filters_the_device_table(session_manager, device_file_env: Path) -> None:

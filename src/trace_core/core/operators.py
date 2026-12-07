@@ -12,6 +12,7 @@ import getpass
 import socket
 import uuid
 from datetime import datetime
+from enum import StrEnum
 
 from sqlalchemy import String, UniqueConstraint, select
 from sqlalchemy.exc import IntegrityError
@@ -22,10 +23,21 @@ from trace_core.core.database.base import Base, UTCDateTime
 from trace_core.core.database.session import DatabaseSessionManager
 from trace_core.core.errors import ApplicationError, AuthorizationError
 
-ROLE_INVESTIGATOR = "investigator"
-ROLE_AUDITOR = "auditor"
-ROLE_ADMIN = "admin"
-STATUS_ACTIVE = "active"
+
+class OperatorRole(StrEnum):
+    INVESTIGATOR = "investigator"
+    AUDITOR = "auditor"
+    ADMIN = "admin"
+
+
+class OperatorStatus(StrEnum):
+    ACTIVE = "active"
+
+
+ROLE_INVESTIGATOR = OperatorRole.INVESTIGATOR
+ROLE_AUDITOR = OperatorRole.AUDITOR
+ROLE_ADMIN = OperatorRole.ADMIN
+STATUS_ACTIVE = OperatorStatus.ACTIVE
 DEFAULT_ACTION = "perform this action"
 
 _SESSION_ID = uuid.uuid4().hex[:12]
@@ -85,13 +97,9 @@ def find_operator(session: Session, name: str, host: str) -> OperatorModel | Non
         raise
 
 
-def get_or_provision_operator(session: Session, name: str, host: str) -> OperatorModel:
-    """Fetch the operator row, inserting it when absent (first-ever becomes admin). Caller owns the COMMIT."""
-    existing = find_operator(session, name, host)
-    if existing is not None:
-        return existing
-    first_ever = session.scalar(select(OperatorModel.id).limit(1)) is None
-    row = OperatorModel(name=name, host=host, role=ROLE_ADMIN if first_ever else ROLE_INVESTIGATOR)
+def _insert_operator(session: Session, name: str, host: str, role: str) -> OperatorModel:
+    """Insert one operator under a savepoint; on a concurrent insert, return the winner."""
+    row = OperatorModel(name=name, host=host, role=role)
     try:
         # Savepoint, not rollback: a race must never nuke the caller's transaction.
         with session.begin_nested():
@@ -104,6 +112,15 @@ def get_or_provision_operator(session: Session, name: str, host: str) -> Operato
             raise
         return winner
     return row
+
+
+def get_or_provision_operator(session: Session, name: str, host: str) -> OperatorModel:
+    """Fetch the operator row, inserting it when absent (first-ever becomes admin). Caller owns the COMMIT."""
+    existing = find_operator(session, name, host)
+    if existing is not None:
+        return existing
+    first_ever = session.scalar(select(OperatorModel.id).limit(1)) is None
+    return _insert_operator(session, name, host, ROLE_ADMIN if first_ever else ROLE_INVESTIGATOR)
 
 
 def current_operator(session: Session) -> OperatorModel:

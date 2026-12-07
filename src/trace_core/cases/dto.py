@@ -4,7 +4,16 @@ from datetime import datetime
 
 from pydantic import Field
 
-from trace_core.cases.domain import Case, CaseStatus
+from trace_core.cases.domain import (
+    MAX_CASE_NUMBER,
+    MAX_DESCRIPTION,
+    MAX_EXAMINER,
+    MAX_NOTES,
+    MAX_TAGS,
+    MAX_TITLE,
+    Case,
+    CaseStatus,
+)
 from trace_core.core.dto import BaseCreateDto, BaseFilterDto, BaseResponseDto, BaseUpdateDto
 
 _RECENT_LIMIT = 5
@@ -13,12 +22,12 @@ _RECENT_LIMIT = 5
 class CaseCreateDto(BaseCreateDto):
     """Input DTO for creating a new Case."""
 
-    title: str = Field(..., min_length=1, max_length=255)
-    lead_examiner: str = Field(..., min_length=1, max_length=255)
-    number: str | None = Field(default=None, max_length=100)
-    description: str | None = Field(default=None, max_length=10000)
-    notes: str | None = Field(default=None, max_length=50000)
-    tags: list[str] = Field(default_factory=list, max_length=50)
+    title: str = Field(..., min_length=1, max_length=MAX_TITLE)
+    lead_examiner: str = Field(..., min_length=1, max_length=MAX_EXAMINER)
+    number: str | None = Field(default=None, max_length=MAX_CASE_NUMBER)
+    description: str | None = Field(default=None, max_length=MAX_DESCRIPTION)
+    notes: str | None = Field(default=None, max_length=MAX_NOTES)
+    tags: list[str] = Field(default_factory=list, max_length=MAX_TAGS)
     # Per-tag length is enforced by Case.validate_tags, the single source for the rule
     # (dto.py carried a second copy whose error strings had drifted from the domain's).
 
@@ -26,11 +35,11 @@ class CaseCreateDto(BaseCreateDto):
 class CaseUpdateDto(BaseUpdateDto):
     """Input DTO for updating mutable fields of an existing Case."""
 
-    title: str | None = Field(default=None, min_length=1, max_length=255)
-    lead_examiner: str | None = Field(default=None, min_length=1, max_length=255)
-    description: str | None = Field(default=None, max_length=10000)
-    notes: str | None = Field(default=None, max_length=50000)
-    tags: list[str] | None = Field(default=None, max_length=50)
+    title: str | None = Field(default=None, min_length=1, max_length=MAX_TITLE)
+    lead_examiner: str | None = Field(default=None, min_length=1, max_length=MAX_EXAMINER)
+    description: str | None = Field(default=None, max_length=MAX_DESCRIPTION)
+    notes: str | None = Field(default=None, max_length=MAX_NOTES)
+    tags: list[str] | None = Field(default=None, max_length=MAX_TAGS)
 
 
 class CaseResponseDto(BaseResponseDto):

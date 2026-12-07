@@ -1,12 +1,12 @@
 """Audit tab: live ledger stream + detail + scope + raw drawer."""
 
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.events import Resize
 from textual.widgets import DataTable, Input, Static
 
 from trace_core.audit.dto import AuditEventDto, AuditEventSummaryDto, AuditFilterDto
@@ -16,10 +16,10 @@ from trace_core.audit.service import AuditService
 from trace_core.core.database.session import DatabaseSessionManager
 from trace_core.core.ui.renderers import sanitize_terminal
 from trace_core.core.ui.theme import THEME_TOKENS
-from trace_core.tui.actions import confirm_overwrite, run_guarded
-from trace_core.tui.design.text import kv_row, section_head
+from trace_core.tui.actions import confirm_overwrite, notify_error, run_guarded
+from trace_core.tui.design.text import format_enum_label, kv_row, section_head
 from trace_core.tui.design.tokens import LABEL_SM
-from trace_core.tui.design.widgets import ListDetailPane, sync_detail_width, unknown_command
+from trace_core.tui.design.widgets import ListDetailConfig, ListDetailPane, unknown_command
 from trace_core.tui.forms import RawModal, TextInputModal
 from trace_core.tui.widgets import DossierScroll, TablePane
 
@@ -31,6 +31,7 @@ AUDIT_HEADER_ID = "audit-header"
 AUDIT_DETAIL_ID = "audit-detail"
 TABLE_COLUMNS = (("Seq", 7), ("Event", 24))
 PAGE_ROWS = 200
+MAX_STREAM_ROWS = PAGE_ROWS * 5
 PREFETCH_LINES = 20
 
 
@@ -48,6 +49,7 @@ class AuditView(TablePane[AuditEventSummaryDto]):
     TABLE_ID = TABLE_ID
     HEADER_ID = AUDIT_HEADER_ID
     DETAIL_ID = "audit-right"
+    DETAIL_PANE_ID = "audit-right"
     SEARCH_ID = "audit-search"
     COLUMNS = TABLE_COLUMNS
 
@@ -61,7 +63,6 @@ class AuditView(TablePane[AuditEventSummaryDto]):
         self._detail_seq: int | None = None
         self._detail: AuditEventDto | None = None
         self._observed_cache: dict | None = None
-        self._detail_width: int | None = None
         self._last_sealed: str | None = None
 
     @property
@@ -77,16 +78,18 @@ class AuditView(TablePane[AuditEventSummaryDto]):
             return table
 
         yield ListDetailPane(
-            top_id="audit-main",
-            left_id="audit-left",
-            right_id="audit-right",
-            detail_id=AUDIT_DETAIL_ID,
-            detail_text="Select an event…",
-            search_id="audit-search",
-            search_placeholder="Search actor, action, case, device, seq...",
-            header_id=AUDIT_HEADER_ID,
-            table_factory=build_table,
-            left_extra=(Static("", id="audit-scope"),),
+            ListDetailConfig(
+                top_id="audit-main",
+                left_id="audit-left",
+                right_id="audit-right",
+                detail_id=AUDIT_DETAIL_ID,
+                detail_text="Select an event…",
+                search_id="audit-search",
+                search_placeholder="Search actor, action, case, device, seq...",
+                header_id=AUDIT_HEADER_ID,
+                table_factory=build_table,
+                left_extra=(Static("", id="audit-scope"),),
+            )
         )
 
     def _filter(self, before_seq: int | None = None, limit: int = PAGE_ROWS) -> AuditFilterDto:
@@ -111,7 +114,7 @@ class AuditView(TablePane[AuditEventSummaryDto]):
         try:
             rows = self._window(None)
         except Exception as exc:  # boundary: every service failure becomes a toast, never a crash
-            self.app.notify(str(exc), severity="error")
+            notify_error(self.app, exc)
             return
         self._exhausted = len(rows) < PAGE_ROWS
         self._capped = False
@@ -126,27 +129,33 @@ class AuditView(TablePane[AuditEventSummaryDto]):
             self.app.notify(f"Audit total unavailable: {exc}", severity="warning")
             return len(self._items)
 
-    def _extend(self) -> None:
-        table = self._table()
-        if self._exhausted or not self._items:
-            return
+    def _near_stream_end(self, table: DataTable) -> bool:
         at_last_row = table.cursor_row is not None and table.cursor_row >= len(self._items) - 1
         near_end = table.max_scroll_y > 0 and table.max_scroll_y - table.scroll_offset.y <= PREFETCH_LINES
-        if not (at_last_row or near_end):
+        return at_last_row or near_end
+
+    def _report_stream_cap(self) -> None:
+        if self._capped:
             return
-        oldest = self._items[-1].seq
-        if len(self._items) >= PAGE_ROWS * 5:
-            if not self._capped:
-                self._capped = True
-                self.app.notify(
-                    f"Showing newest {PAGE_ROWS * 5} — refine search or export for older records.",
-                    severity="warning",
-                )
+        self._capped = True
+        self.app.notify(
+            f"Showing newest {MAX_STREAM_ROWS} — refine search or export for older records.",
+            severity="warning",
+        )
+
+    def _extend(self) -> None:
+        if self._exhausted or not self._items:
+            return
+        table = self._table()
+        if not self._near_stream_end(table):
+            return
+        if len(self._items) >= MAX_STREAM_ROWS:
+            self._report_stream_cap()
             return
         try:
-            rows = self._window(oldest)
+            rows = self._window(self._items[-1].seq)
         except Exception as exc:
-            self.app.notify(str(exc), severity="error")
+            notify_error(self.app, exc)
             return
         self._exhausted = len(rows) < PAGE_ROWS
         self.append_rows(rows, [str(e.seq) for e in rows])
@@ -177,12 +186,6 @@ class AuditView(TablePane[AuditEventSummaryDto]):
             except Exception:
                 self._observed_cache = {}
         return self._observed_cache
-
-    def on_resize(self, event: Resize) -> None:
-        """Dividers are baked for one width; rebuild them when the width moves."""
-        if not sync_detail_width(self, "audit-right"):
-            return
-        self.render_detail()
 
     def _append_integrity(
         self, body: Text, event: AuditEventDto, intact: bool | None, hash_ok: bool | None, key_problem: str
@@ -280,7 +283,14 @@ class AuditView(TablePane[AuditEventSummaryDto]):
             for field in changed:
                 old = fit_text(format_change_value(before.get(field)), 42)
                 new = fit_text(format_change_value(after.get(field)), 42)
-                kv_row(body, field.replace("_", " ").title(), f"{old} → {new}")
+                kv_row(body, format_enum_label(field), f"{old} → {new}")
+
+    def _show_detail_placeholder(self) -> None:
+        from trace_core.tui.theme import detail_placeholder
+
+        self.query_one(f"#{AUDIT_DETAIL_ID}", Static).update(
+            detail_placeholder(bool(self._items), "No audit events found — create or close a case.")
+        )
 
     def render_detail(self) -> None:
         from datetime import UTC
@@ -288,11 +298,7 @@ class AuditView(TablePane[AuditEventSummaryDto]):
 
         e = self._selected_event()
         if e is None:
-            from trace_core.tui.theme import detail_placeholder
-
-            self.query_one(f"#{AUDIT_DETAIL_ID}", Static).update(
-                detail_placeholder(bool(self._items), "No audit events found — create or close a case.")
-            )
+            self._show_detail_placeholder()
             return
         details = parse_details(e.payload_json)
         unreadable = details is None
@@ -353,11 +359,7 @@ class AuditView(TablePane[AuditEventSummaryDto]):
     def action_raw(self) -> None:
         e = self._selected_event()
         if e is None:
-            from trace_core.tui.theme import detail_placeholder
-
-            self.query_one(f"#{AUDIT_DETAIL_ID}", Static).update(
-                detail_placeholder(bool(self._items), "No audit events found — create or close a case.")
-            )
+            self._show_detail_placeholder()
             return
         self.app.push_screen(RawModal(f"seq {e.seq} payload", e.payload_json))
 
@@ -422,33 +424,35 @@ class AuditView(TablePane[AuditEventSummaryDto]):
             lambda value: self._decrypt_from(path, value) if value else None,
         )
 
-    def _export_to(self, path: str, passphrase: str | None) -> None:
-        from trace_core.audit.helpers import do_export
-
+    def _receipted(self, work: Callable[[], tuple["BundleReceipt", str, str]]) -> None:
         try:
-            receipt = do_export(self._svc, path, passphrase, force=True)
+            receipt, message, next_step = work()
         except Exception as exc:
-            self.app.notify(str(exc), severity="error")
+            notify_error(self.app, exc)
             return
-        from trace_core.audit.helpers import next_step_for
-
-        message = "Bundle sealed." if receipt.sealed else "Bundle exported."
-        if receipt.sealed:
-            self._last_sealed = str(receipt.path)
         self.app.notify(message)
-        self._show_receipt(receipt, message, next_step_for(receipt))
+        self._show_receipt(receipt, message, next_step)
+
+    def _export_to(self, path: str, passphrase: str | None) -> None:
+        from trace_core.audit.helpers import do_export, next_step_for
+
+        def work():
+            receipt = do_export(self._svc, path, passphrase, force=True)
+            message = "Bundle sealed." if receipt.sealed else "Bundle exported."
+            if receipt.sealed:
+                self._last_sealed = str(receipt.path)
+            return receipt, message, next_step_for(receipt)
+
+        self._receipted(work)
 
     def _decrypt_from(self, in_path: str, passphrase: str) -> None:
         from trace_core.audit.helpers import do_decrypt, plain_destination
 
-        try:
+        def work():
             receipt = do_decrypt(in_path, str(plain_destination(in_path)), passphrase, force=True)
-        except Exception as exc:
-            self.app.notify(str(exc), severity="error")
-            return
-        message = "Bundle decrypted."
-        self.app.notify(message)
-        self._show_receipt(receipt, message)
+            return receipt, "Bundle decrypted.", ""
+
+        self._receipted(work)
 
     def _show_receipt(self, receipt: "BundleReceipt", message: str, next_step: str = "") -> None:
         from trace_core.audit.helpers import receipt_rows

@@ -1,18 +1,22 @@
 import json
+import math
 import re
 import sys
 import textwrap
+from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from typing import Any, Final
 
 from rich import box
 from rich.console import Console, Group
 from rich.panel import Panel
+from rich.prompt import Confirm, Prompt
 from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 
 from trace_core.core.canonical import coerce_utc
+from trace_core.core.logging import get_logger
 from trace_core.core.ui.theme import THEME_HEX, THEME_TOKENS
 
 
@@ -39,29 +43,42 @@ def _supports_char(char: str) -> bool:
         return False
 
 
+def _icon(unicode: str, ascii_fallback: str) -> str:
+    return unicode if _supports_char(unicode) else ascii_fallback
+
+
+_ICONS: Final[dict[str, tuple[str, str]]] = {
+    "rule": ("─", "-"),
+    "error": ("✗", "[!]"),
+    "arrow": ("→", "->"),
+    "success": ("✓", "[OK]"),
+    "warning": ("⚠", "[!]"),
+}
+
+
 def get_rule_char() -> str:
     """Return box drawing horizontal bar if supported, else fallback to ASCII dash."""
-    return "─" if _supports_char("─") else "-"
+    return _icon(*_ICONS["rule"])
 
 
 def get_error_icon() -> str:
     """Return UTF-8 cross mark if supported, else fallback to ASCII."""
-    return "✗" if _supports_char("✗") else "[!]"
+    return _icon(*_ICONS["error"])
 
 
 def get_arrow_char() -> str:
     """Return UTF-8 right arrow if supported, else fallback to ASCII."""
-    return "→" if _supports_char("→") else "->"
+    return _icon(*_ICONS["arrow"])
 
 
 def get_success_icon() -> str:
     """Return UTF-8 checkmark if supported, else fallback to ASCII."""
-    return "✓" if _supports_char("✓") else "[OK]"
+    return _icon(*_ICONS["success"])
 
 
 def get_warning_icon() -> str:
     """Return UTF-8 warning symbol if supported, else fallback to ASCII."""
-    return "⚠" if _supports_char("⚠") else "[!]"
+    return _icon(*_ICONS["warning"])
 
 
 def _enable_windows_vt() -> None:
@@ -78,8 +95,8 @@ def _enable_windows_vt() -> None:
         mode = ctypes.c_ulong()
         if kernel32.GetConsoleMode(handle, ctypes.byref(mode)):
             kernel32.SetConsoleMode(handle, mode.value | 0x0004)
-    except Exception:
-        pass
+    except Exception as exc:
+        get_logger().debug("cannot enable Windows VT processing", error=str(exc))
 
 
 _enable_windows_vt()
@@ -91,16 +108,15 @@ def clear_screen() -> None:
     """Clear terminal without leaking ANSI on legacy cmd. Single source for cls/clear."""
     import os
 
+    fallback = "cls" if os.name == "nt" else "clear"
+    if os.name == "nt" and not os.environ.get("WT_SESSION"):
+        os.system(fallback)
+        return
     try:
-        if os.name == "nt" and not os.environ.get("WT_SESSION"):
-            os.system("cls")
-            return
         console.clear()
     except Exception:
-        try:
-            os.system("cls" if os.name == "nt" else "clear")
-        except Exception:
-            pass
+        with suppress(Exception):
+            os.system(fallback)
 
 
 IST = timezone(timedelta(hours=5, minutes=30), name="IST")
@@ -110,11 +126,11 @@ IST = timezone(timedelta(hours=5, minutes=30), name="IST")
 # MD: Standard / Medium (80 to 119 cols) — classic 80-column standard terminal
 # LG: Wide / Large (120 to 159 cols) — multi-column expanded view
 # XL: Ultra-Wide (160+ cols) — full workstation dashboard
-BREAKPOINTS: list[tuple[str, int, int]] = [
+BREAKPOINTS: list[tuple[str, int, float]] = [
     ("XS", 0, 79),
     ("MD", 80, 119),
     ("LG", 120, 159),
-    ("XL", 160, 9999),
+    ("XL", 160, math.inf),
 ]
 
 MAX_TABLE_WIDTH = 116
@@ -247,7 +263,17 @@ def table_padding(bp: str) -> tuple[int, int]:
     return (0, 2) if bp == "XL" else (0, 1)
 
 
-def kv_width(bp: str, narrow: int = 14, default: int = 19, min_width: int = 0) -> int:
+KV_WIDTH_NARROW: Final[int] = 14
+KV_WIDTH_DEFAULT: Final[int] = 19
+KV_WIDTH_COMPACT: Final[int] = 16
+
+
+def kv_width(
+    bp: str,
+    narrow: int = KV_WIDTH_NARROW,
+    default: int = KV_WIDTH_DEFAULT,
+    min_width: int = 0,
+) -> int:
     """Single source for key-value label width: narrow on XS, never below min_width.
 
     min_width exists because two call sites wrapped this in `max(kv_width(bp), 16)`
@@ -353,10 +379,9 @@ def format_india_table_time(dt: datetime | None) -> str:
 
 def format_ledger_time(ts: Any) -> str:
     """Compact table time for ledger rows, falling back to full datetime."""
-    try:
-        return format_india_table_time(ts)  # type: ignore[arg-type]
-    except Exception:
-        return format_india_datetime(ts)  # type: ignore[arg-type]
+    if not isinstance(ts, datetime):
+        return "-" if ts is None else str(ts)
+    return format_india_table_time(ts)
 
 
 # Explicit tuple, not %b: a forensic header must read the same on every machine, and
@@ -456,7 +481,9 @@ def render_status_badge_panel(status: Any, is_deleted: bool = False) -> Panel:
 
 def _print_empty_message(empty_message: str) -> None:
     """Print standardized empty-collection notice shared by table renderers."""
-    console.print(f"\n[{THEME_TOKENS['muted']} italic]{empty_message}[/{THEME_TOKENS['muted']} italic]\n")
+    from rich.markup import escape
+
+    console.print(f"\n[{THEME_TOKENS['muted']} italic]{escape(empty_message)}[/{THEME_TOKENS['muted']} italic]\n")
 
 
 def _format_table_cells(row: list[Any]) -> list[Any]:
@@ -544,7 +571,7 @@ def create_key_value_grid(
 
 def create_dual_key_value_grid(
     rows: list[tuple[str, Any]],
-    width: int = 16,
+    width: int = KV_WIDTH_COMPACT,
     padding: tuple[int, int] = (0, 3),
 ) -> Table:
     """Construct a 4-column balanced key-value Table grid (Key1, Val1, Key2, Val2) for wide viewports."""
@@ -683,13 +710,15 @@ def render_key_value_grid(title: str | None, rows: list[tuple[str, Any]], width:
     console.print("")
 
 
+def _prompt_label(label: str) -> str:
+    return f"  [{THEME_TOKENS['label']}]{label.strip():<{KV_WIDTH_DEFAULT}}[/{THEME_TOKENS['label']}]"
+
+
 def prompt_required(label: str, error_msg: str) -> str:
     """Prompt for a required non-empty string input."""
-    from rich.prompt import Prompt
-
     val = ""
     while not val:
-        val = Prompt.ask(f"  [{THEME_TOKENS['label']}]{label.strip():<19}[/{THEME_TOKENS['label']}]").strip()
+        val = Prompt.ask(_prompt_label(label)).strip()
         if not val:
             console.print(f"    [{THEME_TOKENS['danger']}][!] {error_msg}[/{THEME_TOKENS['danger']}]")
     return val
@@ -697,19 +726,15 @@ def prompt_required(label: str, error_msg: str) -> str:
 
 def prompt_optional(label: str, hint: str = "optional", default: str = "") -> str:
     """Prompt for an optional string input."""
-    from rich.prompt import Prompt
-
     hint_str = f"({hint})" if hint else ""
     return Prompt.ask(
-        f"  [{THEME_TOKENS['label']}]{label.strip():<19}[/{THEME_TOKENS['label']}][{THEME_TOKENS['muted']}]{hint_str}[/{THEME_TOKENS['muted']}]",
+        _prompt_label(label) + f"[{THEME_TOKENS['muted']}]{hint_str}[/{THEME_TOKENS['muted']}]",
         default=default,
     )
 
 
 def prompt_confirm(message: str, is_danger: bool = False, default: bool = False) -> bool:
     """Display themed confirmation prompt."""
-    from rich.prompt import Confirm
-
     color = THEME_TOKENS["danger"] if is_danger else THEME_TOKENS["warning"]
     return Confirm.ask(f"  [{color}]{message}[/{color}]", default=default)
 

@@ -11,7 +11,7 @@ from trace_core.imaging.domain import (
     ImagingSourceUnsupportedError,
     SoftwareWriteBlock,
 )
-from trace_core.imaging.service import ImagingService
+from trace_core.imaging.service import ImagingService, OperationPaths
 from trace_core.tui.app import TraceApp
 from trace_core.tui.screens.imaging import ImagingProgressModal
 
@@ -177,7 +177,18 @@ def test_resume_with_mismatched_checkpoint_evidence_class_is_refused(monkeypatch
     )
     source = _software_source()
     with pytest.raises(ImagingSourceUnavailableError):
-        ImagingService._require_evidence_class_match(source, (None, None, Path("checkpoint")))
+        ImagingService._require_evidence_class_match(
+            source,
+            OperationPaths(
+                Path("case"),
+                Path("partial"),
+                Path("checkpoint"),
+                Path("image"),
+                Path("manifest"),
+                "image.raw",
+                "manifest.json",
+            ),
+        )
 
 
 def test_evidence_class_requires_hardware_attestation() -> None:
@@ -198,7 +209,7 @@ def test_evidence_class_requires_hardware_attestation() -> None:
 
 
 def test_start_details_carry_software_only_label() -> None:
-    details = ImagingService._start_details(_software_source(), (), resumed=False)
+    details = ImagingService._start_details(_software_source(), None, resumed=False)
     assert details["evidence_class"] == "SOFTWARE_ONLY"
     block = details["software_write_block"]
     assert isinstance(block, dict)

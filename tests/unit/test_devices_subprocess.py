@@ -78,8 +78,9 @@ def test_the_device_type_map_is_closed(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_neither_adapter_keeps_its_own_device_type_map() -> None:
     from trace_core.devices import _subprocess, linux, win32
 
-    assert linux.SMARTCTL_TYPES is _subprocess.SMARTCTL_TYPES
-    assert win32.SMARTCTL_TYPES is _subprocess.SMARTCTL_TYPES
+    assert _subprocess.SMARTCTL_TYPES
+    assert not hasattr(linux, "SMARTCTL_TYPES")
+    assert not hasattr(win32, "SMARTCTL_TYPES")
 
 
 @pytest.mark.parametrize(
@@ -111,5 +112,5 @@ def test_deep_text_finds_the_first_usable_string(document: object, key: str, exp
         ({"smartctl": None}, True),
     ],
 )
-def test_smartctl_succeeded_reads_only_the_exit_status(document: dict, expected: bool) -> None:
-    assert _subprocess.smartctl_succeeded(document) is expected
+def test_smartctl_reported_no_error_reads_only_the_exit_status(document: dict, expected: bool) -> None:
+    assert _subprocess.smartctl_reported_no_error(document) is expected

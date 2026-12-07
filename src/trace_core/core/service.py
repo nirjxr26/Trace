@@ -1,7 +1,8 @@
 """Base application service definitions with transactional unit-of-work."""
 
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterable
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -10,6 +11,7 @@ from trace_core.core.database.session import DatabaseSessionManager, db_manager
 from trace_core.core.operators import bootstrap_current_operator
 
 
+@dataclass
 class UnitOfWork:
     """Encapsulates a database session with distinct transactional (pre-commit) and post-commit hook boundaries.
 
@@ -21,10 +23,9 @@ class UnitOfWork:
       (e.g., telemetry, cache eviction, desktop notifications) that only fire after commit succeeds.
     """
 
-    def __init__(self, session: Session) -> None:
-        self.session = session
-        self.before_commit_hooks: list[Callable[[Session], Any]] = []
-        self.post_commit_hooks: list[Callable[[], Any]] = []
+    session: Session
+    before_commit_hooks: list[Callable[[Session], Any]] = field(default_factory=list)
+    post_commit_hooks: list[Callable[[], Any]] = field(default_factory=list)
 
     def before_commit(self, hook: Callable[[Session], Any]) -> None:
         """Register a mandatory hook executed inside the transaction boundary before commit.
@@ -36,6 +37,20 @@ class UnitOfWork:
     def on_commit(self, hook: Callable[[], Any]) -> None:
         """Register an optional side-effect hook executed strictly after transaction commit succeeds."""
         self.post_commit_hooks.append(hook)
+
+
+def _run_post_commit(hooks: Iterable[Callable[[], Any]]) -> None:
+    """Run optional side effects after commit; a failure is logged, never re-raised."""
+    for hook in hooks:
+        try:
+            hook()
+        except Exception as exc:
+            import structlog
+
+            structlog.get_logger().error(
+                "Post-commit hook failed after durable commit; work is already persisted",
+                error=str(exc),
+            )
 
 
 class BaseService:
@@ -59,13 +74,4 @@ class BaseService:
             session.commit()
 
             # Execute optional external side effects only after successful commit
-            for post_hook in uow.post_commit_hooks:
-                try:
-                    post_hook()
-                except Exception as exc:
-                    import structlog
-
-                    structlog.get_logger().error(
-                        "Post-commit hook failed after durable commit; work is already persisted",
-                        error=str(exc),
-                    )
+            _run_post_commit(uow.post_commit_hooks)

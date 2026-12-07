@@ -312,7 +312,7 @@ async def test_imaging_dossier_shows_full_operation_detail(session_manager: Data
         assert "Manifest & encryption" in detail
 
     assert "tab-imaging" not in TAB_HINTS
-    assert "Ctrl+P Commands" in TAB_HINTS["imaging"]
+    assert ("Ctrl+P", "Commands") in TAB_HINTS["imaging"]
 
 
 @pytest.mark.anyio

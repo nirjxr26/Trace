@@ -14,8 +14,24 @@ from trace_core.core.fs import atomic_write_lines
 from trace_core.mcp import MCP_PROTOCOL_VERSION
 
 _CONFIG_DIR = ".config"
+
+
+class HostResult(str):
+    name: str
+    status: str
+    detail: str
+
+    def __new__(cls, name: str, status: str, detail: str = "") -> "HostResult":
+        entry = super().__new__(cls, f"{name}:{status}")
+        entry.name = name
+        entry.status = status
+        entry.detail = detail
+        return entry
+
+
 _MCP_MIN_VERSION = "2.3.0"
-_MCP_REQUIREMENT = "mcp>=2.3.0,<3"
+_MCP_REQUIREMENT = f"mcp>={_MCP_MIN_VERSION},<3"
+_EXIT_NOT_FOUND = 127
 
 
 def _disabled() -> bool:
@@ -84,7 +100,7 @@ def _run(args: list[str]) -> subprocess.CompletedProcess[str]:
             [exe, *args[1:]], capture_output=True, text=True, check=False, encoding="utf-8", errors="replace"
         )
     except OSError as exc:
-        return subprocess.CompletedProcess(args, 127, "", f"not found: {exc}")
+        return subprocess.CompletedProcess(args, _EXIT_NOT_FOUND, "", f"not found: {exc}")
 
 
 def _which(name: str) -> bool:
@@ -108,19 +124,10 @@ def _has_trace(cli: str) -> bool:
 
 def _set_desktop(name: str, disabled: bool) -> None:
     path = _desktop_config_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    data = _load_json_for_write(path)
-    servers = data.setdefault("mcpServers", {})
-    if not isinstance(servers, dict):
-        servers = {}
-        data["mcpServers"] = servers
     if disabled:
-        servers.pop(name, None)
+        _remove_json_entry(path, "mcpServers", name)
     else:
-        servers[name] = {"command": trace_exe(), "args": server_args()}
-    if not servers:
-        data.pop("mcpServers", None)
-    atomic_write_lines(path, [json.dumps(data, indent=2, ensure_ascii=False) + "\n"])
+        _add_json_entry(path, "mcpServers", name, {"command": trace_exe(), "args": server_args()})
 
 
 def _read_json(path: Path) -> dict:
@@ -228,34 +235,37 @@ def _register_cli_host(name: str, cli: str, done: list[str]) -> None:
         return
     result = _run([cli, "mcp", "add", "trace", "--", trace_exe(), *server_args()])
     ok = result.returncode == 0 or _has_trace(cli)
-    done.append(f"{name}:{'ok' if ok else 'failed'}")
+    done.append(HostResult(name, "ok" if ok else "failed"))
 
 
 def _register_opencode(done: list[str]) -> None:
     if not _which("opencode"):
         return
+    first_error: Exception | None = None
     try:
         _set_opencode_trace()
         done.append("opencode:ok")
         return
-    except (OSError, ValueError):
-        pass
+    except (OSError, ValueError) as exc:
+        first_error = exc
     result = _run(["opencode", "mcp", "add", "--global", "trace", "--", trace_exe(), *server_args()])
     ok = result.returncode == 0 or _has_trace("opencode")
     if ok:
         try:
             _set_opencode_trace()
-        except (OSError, ValueError):
-            pass
-    done.append(f"opencode:{'ok' if ok else 'failed'}")
+        except (OSError, ValueError) as exc:
+            first_error = first_error or exc
+    status = "ok" if ok else "failed"
+    detail = "" if first_error is None else f"json: {type(first_error).__name__}"
+    done.append(HostResult("opencode", status, detail))
 
 
 def _write_host_config(name: str, done: list[str], action: str, write: Callable[[], None]) -> None:
     try:
         write()
-        done.append(f"{name}:{action}")
-    except (OSError, ValueError):
-        done.append(f"{name}:failed")
+        done.append(HostResult(name, action))
+    except (OSError, ValueError) as exc:
+        done.append(HostResult(name, "failed", type(exc).__name__))
 
 
 def _register_json_hosts(done: list[str]) -> None:
@@ -291,12 +301,12 @@ def disable(on_progress: Callable[[str], None] | None = None) -> list[str]:
     for name, cli in (("codex", "codex"), ("claude-code", "claude")):
         if _which(cli):
             _run([cli, "mcp", "remove", "trace"])
-            done.append(f"{name}:removed")
+            done.append(HostResult(name, "removed"))
     try:
         _remove_opencode_trace()
-        done.append("opencode:removed")
-    except (OSError, ValueError):
-        done.append("opencode:failed")
+        done.append(HostResult("opencode", "removed"))
+    except (OSError, ValueError) as exc:
+        done.append(HostResult("opencode", "failed", type(exc).__name__))
     _write_host_config("claude-desktop", done, "removed", lambda: _set_desktop("trace", disabled=True))
     for name, path, key in _json_targets():
 

@@ -19,9 +19,9 @@ def test_stable_rejects_nightly(signed_release):
 
     probe = load_manifest_dict({**data, "channel": "stable"})
     tampered_channel = probe.model_copy(update={"channel": "nightly"})
-    ok, reason = is_installable("0.1.0", tampered_channel, "stable")
-    assert ok is False
-    assert reason is not None
+    verdict = is_installable("0.1.0", tampered_channel, "stable")
+    assert verdict.ok is False
+    assert verdict.reason is not None
     _ = signing_mod
 
 
@@ -29,8 +29,7 @@ def test_beta_accepts_stable(signed_release):
     from trace_core.updates.policy import is_installable
 
     manifest, _, _, _ = signed_release(channel="stable")
-    ok, _ = is_installable("0.1.0", manifest, "beta")
-    assert ok is True
+    assert is_installable("0.1.0", manifest, "beta").ok is True
 
 
 def test_duplicate_filename_rejected(signed_release):

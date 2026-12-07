@@ -9,9 +9,12 @@ from sqlalchemy.orm import Mapped, mapped_column
 from trace_core.core.clock import now_utc
 from trace_core.core.database.base import Base, UTCDateTime
 from trace_core.core.domain import MAX_ACTOR
-from trace_core.devices.domain import MAX_DEVICE_STRING, MAX_NODE_LENGTH
-
-MAX_CASE_NUMBER = 64
+from trace_core.devices.domain import (
+    MAX_CASE_NUMBER,
+    MAX_DEVICE_STRING,
+    MAX_ENUM_VALUE,
+    MAX_NODE_LENGTH,
+)
 
 
 class DeviceFingerprintModel(Base):
@@ -36,11 +39,11 @@ class DeviceFingerprintModel(Base):
     model: Mapped[str] = mapped_column(String(MAX_DEVICE_STRING), nullable=False)
     capacity_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
     firmware: Mapped[str | None] = mapped_column(String(MAX_DEVICE_STRING), nullable=True)
-    interface: Mapped[str] = mapped_column(String(32), nullable=False)
+    interface: Mapped[str] = mapped_column(String(MAX_ENUM_VALUE), nullable=False)
     wwn: Mapped[str | None] = mapped_column(String(MAX_DEVICE_STRING), nullable=True)
-    source: Mapped[str] = mapped_column(String(32), nullable=False)
-    verdict: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    unknown_cause: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    source: Mapped[str] = mapped_column(String(MAX_ENUM_VALUE), nullable=False)
+    verdict: Mapped[str | None] = mapped_column(String(MAX_ENUM_VALUE), nullable=True)
+    unknown_cause: Mapped[str | None] = mapped_column(String(MAX_ENUM_VALUE), nullable=True)
     evidence: Mapped[str | None] = mapped_column(Text, nullable=True)
     inspected_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now_utc, nullable=False)
     inspected_by: Mapped[str] = mapped_column(String(MAX_ACTOR), nullable=False)

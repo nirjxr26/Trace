@@ -19,8 +19,10 @@ from trace_core.devices.domain import (
     DeviceInterface,
     DeviceKind,
     GateCheck,
+    Platform,
     ProtectionCheck,
     StoredObservation,
+    UnknownCause,
     WpVerdict,
 )
 
@@ -124,12 +126,11 @@ class ObservationDto(BaseDto):
     inspected_at: datetime
     inspected_by: str
     verdict: WpVerdict | None = None
-    unknown_cause: str | None = None
+    unknown_cause: UnknownCause | None = None
 
     @classmethod
     def from_domain(cls, stored: StoredObservation) -> "ObservationDto":
         fp = stored.fingerprint
-        cause = stored.unknown_cause
         return cls(
             node=stored.node,
             serial=fp.serial.value,
@@ -142,7 +143,7 @@ class ObservationDto(BaseDto):
             inspected_at=stored.inspected_at,
             inspected_by=stored.inspected_by,
             verdict=stored.verdict,
-            unknown_cause=None if cause is None else cause.value,
+            unknown_cause=stored.unknown_cause,
         )
 
 
@@ -158,20 +159,19 @@ class ProtectionCheckDto(BaseDto):
 
 class WpCheckDto(BaseDto):
     verdict: WpVerdict
-    platform: str
+    platform: Platform
     adapter_version: str
     checked_at: datetime
-    unknown_cause: str | None = None
+    unknown_cause: UnknownCause | None = None
     checks: list[ProtectionCheckDto] = Field(default_factory=list)
 
     @classmethod
     def from_domain(cls, gate: GateCheck) -> "WpCheckDto":
-        cause = gate.evidence.unknown_cause
         return cls(
             verdict=gate.verdict,
             platform=gate.evidence.platform,
             adapter_version=gate.evidence.adapter_version,
             checked_at=gate.checked_at,
-            unknown_cause=None if cause is None else cause.value,
+            unknown_cause=gate.evidence.unknown_cause,
             checks=[ProtectionCheckDto.from_domain(check) for check in gate.evidence.checks],
         )

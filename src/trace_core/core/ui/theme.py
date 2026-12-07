@@ -33,42 +33,28 @@ THEME_HEX: Final[dict[str, str]] = {
     "form_bg": "#111111",
 }
 
+
+def _bold(name: str) -> str:
+    return f"bold {THEME_HEX[name]}"
+
+
 THEME_TOKENS: Final[dict[str, str]] = {
-    # SURFACES
-    "background": THEME_HEX["background"],
-    "surface": THEME_HEX["surface"],
-    "surface_elevated": THEME_HEX["surface_elevated"],
-    "surface_active": THEME_HEX["surface_active"],
-    # STRUCTURAL BORDERS — neutral, very low (solid approximations for Rich)
-    "border": THEME_HEX["border"],
-    "border_card": THEME_HEX["border_card"],
+    **THEME_HEX,
     "border_primary": THEME_HEX["blue_deep"],
-    # TYPOGRAPHY
-    "title": f"bold {THEME_HEX['title']}",
-    "title_hero": f"bold {THEME_HEX['title_hero']}",
-    "value": THEME_HEX["value"],
-    "label": THEME_HEX["label"],
-    "muted": THEME_HEX["muted"],
-    "disabled": THEME_HEX["disabled"],
-    # INFORMATION / INTERACTION — blue reserved
-    "accent": f"bold {THEME_HEX['blue']}",
-    "section_title": f"bold {THEME_HEX['blue']}",
-    # TAGS / METADATA
-    "tag": THEME_HEX["tag"],
-    # STATUS
-    "status_open": f"bold {THEME_HEX['green']}",
-    "status_review": f"bold {THEME_HEX['amber']}",
-    "status_closed": f"bold {THEME_HEX['violet']}",
-    "status_archived": f"bold {THEME_HEX['slate']}",
-    # STATUS BORDERS
+    "title": _bold("title"),
+    "title_hero": _bold("title_hero"),
+    "accent": _bold("blue"),
+    "section_title": _bold("blue"),
+    "status_open": _bold("green"),
+    "status_review": _bold("amber"),
+    "status_closed": _bold("violet"),
+    "status_archived": _bold("slate"),
     "border_open": THEME_HEX["green"],
     "border_review": THEME_HEX["amber"],
     "border_closed": THEME_HEX["violet"],
     "border_archived": THEME_HEX["slate"],
-    # ACTION SEMANTICS
-    "success": f"bold {THEME_HEX['green']}",
-    "warning": f"bold {THEME_HEX['amber']}",
-    "danger": f"bold {THEME_HEX['red']}",
-    # RECORD STATE
-    "record_active": f"bold {THEME_HEX['green']}",
+    "success": _bold("green"),
+    "warning": _bold("amber"),
+    "danger": _bold("red"),
+    "record_active": _bold("green"),
 }

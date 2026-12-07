@@ -227,9 +227,7 @@ class ImagingManifest(BaseModel):
     finished_at: datetime
     tool_version: str
     byte_integrity: Literal["verified"] = "verified"
-    evidence_class: Literal["HARDWARE_WRITE_BLOCK", "SOFTWARE_ONLY", "UNVERIFIED_WRITE_PROTECTION", "FIXTURE"] = (
-        "FIXTURE"
-    )
+    evidence_class: Literal["HARDWARE_WRITE_BLOCK", "SOFTWARE_ONLY", "UNVERIFIED_WRITE_PROTECTION", "FIXTURE"]
     blocker_mode: BlockerMode = BlockerMode.NONE
     limitations: tuple[str, ...] = BASE_MANIFEST_LIMITATIONS
 
@@ -280,6 +278,31 @@ def can_transition(current: ImagingState, target: ImagingState) -> bool:
     )
 
 
+_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+
+
+def _is_sha256_hex(value: str | None) -> bool:
+    return value is not None and _SHA256_HEX.fullmatch(value) is not None
+
+
+def _require_byte_verification(
+    expected_bytes: int | None,
+    copied_bytes: int | None,
+    readback_bytes: int | None,
+    acquisition_sha256: str | None,
+    readback_sha256: str | None,
+) -> None:
+    if (
+        expected_bytes is None
+        or expected_bytes < 0
+        or copied_bytes != expected_bytes
+        or readback_bytes != expected_bytes
+        or not _is_sha256_hex(acquisition_sha256)
+        or readback_sha256 != acquisition_sha256
+    ):
+        raise ImagingTransitionError("Byte verification requires matching lengths and SHA-256 digests.")
+
+
 def require_transition(
     current: ImagingState,
     target: ImagingState,
@@ -294,13 +317,5 @@ def require_transition(
         raise ImagingTransitionError("Imaging states must be ImagingState values.")
     if not can_transition(current, target):
         raise ImagingTransitionError(f"Illegal imaging transition from {current.value} to {target.value}")
-    if target is ImagingState.BYTE_VERIFIED and (
-        expected_bytes is None
-        or expected_bytes < 0
-        or copied_bytes != expected_bytes
-        or readback_bytes != expected_bytes
-        or acquisition_sha256 is None
-        or re.fullmatch(r"[0-9a-f]{64}", acquisition_sha256) is None
-        or readback_sha256 != acquisition_sha256
-    ):
-        raise ImagingTransitionError("Byte verification requires matching lengths and SHA-256 digests.")
+    if target is ImagingState.BYTE_VERIFIED:
+        _require_byte_verification(expected_bytes, copied_bytes, readback_bytes, acquisition_sha256, readback_sha256)

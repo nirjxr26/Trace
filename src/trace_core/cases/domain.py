@@ -18,7 +18,25 @@ from trace_core.core.domain import (
     strip_controls,
 )
 
-CASE_NUMBER_RE = re.compile(r"^\d{4}-[A-Z]{2,8}-\d{4}$", re.ASCII)
+MAX_CASE_NUMBER = 100
+MAX_TITLE = 255
+MAX_EXAMINER = 255
+MAX_DESCRIPTION = 10000
+MAX_NOTES = 50000
+MAX_TAGS = 50
+MAX_TAG_LENGTH = 50
+MAX_SEQUENCE = 9999
+_SEQUENCE_DIGITS = len(str(MAX_SEQUENCE))
+CASE_NUMBER_RE = re.compile(rf"^\d{{4}}-[A-Z]{{2,8}}-\d{{{_SEQUENCE_DIGITS}}}$", re.ASCII)
+
+
+def _validate_multiline(value: str | None, limit: int, field_name: str) -> str | None:
+    if value is None:
+        return None
+    cleaned = strip_controls(value, multiline=True)
+    if len(cleaned) > limit:
+        raise InvariantViolationError(f"{field_name} exceeds maximum length of {limit} characters.")
+    return cleaned
 
 
 def _required_text(value: str, message: str) -> str:
@@ -38,12 +56,26 @@ def normalize_number(value: str) -> str:
     return unicodedata.normalize("NFKC", value.strip()).upper()
 
 
+def parse_case_number(value: str) -> tuple[int, str, int] | None:
+    """(year, code, sequence) for a canonical case number, else None. Single grammar source."""
+    normalized = normalize_number(value)
+    if not CASE_NUMBER_RE.match(normalized):
+        return None
+    year, code, sequence = normalized.split("-")
+    return int(year), code, int(sequence)
+
+
+def format_case_number(year: int, code: str, sequence: int) -> str:
+    """Canonical case number from its parts. Single format source."""
+    return f"{year}-{code.upper()}-{sequence:0{_SEQUENCE_DIGITS}d}"
+
+
 def canonical_number(value: str) -> str:
     """Normalized form, rejecting anything outside the canonical grammar."""
     normalized = normalize_number(value)
     if not normalized:
         raise InvariantViolationError("Case number cannot be empty.")
-    if not CASE_NUMBER_RE.match(normalized):
+    if parse_case_number(normalized) is None:
         raise InvariantViolationError("Case number must match YYYY-CODE-XXXX (e.g. 2026-CR-0001).")
     return normalized
 
@@ -91,19 +123,25 @@ def can_transition(current: CaseStatus, target: CaseStatus) -> bool:
     return target in _VALID_TRANSITIONS.get(current, set())
 
 
-STATUS_FILTER_KEYWORDS = ("ALL", "ARCHIVED")
+class StatusFilter(StrEnum):
+    ALL = "ALL"
+    ARCHIVED = "ARCHIVED"
 
 
 def is_archived_filter(raw: str | None) -> bool:
     """Check if a status filter string requests archived (soft-deleted) records."""
-    return raw is not None and raw.upper() == STATUS_FILTER_KEYWORDS[1]
+    return raw is not None and raw.upper() == StatusFilter.ARCHIVED
 
 
 def parse_status_value(raw: str | None) -> CaseStatus | None:
-    """Parse CLI status filter. ALL/ARCHIVED/None/invalid map to None (no lifecycle filter)."""
-    if not raw or raw.upper() in STATUS_FILTER_KEYWORDS:
+    """Parse a CLI status filter. ALL/ARCHIVED/None mean no lifecycle filter; invalid raises."""
+    if not raw or raw.upper() in StatusFilter.__members__:
         return None
-    return parse_enum_value(CaseStatus, raw)
+    status = parse_enum_value(CaseStatus, raw)
+    if status is None:
+        valid = ", ".join([*(s.value for s in CaseStatus), StatusFilter.ARCHIVED, StatusFilter.ALL])
+        raise InvariantViolationError(f"Status '{raw}' is not valid. Valid: {valid}.")
+    return status
 
 
 def transition_case(
@@ -142,9 +180,13 @@ def transition_case(
 class Case(BaseEntity):
     """Domain entity representing a forensic case."""
 
-    number: str = Field(..., min_length=1, max_length=100, description="Unique human-readable case identifier")
-    title: str = Field(..., min_length=1, max_length=255, description="Brief descriptive title")
-    lead_examiner: str = Field(..., min_length=1, max_length=255, description="Primary investigator identifier/name")
+    number: str = Field(
+        ..., min_length=1, max_length=MAX_CASE_NUMBER, description="Unique human-readable case identifier"
+    )
+    title: str = Field(..., min_length=1, max_length=MAX_TITLE, description="Brief descriptive title")
+    lead_examiner: str = Field(
+        ..., min_length=1, max_length=MAX_EXAMINER, description="Primary investigator identifier/name"
+    )
     status: CaseStatus = Field(default=CaseStatus.OPEN)
     closed_at: datetime | None = None
     closed_by: str | None = None
@@ -168,15 +210,15 @@ class Case(BaseEntity):
 
     @model_validator(mode="after")
     def validate_lifecycle_consistency(self) -> "Case":
-        """Enforce domain invariants: OPEN cases must not have closure details; CLOSED cases must have closed_at."""
-        if self.status == CaseStatus.OPEN:
+        """Enforce domain invariants: non-closed cases carry no closure details; CLOSED cases have closed_at."""
+        if self.status != CaseStatus.CLOSED:
             if self.closed_at is not None:
-                raise InvariantViolationError("An OPEN case cannot have a closed_at timestamp.")
+                raise InvariantViolationError(f"A case in {self.status.value} cannot have a closed_at timestamp.")
             if self.closure_reason is not None:
-                raise InvariantViolationError("An OPEN case cannot have a closure_reason.")
+                raise InvariantViolationError(f"A case in {self.status.value} cannot have a closure_reason.")
             if self.closed_by is not None:
-                raise InvariantViolationError("An OPEN case cannot have a closed_by examiner.")
-        elif self.status == CaseStatus.CLOSED and self.closed_at is None:
+                raise InvariantViolationError(f"A case in {self.status.value} cannot have a closed_by examiner.")
+        elif self.closed_at is None:
             raise InvariantViolationError("A CLOSED case must have a closed_at timestamp.")
         return self
 
@@ -211,32 +253,22 @@ class Case(BaseEntity):
             stripped = strip_controls(tag).strip().lower()
             if not stripped or stripped in cleaned:
                 continue
-            if len(stripped) > 50:
-                raise InvariantViolationError("tag exceeds maximum length of 50 characters.")
+            if len(stripped) > MAX_TAG_LENGTH:
+                raise InvariantViolationError(f"tag exceeds maximum length of {MAX_TAG_LENGTH} characters.")
             cleaned.append(stripped)
-            if len(cleaned) > 50:
-                raise InvariantViolationError("too many tags (max 50).")
+            if len(cleaned) > MAX_TAGS:
+                raise InvariantViolationError(f"too many tags (max {MAX_TAGS}).")
         return cleaned
 
     @field_validator("description")
     @classmethod
     def validate_description(cls, v: str | None) -> str | None:
-        if v is None:
-            return None
-        cleaned = strip_controls(v, multiline=True)
-        if len(cleaned) > 10000:
-            raise InvariantViolationError("description exceeds maximum length of 10000 characters.")
-        return cleaned
+        return _validate_multiline(v, MAX_DESCRIPTION, "description")
 
     @field_validator("notes")
     @classmethod
     def validate_notes(cls, v: str | None) -> str | None:
-        if v is None:
-            return None
-        cleaned = strip_controls(v, multiline=True)
-        if len(cleaned) > 50000:
-            raise InvariantViolationError("notes exceeds maximum length of 50000 characters.")
-        return cleaned
+        return _validate_multiline(v, MAX_NOTES, "notes")
 
 
 CASE_TRACKED_FIELDS = ("title", "lead_examiner", "description", "notes", "tags")
@@ -270,4 +302,4 @@ def normalise_optional(value: str | None) -> str | None:
 
 def changed_fields(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
     """Field names whose snapshot values differ. Single source for diff detection."""
-    return [k for k in before if before[k] != after.get(k)]
+    return [k for k in dict.fromkeys((*before, *after)) if before.get(k) != after.get(k)]

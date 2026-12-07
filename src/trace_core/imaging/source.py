@@ -23,13 +23,70 @@ class SourceReader(Protocol):
     def close(self) -> None: ...
 
 
-class FileSource:
-    def __init__(self, path: Path, expected_stat: os.stat_result) -> None:
-        self.path = path
-        self._expected = expected_stat
+class _SourceBase:
+    kind = "source"
+
+    def __init__(self) -> None:
         self._handle: BinaryIO | None = None
 
     def open(self, offset: int = 0) -> None:
+        self._handle = self._open(offset)
+
+    def _open(self, offset: int) -> BinaryIO:
+        raise NotImplementedError
+
+    def read(self, size: int) -> bytes:
+        if self._handle is None:
+            raise ImagingSourceReadError(f"The {self.kind} source is not open.")
+        try:
+            return self._handle.read(size)
+        except OSError as exc:
+            raise ImagingSourceReadError(f"The {self.kind} source could not be read.") from exc
+
+    def seek(self, offset: int) -> None:
+        if self._handle is None:
+            raise ImagingSourceReadError(f"The {self.kind} source is not open.")
+        try:
+            self._handle.seek(offset)
+        except OSError as exc:
+            raise ImagingSourceReadError(f"The {self.kind} source could not be positioned.") from exc
+
+    def verify_unchanged(self) -> None:
+        if not self._ready():
+            raise ImagingSourceChangedError(f"The {self.kind} source handle is not open.")
+        if not self._unchanged():
+            raise ImagingSourceChangedError(f"The {self.kind} source changed while it was being read.")
+
+    def _ready(self) -> bool:
+        return self._handle is not None
+
+    def _unchanged(self) -> bool:
+        raise NotImplementedError
+
+    def close(self) -> None:
+        if self._handle is None:
+            return
+        try:
+            self._handle.close()
+        except OSError as exc:
+            raise ImagingSourceReadError(f"The {self.kind} source handle could not be closed.") from exc
+        finally:
+            self._handle = None
+            self._reset()
+
+    def _reset(self) -> None:
+        pass
+
+
+class FileSource(_SourceBase):
+    kind = "fixture"
+
+    def __init__(self, path: Path, expected_stat: os.stat_result) -> None:
+        super().__init__()
+        self.path = path
+        self._expected = expected_stat
+
+    def _open(self, offset: int) -> BinaryIO:
         if self.path.is_symlink():
             raise ImagingSourceUnavailableError("A symlinked fixture source is not accepted for acquisition.")
         flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -45,42 +102,16 @@ class FileSource:
                 raise ImagingSourceChangedError("The fixture source changed before the read handle was bound.")
             if offset:
                 os.lseek(fd, offset, os.SEEK_SET)
-            self._handle = os.fdopen(fd, "rb")
+            return os.fdopen(fd, "rb")
         except BaseException:
             os.close(fd)
             raise
 
-    def read(self, size: int) -> bytes:
-        if self._handle is None:
-            raise ImagingSourceReadError("The fixture source is not open.")
-        try:
-            return self._handle.read(size)
-        except OSError as exc:
-            raise ImagingSourceReadError("The fixture source could not be read.") from exc
-
-    def seek(self, offset: int) -> None:
-        if self._handle is None:
-            raise ImagingSourceReadError("The fixture source is not open.")
-        try:
-            self._handle.seek(offset)
-        except OSError as exc:
-            raise ImagingSourceReadError("The fixture source could not be positioned.") from exc
-
-    def verify_unchanged(self) -> None:
-        if self._handle is None:
-            raise ImagingSourceChangedError("The fixture source handle is not open.")
-        if not self._same_object(os.fstat(self._handle.fileno())):
-            raise ImagingSourceChangedError("The fixture source changed while it was being read.")
-
-    def close(self) -> None:
-        if self._handle is None:
-            return
-        try:
-            self._handle.close()
-        except OSError as exc:
-            raise ImagingSourceReadError("The fixture source handle could not be closed.") from exc
-        finally:
-            self._handle = None
+    def _unchanged(self) -> bool:
+        handle = self._handle
+        if handle is None:
+            return False
+        return self._same_object(os.fstat(handle.fileno()))
 
     def _same_object(self, current: os.stat_result) -> bool:
         return (
@@ -91,61 +122,42 @@ class FileSource:
         )
 
 
-class BlockDeviceSource:
+class BlockDeviceSource(_SourceBase):
+    kind = "physical"
+
     def __init__(self, node: str, expected_size: int) -> None:
+        super().__init__()
         self.node = node
         self._expected_size = expected_size
-        self._handle: BinaryIO | None = None
         self._identity: tuple[int, int] | None = None
 
-    def open(self, offset: int = 0) -> None:
+    def _open(self, offset: int) -> BinaryIO:
         fd: int | None = None
         try:
             _, fd = self._open_read_only()
             identity = self._identity_of(fd)
             if offset:
                 os.lseek(fd, offset, os.SEEK_SET)
-            self._handle = os.fdopen(fd, "rb")
+            handle = os.fdopen(fd, "rb")
             fd = None
             self._identity = identity
+            return handle
         except OSError as exc:
             if fd is not None:
                 os.close(fd)
             raise ImagingSourceUnavailableError("The physical source could not be opened read-only.") from exc
 
-    def read(self, size: int) -> bytes:
-        if self._handle is None:
-            raise ImagingSourceReadError("The physical source is not open.")
-        try:
-            return self._handle.read(size)
-        except OSError as exc:
-            raise ImagingSourceReadError("The physical source could not be read.") from exc
+    def _ready(self) -> bool:
+        return self._handle is not None and self._identity is not None
 
-    def seek(self, offset: int) -> None:
-        if self._handle is None:
-            raise ImagingSourceReadError("The physical source is not open.")
-        try:
-            self._handle.seek(offset)
-        except OSError as exc:
-            raise ImagingSourceReadError("The physical source could not be positioned.") from exc
+    def _unchanged(self) -> bool:
+        handle = self._handle
+        if handle is None:
+            return False
+        return self._identity_of(handle.fileno()) == self._identity
 
-    def verify_unchanged(self) -> None:
-        if self._handle is None or self._identity is None:
-            raise ImagingSourceChangedError("The physical source handle is not open.")
-        current = self._identity_of(self._handle.fileno())
-        if current != self._identity:
-            raise ImagingSourceChangedError("The physical source changed while it was being read.")
-
-    def close(self) -> None:
-        if self._handle is None:
-            return
-        try:
-            self._handle.close()
-        except OSError as exc:
-            raise ImagingSourceReadError("The physical source handle could not be closed.") from exc
-        finally:
-            self._handle = None
-            self._identity = None
+    def _reset(self) -> None:
+        self._identity = None
 
     def _open_read_only(self) -> tuple[int | None, int]:
         if os.name == "nt" and self.node.startswith("\\\\.\\"):

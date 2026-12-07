@@ -10,7 +10,6 @@ from collections.abc import Callable
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.events import Resize
 from textual.timer import Timer
 from textual.widgets import DataTable, Input, Static
 from textual.worker import Worker
@@ -20,10 +19,10 @@ from trace_core.core.ui.renderers import format_india_datetime, sanitize_termina
 from trace_core.core.ui.theme import THEME_HEX, THEME_TOKENS
 from trace_core.devices.dto import DeviceInfoDto, InspectionDto, ObservationDto, WpCheckDto
 from trace_core.devices.renderers import display_node, format_bytes, readable_model
-from trace_core.tui.actions import confirm_overwrite, run_guarded
-from trace_core.tui.design.text import NO_SELECTION_DEVICE, kv_row, section_head, state_label
+from trace_core.tui.actions import confirm_overwrite, notify_error, run_guarded
+from trace_core.tui.design.text import NO_SELECTION_DEVICE, format_enum_label, kv_row, section_head, state_label
 from trace_core.tui.design.tokens import LABEL_MD
-from trace_core.tui.design.widgets import ListDetailPane, sync_detail_width, unknown_command
+from trace_core.tui.design.widgets import ListDetailConfig, ListDetailPane, unknown_command
 from trace_core.tui.widgets import TablePane, active_tab
 
 TABLE_ID = "device-table"
@@ -63,6 +62,7 @@ class DevicesView(TablePane[DeviceInfoDto]):
     TABLE_ID = TABLE_ID
     HEADER_ID = DEVICE_HEADER_ID
     DETAIL_ID = "device-right"
+    DETAIL_PANE_ID = "device-right"
     SEARCH_ID = "device-search"
     COLUMNS = TABLE_COLUMNS
 
@@ -84,7 +84,6 @@ class DevicesView(TablePane[DeviceInfoDto]):
         self._cases_cache: dict[str, list[str]] = {}
         self._serials: dict[str, str] = {}
         self._history: list[ObservationDto] = []
-        self._detail_width: int | None = None
 
     def on_mount(self) -> None:
         super().on_mount()
@@ -106,16 +105,20 @@ class DevicesView(TablePane[DeviceInfoDto]):
 
     def compose(self) -> ComposeResult:
         yield ListDetailPane(
-            top_id="device-main",
-            left_id="device-left",
-            right_id="device-right",
-            detail_id=DEVICE_DETAIL_ID,
-            detail_text="Select a device…",
-            search_id="device-search",
-            search_placeholder="Search node or model...",
-            header_id=DEVICE_HEADER_ID,
-            table_factory=lambda: DataTable(id=TABLE_ID, cursor_type="row", show_header=False, classes="pane-table"),
-            left_extra=(Static("", id=DEVICE_SUMMARY_ID, classes="muted"),),
+            ListDetailConfig(
+                top_id="device-main",
+                left_id="device-left",
+                right_id="device-right",
+                detail_id=DEVICE_DETAIL_ID,
+                detail_text="Select a device…",
+                search_id="device-search",
+                search_placeholder="Search node or model...",
+                header_id=DEVICE_HEADER_ID,
+                table_factory=lambda: DataTable(
+                    id=TABLE_ID, cursor_type="row", show_header=False, classes="pane-table"
+                ),
+                left_extra=(Static("", id=DEVICE_SUMMARY_ID, classes="muted"),),
+            )
         )
 
     def activate(self) -> None:
@@ -235,12 +238,6 @@ class DevicesView(TablePane[DeviceInfoDto]):
         name = fit_text(sanitize_terminal(_display_name(device)), width)
         return [f"{prefix}{name}", format_bytes(device.size_bytes)]
 
-    def on_resize(self, event: Resize) -> None:
-        """Dividers are baked for one width; rebuild them when the width moves."""
-        if not sync_detail_width(self, "device-right"):
-            return
-        self.render_detail()
-
     def render_detail(self) -> None:
         from trace_core.tui.theme import detail_placeholder
 
@@ -357,7 +354,7 @@ class DevicesView(TablePane[DeviceInfoDto]):
             "READ_ONLY": "Software read-only",
             "WRITABLE": "Writable",
             "UNKNOWN": "Unknown",
-        }.get(gate.verdict.value, gate.verdict.value.replace("_", " ").title())
+        }.get(gate.verdict.value, format_enum_label(gate.verdict.value))
         self._dossier_row(body, "Verdict", verdict)
         self._dossier_row(body, "Checked", format_india_datetime(gate.checked_at))
         platform = "simulated" if gate.platform == "fake" else gate.platform
@@ -401,17 +398,21 @@ class DevicesView(TablePane[DeviceInfoDto]):
         device = self._selected()
         return None if device is None else device.node
 
-    def action_inspect(self) -> None:
+    def _require_node(self) -> str | None:
         node = self._selected_node()
         if node is None:
             self.app.notify(NO_SELECTION_DEVICE, severity="warning")
+        return node
+
+    def action_inspect(self) -> None:
+        node = self._require_node()
+        if node is None:
             return
         self._authorise(node, lambda allowed: self._do_inspect(node, allowed))
 
     def action_check(self) -> None:
-        node = self._selected_node()
+        node = self._require_node()
         if node is None:
-            self.app.notify(NO_SELECTION_DEVICE, severity="warning")
             return
         self._authorise(node, lambda allowed: self._do_check(node, allowed))
 
@@ -459,9 +460,8 @@ class DevicesView(TablePane[DeviceInfoDto]):
         run_guarded(self, _run)
 
     def action_acknowledge(self) -> None:
-        node = self._selected_node()
+        node = self._require_node()
         if node is None:
-            self.app.notify(NO_SELECTION_DEVICE, severity="warning")
             return
         from trace_core.devices.helpers import OVERRIDE_TOKEN
         from trace_core.tui.forms import TextInputModal
@@ -498,9 +498,8 @@ class DevicesView(TablePane[DeviceInfoDto]):
         return [(c.number, c.title or "") for c in listed]
 
     def action_link(self) -> None:
-        node = self._selected_node()
+        node = self._require_node()
         if node is None:
-            self.app.notify(NO_SELECTION_DEVICE, severity="warning")
             return
         from trace_core.tui.forms import CasePicker
 
@@ -509,33 +508,39 @@ class DevicesView(TablePane[DeviceInfoDto]):
                 self.app.notify("No open case to file this device under.", severity="warning")
                 return
         except Exception as exc:
-            self.app.notify(str(exc), severity="error")
+            notify_error(self.app, exc)
             return
         self.app.push_screen(
             CasePicker(self._open_cases, title="File under case"),
             lambda number: self._linked(node, number),
         )
 
+    def _apply_filing(self, node: str, case_number: str, change: Callable[[], str]) -> None:
+        def _run() -> str:
+            from trace_core.tui.screens.cases import CasesView
+
+            message = change()
+            self._refresh_node(node)
+            for cases_view in self.app.query(CasesView):
+                cases_view.drop_dossier(case_number)
+            return message
+
+        run_guarded(self, _run)
+
     def _linked(self, node: str, case_number: str | None) -> None:
         if not case_number:
             return
         from trace_core.devices.helpers import do_link
 
-        def _run() -> str:
-            from trace_core.tui.screens.cases import CasesView
-
+        def _link() -> str:
             link = do_link(self._manager, node, case_number)
-            self._refresh_node(node)
-            for cases_view in self.app.query(CasesView):
-                cases_view.drop_dossier(case_number)
             return f"Filed {sanitize_terminal(link.node)} under {link.case_number}."
 
-        run_guarded(self, _run)
+        self._apply_filing(node, case_number, _link)
 
     def action_unlink(self) -> None:
-        node = self._selected_node()
+        node = self._require_node()
         if node is None:
-            self.app.notify(NO_SELECTION_DEVICE, severity="warning")
             return
         from trace_core.devices.helpers import do_node_links
 
@@ -559,16 +564,11 @@ class DevicesView(TablePane[DeviceInfoDto]):
             return
         from trace_core.devices.helpers import do_unlink
 
-        def _run() -> str:
-            from trace_core.tui.screens.cases import CasesView
-
+        def _unlink() -> str:
             do_unlink(self._manager, node, case_number)
-            self._refresh_node(node)
-            for cases_view in self.app.query(CasesView):
-                cases_view.drop_dossier(case_number)
             return f"Removed {sanitize_terminal(node)} from {case_number}."
 
-        run_guarded(self, _run)
+        self._apply_filing(node, case_number, _unlink)
 
     def run_command(self, command: str) -> None:
         action = command.removeprefix("device-")
@@ -589,9 +589,8 @@ class DevicesView(TablePane[DeviceInfoDto]):
 
     def _show_history(self) -> None:
         """Every prior observation of the selected device, newest first."""
-        node = self._selected_node()
+        node = self._require_node()
         if node is None:
-            self.app.notify(NO_SELECTION_DEVICE, severity="warning")
             return
         serial = self._history_key(node)
         if not serial:

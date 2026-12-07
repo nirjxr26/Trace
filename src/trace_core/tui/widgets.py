@@ -16,6 +16,7 @@ from textual import on
 from textual.containers import Vertical, VerticalScroll
 from textual.content import Content
 from textual.coordinate import Coordinate
+from textual.events import Resize
 from textual.timer import Timer
 from textual.widget import Widget
 from textual.widgets import DataTable, Input, Static, TabbedContent
@@ -24,6 +25,36 @@ from thothspinner import MessageComponent, SpinnerComponent
 from trace_core.core.ui.theme import THEME_HEX, THEME_TOKENS
 from trace_core.tui.theme import table_head_text
 from trace_core.updates.renderers import SHIMMER_HIGHLIGHT, SHIMMER_SPEED, SHIMMER_WIDTH
+
+
+class SearchDebounce:
+    def __init__(self, widget: Widget, delay: float = 0.25) -> None:
+        self._widget = widget
+        self._delay = delay
+        self._timer: Timer | None = None
+        self._callback: Callable[[], None] | None = None
+
+    def schedule(self, callback: Callable[[], None]) -> None:
+        self.cancel()
+        self._callback = callback
+        self._timer = self._widget.set_timer(self._delay, self._fire)
+
+    def _fire(self) -> None:
+        self._timer = None
+        if self._callback is not None:
+            self._callback()
+
+    def flush(self) -> None:
+        if self._timer is None:
+            return
+        self._timer.stop()
+        self._timer = None
+        self._fire()
+
+    def cancel(self) -> None:
+        if self._timer is not None:
+            self._timer.stop()
+            self._timer = None
 
 
 class DossierScroll(VerticalScroll):
@@ -198,14 +229,16 @@ class TablePane[T](Vertical):
     TABLE_ID: str = ""
     HEADER_ID: str = ""
     DETAIL_ID: str = ""
+    DETAIL_PANE_ID: str = ""
     SEARCH_ID: str = ""
     COLUMNS: Sequence[tuple[str, int]] = ()
+    _detail_width: int | None = None
 
     def __init__(self) -> None:
         super().__init__()
         self._items: list[T] = []
         self._keys: list[str] = []
-        self._search_timer: Timer | None = None
+        self._search = SearchDebounce(self)
         self._last_cursor: int | None = None
 
     def row_cells(self, item: T, selected: bool) -> Sequence[Any]:
@@ -225,9 +258,7 @@ class TablePane[T](Vertical):
             self.activate()
 
     def on_unmount(self) -> None:
-        if self._search_timer is not None:
-            self._search_timer.stop()
-            self._search_timer = None
+        self._search.cancel()
 
     def activate(self) -> None:
         self.refresh_data()
@@ -237,6 +268,15 @@ class TablePane[T](Vertical):
 
     def focus_default(self) -> None:
         self._table().focus()
+
+    def on_resize(self, event: Resize) -> None:
+        if not self.DETAIL_PANE_ID:
+            return
+        width = self.query_one(f"#{self.DETAIL_PANE_ID}", DossierScroll).content_region.width
+        if width == self._detail_width:
+            return
+        self._detail_width = width
+        self.render_detail()
 
     def displayed_count(self) -> int:
         return len(self._items)
@@ -252,56 +292,57 @@ class TablePane[T](Vertical):
         Same rows in the same order patch in place: clearing flashes an empty table
         and drops the cursor, which every unchanged refresh would then replay.
         """
+        self._apply_rows(rows, keys)
+
+    def _apply_rows(self, rows: Sequence[T], keys: Sequence[str], *, extend: bool = False) -> None:
+        table = self._table()
         new_items = list(rows)
         new_keys = list(keys)
-        if new_keys and new_keys == self._keys:
-            self._patch_rows(new_items)
-            return
-        self._rebuild_rows(new_items, new_keys)
-
-    def _patch_rows(self, new_items: list[T]) -> None:
-        table = self._table()
+        patch = not extend and bool(new_keys) and new_keys == self._keys
+        if extend:
+            start = len(self._items)
+            self._items.extend(new_items)
+            self._keys.extend(new_keys)
+        elif patch:
+            start = 0
+        else:
+            start = 0
+            self._items = new_items
+            self._keys = new_keys
+            table.clear()
         cursor = table.cursor_row if table.cursor_row is not None else 0
-        for idx, row in enumerate(new_items):
-            self._items[idx] = row
-            for col, value in enumerate(self.row_cells(row, idx == cursor)):
-                coordinate = Coordinate(idx, col)
-                if table.is_valid_coordinate(coordinate):
-                    table.update_cell_at(coordinate, value)
-        self._after_fill(table)
-
-    def _rebuild_rows(self, new_items: list[T], new_keys: list[str]) -> None:
-        table = self._table()
-        self._items = new_items
-        self._keys = new_keys
-        table.clear()
-        cursor = table.cursor_row if table.cursor_row is not None else 0
-        for idx, row in enumerate(self._items):
-            table.add_row(*self.row_cells(row, idx == cursor), key=new_keys[idx])
-        if self._items:
+        for offset, item in enumerate(new_items):
+            index = start + offset
+            if patch:
+                self._items[index] = item
+            self._write_row(table, index, item, index == cursor)
+        if not extend and self._items:
             table.move_cursor(row=min(cursor, len(self._items) - 1))
-        self._after_fill(table)
-
-    def _after_fill(self, table: DataTable) -> None:
         self._last_cursor = table.cursor_row if table.cursor_row is not None else 0
         self._update_header()
-        self.render_detail()
+        if not extend:
+            self.render_detail()
+
+    def _write_row(self, table: DataTable, index: int, item: T, selected: bool) -> None:
+        cells = self.row_cells(item, selected)
+        if index < table.row_count:
+            for col, value in enumerate(cells):
+                coordinate = Coordinate(index, col)
+                if table.is_valid_coordinate(coordinate):
+                    table.update_cell_at(coordinate, value)
+            return
+        table.add_row(*cells, key=self._keys[index])
+
+    def clear_rows(self) -> None:
+        self._apply_rows((), ())
 
     def refresh_data(self) -> None:
         raise NotImplementedError
 
     def append_rows(self, rows: Sequence[T], keys: Sequence[str]) -> None:
         """Extend the table body without clearing or moving the cursor."""
-        if not rows:
-            return
-        table = self._table()
-        cursor = table.cursor_row if table.cursor_row is not None else 0
-        start = len(self._items)
-        self._items.extend(rows)
-        self._keys.extend(keys)
-        for offset, row in enumerate(rows):
-            table.add_row(*self.row_cells(row, start + offset == cursor), key=keys[offset])
-        self._update_header()
+        if rows:
+            self._apply_rows(rows, keys, extend=True)
 
     def _repaint_selection(self) -> None:
         table = self._table()
@@ -328,9 +369,7 @@ class TablePane[T](Vertical):
     @on(Input.Changed)
     def _searched(self, event: Input.Changed) -> None:
         if event.input.id == self.SEARCH_ID:
-            if self._search_timer is not None:
-                self._search_timer.stop()
-            self._search_timer = self.set_timer(0.25, self.search_changed)
+            self._search.schedule(self.search_changed)
 
     def action_search(self) -> None:
         self.query_one(f"#{self.SEARCH_ID}", Input).focus()

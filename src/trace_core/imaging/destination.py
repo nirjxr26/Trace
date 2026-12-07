@@ -1,6 +1,7 @@
 import json
 import os
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -26,33 +27,29 @@ def checkpoint_path(operation_dir: Path) -> Path:
     return operation_dir / CHECKPOINT_NAME
 
 
-def create_partial(path: Path) -> BinaryIO:
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+def open_partial(path: Path, *, resume: bool = False) -> BinaryIO:
+    flags = os.O_WRONLY | getattr(os, "O_BINARY", 0)
+    flags |= os.O_APPEND if resume else os.O_CREAT | os.O_EXCL
     try:
         fd = os.open(path, flags, 0o600)
     except FileExistsError as exc:
         raise ImagingDestinationExistsError("The partial image already exists; it was not overwritten.") from exc
     except OSError as exc:
-        raise ImagingDestinationError("The partial image could not be created exclusively.") from exc
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
-    return os.fdopen(fd, "wb")
+        raise ImagingDestinationError(
+            "The partial image could not be opened for resume."
+            if resume
+            else "The partial image could not be created exclusively."
+        ) from exc
+    if not resume:
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    return os.fdopen(fd, "ab" if resume else "wb")
 
 
-def append_partial(path: Path) -> BinaryIO:
-    flags = os.O_WRONLY | os.O_APPEND | getattr(os, "O_BINARY", 0)
-    try:
-        fd = os.open(path, flags)
-    except OSError as exc:
-        raise ImagingDestinationError("The partial image could not be opened for resume.") from exc
-    return os.fdopen(fd, "ab")
-
-
-def write_checkpoint(path: Path, payload: dict[str, Any]) -> None:
+def _atomic_write(path: Path, data: bytes, publish: Callable[[Path, Path], None]) -> None:
     ensure_dir(path.parent)
-    data = canonical_json(payload) + b"\n"
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
     tmp = Path(tmp_name)
     try:
@@ -60,11 +57,19 @@ def write_checkpoint(path: Path, payload: dict[str, Any]) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp, path)
+        publish(tmp, path)
         fsync_dir(path.parent)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
+
+
+def _replace(tmp: Path, path: Path) -> None:
+    os.replace(tmp, path)
+
+
+def write_checkpoint(path: Path, payload: dict[str, Any]) -> None:
+    _atomic_write(path, canonical_json(payload) + b"\n", _replace)
 
 
 def read_checkpoint(path: Path) -> dict[str, Any] | None:
@@ -81,39 +86,37 @@ def discard_checkpoint(path: Path) -> None:
     path.unlink(missing_ok=True)
 
 
-def publish_image(partial: Path, image: Path) -> None:
-    if image.exists():
-        raise ImagingDestinationExistsError("The final image already exists; it was not overwritten.")
+def publish_exclusive(
+    temp: Path,
+    target: Path,
+    *,
+    exists_error: Callable[[], Exception],
+    write_error: Callable[[], Exception],
+) -> os.stat_result:
     try:
-        partial_stat = partial.stat()
-    except OSError as exc:
-        raise ImagingPublishError("The completed partial image could not be inspected.") from exc
-    try:
-        os.link(partial, image)
-    except FileExistsError as exc:
-        raise ImagingDestinationExistsError("The final image already exists; it was not overwritten.") from exc
+        os.link(temp, target)
+    except FileExistsError:
+        raise exists_error()
     except OSError:
-        _copy_without_clobber(partial, image)
-        partial_stat = image.stat()
-    try:
-        published = image.stat()
-        if (published.st_dev, published.st_ino) != (partial_stat.st_dev, partial_stat.st_ino):
-            raise ImagingPublishError("The published image is not the object that was written.")
-        fsync_dir(image.parent)
-        os.unlink(partial)
-        fsync_dir(image.parent)
-    except OSError as exc:
-        raise ImagingPublishError("The published image could not be confirmed and sealed.") from exc
+        _copy_exclusive(temp, target, exists_error=exists_error, write_error=write_error)
+        return target.stat()
+    return temp.stat()
 
 
-def _copy_without_clobber(source: Path, target_path: Path) -> None:
+def _copy_exclusive(
+    source: Path,
+    target_path: Path,
+    *,
+    exists_error: Callable[[], Exception],
+    write_error: Callable[[], Exception],
+) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
     try:
         fd = os.open(target_path, flags, 0o600)
-    except FileExistsError as exc:
-        raise ImagingDestinationExistsError("The destination already exists; it was not overwritten.") from exc
-    except OSError as exc:
-        raise ImagingDestinationError("The destination could not be created exclusively.") from exc
+    except FileExistsError:
+        raise exists_error()
+    except OSError:
+        raise write_error()
     try:
         with os.fdopen(fd, "wb") as target, source.open("rb") as reader:
             while True:
@@ -123,31 +126,47 @@ def _copy_without_clobber(source: Path, target_path: Path) -> None:
                 target.write(chunk)
             target.flush()
             os.fsync(target.fileno())
-    except OSError as exc:
+    except OSError:
         target_path.unlink(missing_ok=True)
-        raise ImagingDestinationError("The destination could not be written.") from exc
+        raise write_error()
+
+
+def publish_image(partial: Path, image: Path) -> None:
+    if image.exists():
+        raise ImagingDestinationExistsError("The final image already exists; it was not overwritten.")
+    try:
+        partial.stat()
+    except OSError as exc:
+        raise ImagingPublishError("The completed partial image could not be inspected.") from exc
+    published_stat = publish_exclusive(
+        partial,
+        image,
+        exists_error=lambda: ImagingDestinationExistsError("The final image already exists; it was not overwritten."),
+        write_error=lambda: ImagingDestinationError("The destination could not be created exclusively."),
+    )
+    try:
+        published = image.stat()
+        if (published.st_dev, published.st_ino) != (published_stat.st_dev, published_stat.st_ino):
+            raise ImagingPublishError("The published image is not the object that was written.")
+        fsync_dir(image.parent)
+        os.unlink(partial)
+        fsync_dir(image.parent)
+    except OSError as exc:
+        raise ImagingPublishError("The published image could not be confirmed and sealed.") from exc
 
 
 def write_manifest(path: Path, data: bytes) -> None:
-    ensure_dir(path.parent)
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f"{path.name}.", suffix=".tmp")
-    tmp = Path(tmp_name)
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-            handle.flush()
-            os.fsync(handle.fileno())
-        try:
-            os.link(tmp, path)
-        except FileExistsError as exc:
-            raise ImagingDestinationExistsError("The manifest already exists; it was not overwritten.") from exc
-        except OSError:
-            _copy_without_clobber(tmp, path)
-        os.unlink(tmp)
-        fsync_dir(path.parent)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    _atomic_write(path, data, _publish_manifest)
+
+
+def _publish_manifest(tmp: Path, path: Path) -> None:
+    publish_exclusive(
+        tmp,
+        path,
+        exists_error=lambda: ImagingDestinationExistsError("The manifest already exists; it was not overwritten."),
+        write_error=lambda: ImagingDestinationError("The manifest could not be written."),
+    )
+    os.unlink(tmp)
 
 
 def verify_image_with_pieces(

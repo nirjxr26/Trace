@@ -1,5 +1,5 @@
-import json
-from typing import Any
+from collections.abc import Callable
+from typing import Any, Final
 
 from mcp.types import CallToolResult, TextContent
 from pydantic import ValidationError as PydanticValidationError
@@ -44,48 +44,70 @@ def _safe_message(exc: Exception) -> str:
     return "The operation was refused. No further details are available."
 
 
+def _audit_tamper_message(exc: Exception) -> str:
+    return "Ledger verification failed. Run `trace audit verify` for details on this workstation."
+
+
+def _db_unavailable_message(exc: Exception) -> str:
+    return "The database could not be reached."
+
+
+def _internal_message(exc: Exception) -> str:
+    return "An unexpected error occurred."
+
+
+_Handler = Callable[[Exception, str], dict[str, Any]]
+
+
+def _rule(code: str, message: Callable[[Exception], str] = str, *, retryable: bool = False) -> _Handler:
+    def handle(exc: Exception, correlation_id: str) -> dict[str, Any]:
+        return envelope(code, message(exc), correlation_id, retryable=retryable)
+
+    return handle
+
+
+def _tool_failure(exc: Exception, correlation_id: str) -> dict[str, Any]:
+    failure = exc if isinstance(exc, ToolFailure) else ToolFailure("INTERNAL", _internal_message(exc))
+    return envelope(failure.code, failure.message, correlation_id, retryable=failure.retryable)
+
+
+ERROR_RULES: Final[tuple[tuple[tuple[type[BaseException], ...], _Handler], ...]] = (
+    ((ToolFailure,), _tool_failure),
+    ((AuthorizationError,), _rule("FORBIDDEN")),
+    ((NotFoundError,), _rule("NOT_FOUND")),
+    ((ConflictError,), _rule("CONFLICT")),
+    ((StateTransitionError,), _rule("INVALID_STATE")),
+    ((ValidationError, DomainError, PydanticValidationError), _rule("VALIDATION", _safe_message)),
+    ((DeviceEnumerationError, DeviceError), _rule("DEVICE_ERROR", retryable=True)),
+    ((UpdateInProgressError,), _rule("UPDATE_IN_PROGRESS")),
+    ((UpdateNotAvailableError,), _rule("UPDATE_NOT_AVAILABLE")),
+    ((UpdateError,), _rule("UPDATE_FAILED", _safe_message)),
+    ((AuditTamperError,), _rule("AUDIT_TAMPER", _audit_tamper_message)),
+    ((OperationalError, DBAPIError), _rule("DB_UNAVAILABLE", _db_unavailable_message, retryable=True)),
+    ((TraceError,), _rule("APPLICATION_ERROR", _safe_message)),
+)
+
+
 def map_error(exc: Exception, correlation_id: str) -> dict[str, Any]:
-    if isinstance(exc, ToolFailure):
-        return envelope(exc.code, exc.message, correlation_id, retryable=exc.retryable)
-    if isinstance(exc, AuthorizationError):
-        return envelope("FORBIDDEN", str(exc), correlation_id)
-    if isinstance(exc, NotFoundError):
-        return envelope("NOT_FOUND", str(exc), correlation_id)
-    if isinstance(exc, ConflictError):
-        return envelope("CONFLICT", str(exc), correlation_id)
-    if isinstance(exc, StateTransitionError):
-        return envelope("INVALID_STATE", str(exc), correlation_id)
-    if isinstance(exc, ValidationError | DomainError | PydanticValidationError):
-        return envelope("VALIDATION", _safe_message(exc), correlation_id)
-    if isinstance(exc, DeviceEnumerationError | DeviceError):
-        return envelope("DEVICE_ERROR", str(exc), correlation_id, retryable=True)
-    if isinstance(exc, UpdateInProgressError):
-        return envelope("UPDATE_IN_PROGRESS", str(exc), correlation_id)
-    if isinstance(exc, UpdateNotAvailableError):
-        return envelope("UPDATE_NOT_AVAILABLE", str(exc), correlation_id)
-    if isinstance(exc, UpdateError):
-        return envelope("UPDATE_FAILED", _safe_message(exc), correlation_id)
-    if isinstance(exc, AuditTamperError):
-        return envelope(
-            "AUDIT_TAMPER",
-            "Ledger verification failed. Run `trace audit verify` for details on this workstation.",
-            correlation_id,
-        )
-    if isinstance(exc, OperationalError | DBAPIError):
-        return envelope("DB_UNAVAILABLE", "The database could not be reached.", correlation_id, retryable=True)
-    if isinstance(exc, TraceError):
-        return envelope("APPLICATION_ERROR", _safe_message(exc), correlation_id)
-    return envelope("INTERNAL", "An unexpected error occurred.", correlation_id)
+    for rule_types, handler in ERROR_RULES:
+        if isinstance(exc, rule_types):
+            return handler(exc, correlation_id)
+    return envelope("INTERNAL", _internal_message(exc), correlation_id)
+
+
+def is_error_exception(exc: Exception) -> bool:
+    return not isinstance(exc, UpdateNotAvailableError)
 
 
 def result(payload: dict[str, Any], *, is_error: bool = False) -> CallToolResult:
-    text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
+    from trace_core.mcp.serialize import encode_payload
+
     return CallToolResult(
-        content=[TextContent(type="text", text=text)],
+        content=[TextContent(type="text", text=encode_payload(payload))],
         structured_content=payload,
         is_error=is_error,
     )
 
 
 def failure(exc: Exception, correlation_id: str) -> CallToolResult:
-    return result(map_error(exc, correlation_id), is_error=not isinstance(exc, UpdateNotAvailableError))
+    return result(map_error(exc, correlation_id), is_error=is_error_exception(exc))

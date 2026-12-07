@@ -1,19 +1,24 @@
 """Reusable completion core: ranking, preview, fuzzy, cache, limit 8, no SQLAlchemy."""
 
-import time
 from collections.abc import Callable, Iterable
 from typing import Any
+
+from trace_core.core.clock import now_utc
 
 _CACHE: dict[str, tuple[float, Any]] = {}
 _TTL = 2.0  # seconds
 _MAX_CACHE = 64
+_COMPLETION_LIMIT = 8
 
 
 def _cached(key: str, loader: Callable[[], list[tuple[str, str]]]) -> list[tuple[str, str]]:
-    now = time.time()
-    if key in _CACHE and now - _CACHE[key][0] < _TTL:
-        return _CACHE[key][1]
+    now = now_utc().timestamp()
+    cached = _CACHE.get(key)
+    if cached is not None and now - cached[0] < _TTL:
+        _CACHE[key] = _CACHE.pop(key)
+        return cached[1]
     val = loader()
+    _CACHE.pop(key, None)
     _CACHE[key] = (now, val)
     while len(_CACHE) > _MAX_CACHE:
         _CACHE.pop(next(iter(_CACHE)))
@@ -35,7 +40,7 @@ def cached_complete(
     kind: str,
     service: Any,
     loader: Callable[[], list[tuple[str, str]]],
-    limit: int | None = 8,
+    limit: int | None = _COMPLETION_LIMIT,
     extra: str = "",
 ) -> list[tuple[str, str]]:
     """Single source for cached completion loaders. try/except→[], slice to limit (None: loader bounds)."""
@@ -64,7 +69,7 @@ def _distinct_terms(values: Iterable[Any], label: str, limit: int) -> list[tuple
     return [(t, f"{label} · {t}") for t in terms][:limit]
 
 
-def _fuzzy_in_order(s: str, q: str) -> bool:
+def _is_subsequence(s: str, q: str) -> bool:
     it = iter(s.lower())
     return all(ch in it for ch in q)
 
@@ -86,7 +91,9 @@ def _extend_with_transpositions(
                     return
 
 
-def filter_completions(candidates: list[tuple[str, str]], query: str, limit: int = 8) -> list[tuple[str, str]]:
+def filter_completions(
+    candidates: list[tuple[str, str]], query: str, limit: int = _COMPLETION_LIMIT
+) -> list[tuple[str, str]]:
     """Prefix → substring → fuzzy (contains) ranking, capped to 8. Pure, no DB."""
     if not query:
         return candidates[:limit]
@@ -100,14 +107,14 @@ def filter_completions(candidates: list[tuple[str, str]], query: str, limit: int
         return merged[:limit]
 
     # fuzzy: all chars of query appear in order in candidate
-    fuzzy = [c for c in candidates if _fuzzy_in_order(c[0], q) and c not in merged]
+    fuzzy = [c for c in candidates if _is_subsequence(c[0], q) and c not in merged]
     merged = (merged + fuzzy)[:limit]
     if len(merged) < limit and len(q) > 3:
         _extend_with_transpositions(candidates, q, merged, limit)
     return merged[:limit]
 
 
-def complete_paths(prefix: str, limit: int = 8) -> list[tuple[str, str]]:
+def complete_paths(prefix: str, limit: int = _COMPLETION_LIMIT) -> list[tuple[str, str]]:
     import os
     from pathlib import Path
 
@@ -149,11 +156,12 @@ def rank_cases(cases: list[Any], active_number: str | None = None) -> list[Any]:
     return sorted(cases, key=_key)
 
 
-def preview_case(c: Any) -> tuple[str, str]:
+def preview_case(c: Any, bp: str | None = None, term_w: int | None = None) -> tuple[str, str]:
     """Human preview: 2026-CR-0029 · CLOSED · Laptop SSD (width-aware)."""
     from trace_core.core.ui.renderers import breakpoint_width, fit_text, title_max_width
 
-    bp, term_w = breakpoint_width()
+    if bp is None or term_w is None:
+        bp, term_w = breakpoint_width()
     max_title = min(title_max_width(bp, term_w) or 36, 36)
     if bp == "XS":
         max_title = min(max_title, 14)
@@ -165,7 +173,7 @@ def preview_case(c: Any) -> tuple[str, str]:
     return (c.number, f"{c.number} · {status_str} · {title}".strip(" ·"))
 
 
-def complete_from_audit(audit_service: Any, limit: int = 8) -> list[tuple[str, str]]:
+def complete_from_audit(audit_service: Any, limit: int = _COMPLETION_LIMIT) -> list[tuple[str, str]]:
     """Seq completions with preview, cached 2s, limit 8."""
 
     def _load() -> list[tuple[str, str]]:
@@ -200,6 +208,9 @@ def group_by_prefix(cases: list[Any]) -> tuple[dict[str, list[Any]], list[str]]:
 
 def _grouped_rows(grouped: dict[str, list[Any]], order: list[str], limit: int) -> list[tuple[str, str]]:
     """Flatten grouped cases to rows. Headers never consume the limit."""
+    from trace_core.core.ui.renderers import breakpoint_width
+
+    bp, term_w = breakpoint_width()
     out: list[tuple[str, str]] = []
     shown = 0
     for pref in order:
@@ -211,12 +222,14 @@ def _grouped_rows(grouped: dict[str, list[Any]], order: list[str], limit: int) -
         for c in grouped[pref]:
             if shown >= limit:
                 break
-            out.append(preview_case(c))
+            out.append(preview_case(c, bp, term_w))
             shown += 1
     return out
 
 
-def complete_from_cases(case_service: Any, active_number: str | None = None, limit: int = 8) -> list[tuple[str, str]]:
+def complete_from_cases(
+    case_service: Any, active_number: str | None = None, limit: int = _COMPLETION_LIMIT
+) -> list[tuple[str, str]]:
     """Case-number completions ranked active→recent→open, grouped by prefix CR/NR/CLI, cached 2s, limit 8."""
 
     def _load() -> list[tuple[str, str]]:
@@ -226,7 +239,7 @@ def complete_from_cases(case_service: Any, active_number: str | None = None, lim
     return cached_complete("cases", case_service, _load, None, extra=active_number or "")
 
 
-def complete_tags(case_service: Any, limit: int = 8) -> list[tuple[str, str]]:
+def complete_tags(case_service: Any, limit: int = _COMPLETION_LIMIT) -> list[tuple[str, str]]:
     """Tag completions from live case taxonomy."""
 
     def _load() -> list[tuple[str, str]]:
@@ -235,7 +248,7 @@ def complete_tags(case_service: Any, limit: int = 8) -> list[tuple[str, str]]:
     return cached_complete("tags", case_service, _load, limit)
 
 
-def complete_search_terms(case_service: Any, limit: int = 8) -> list[tuple[str, str]]:
+def complete_search_terms(case_service: Any, limit: int = _COMPLETION_LIMIT) -> list[tuple[str, str]]:
     """Title/examiner completions for search boxes."""
 
     def _load() -> list[tuple[str, str]]:
@@ -245,7 +258,7 @@ def complete_search_terms(case_service: Any, limit: int = 8) -> list[tuple[str, 
     return cached_complete("search", case_service, _load, limit)
 
 
-def complete_actors(audit_service: Any, limit: int = 8) -> list[tuple[str, str]]:
+def complete_actors(audit_service: Any, limit: int = _COMPLETION_LIMIT) -> list[tuple[str, str]]:
     """Actor completions from live ledger."""
 
     def _load() -> list[tuple[str, str]]:

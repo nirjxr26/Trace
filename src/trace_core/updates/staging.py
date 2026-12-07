@@ -1,8 +1,16 @@
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from trace_core.core.fs import atomic_write_lines, read_json_record, sha256_file
+from trace_core.core.fs import (
+    JsonFileVerdict,
+    atomic_write_lines,
+    classify_json_file,
+    read_json_record,
+    sha256_file,
+)
+from trace_core.core.logging import get_logger
 
 REQUIRED_KEYS = (
     "release_id",
@@ -16,6 +24,12 @@ REQUIRED_KEYS = (
 
 STAGED_RECORD_FILENAME = "staged.json"
 STAGED_SCHEMA = 1
+
+
+@dataclass(frozen=True)
+class StagedRecordVerdict:
+    record: dict[str, Any] | None
+    reason: str | None = None
 
 
 def staged_record_path(staging_dir: str | Path) -> Path:
@@ -33,22 +47,42 @@ def write_staged_record(staging_dir: str | Path, record: dict[str, Any]) -> Path
     return atomic_write_lines(target, [json.dumps(record, indent=2)])
 
 
-def read_staged_record(staging_dir: str | Path) -> dict[str, Any] | None:
-    data = read_json_record(staged_record_path(staging_dir), root=staging_dir)
-    if data is None or any(k not in data for k in REQUIRED_KEYS):
-        return None
-    if data.get("staged_schema") != STAGED_SCHEMA:
-        return None
-    return data
+def read_staged_record(staging_dir: str | Path) -> StagedRecordVerdict:
+    path = staged_record_path(staging_dir)
+    try:
+        present = path.is_file()
+    except OSError:
+        present = False
+    if not present:
+        return StagedRecordVerdict(None, "staged record missing")
+    data = read_json_record(path, root=staging_dir)
+    if data is None:
+        verdict, _ = classify_json_file(path)
+        if verdict is JsonFileVerdict.UNREADABLE:
+            return StagedRecordVerdict(None, "staged record unreadable")
+        return StagedRecordVerdict(None, "staged record corrupt")
+    missing = [k for k in REQUIRED_KEYS if k not in data]
+    if missing:
+        return StagedRecordVerdict(None, f"staged record missing fields: {missing}")
+    schema = data.get("staged_schema")
+    if schema != STAGED_SCHEMA:
+        return StagedRecordVerdict(None, f"unsupported staged schema {schema!r}")
+    return StagedRecordVerdict(data)
 
 
 def is_verified_stage(staging_dir: str | Path, artifact_path: str | Path) -> bool:
-    record = read_staged_record(staging_dir)
-    if not record or record.get("verification") != "passed":
+    verdict = read_staged_record(staging_dir)
+    record = verdict.record
+    if record is None:
+        if verdict.reason is not None:
+            get_logger().debug("staged record unusable", reason=verdict.reason)
+        return False
+    if record.get("verification") != "passed":
         return False
     if record.get("actual_sha256") != record.get("expected_sha256"):
         return False
     try:
         return sha256_file(artifact_path) == record["actual_sha256"]
-    except OSError:
+    except OSError as exc:
+        get_logger().debug("could not hash staged artifact", error=str(exc))
         return False

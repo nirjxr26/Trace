@@ -9,7 +9,6 @@ from rich.text import Text
 from sqlalchemy.exc import SQLAlchemyError
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.events import Resize
 from textual.widgets import DataTable, Input, Static
 
 from trace_core.audit.domain import AuditAction
@@ -23,10 +22,10 @@ from trace_core.core.errors import ApplicationError, NotFoundError
 from trace_core.core.ui.renderers import format_india_datetime, sanitize_terminal
 from trace_core.core.ui.theme import THEME_HEX, THEME_TOKENS
 from trace_core.imaging.domain import ImagingOperation
-from trace_core.tui.actions import run_guarded
+from trace_core.tui.actions import notify_error, run_guarded
 from trace_core.tui.design.text import NO_SELECTION_CASE, section_head, state_label
 from trace_core.tui.design.tokens import TITLE_STYLE
-from trace_core.tui.design.widgets import ListDetailPane, sync_detail_width, unknown_command
+from trace_core.tui.design.widgets import ListDetailConfig, ListDetailPane, unknown_command
 from trace_core.tui.forms import CaseForm, RawModal, TextInputModal, TypedConfirmModal, YesNoModal
 from trace_core.tui.theme import status_text
 from trace_core.tui.widgets import TablePane
@@ -94,12 +93,14 @@ class CasesView(TablePane[CaseResponseDto]):
     TABLE_ID = TABLE_ID
     HEADER_ID = CASE_HEADER_ID
     DETAIL_ID = "cases-right"
+    DETAIL_PANE_ID = "cases-right"
     SEARCH_ID = "case-search"
     COLUMNS = TABLE_COLUMNS
 
     def __init__(self, session_manager: DatabaseSessionManager | None = None) -> None:
         super().__init__()
         self._manager = session_manager
+        self._cases_svc = CaseService(session_manager)
         self._recent = False
         self._cases: list[CaseResponseDto] = []
         self._event_cache: dict[str, list] = {}
@@ -107,23 +108,22 @@ class CasesView(TablePane[CaseResponseDto]):
         self._device_cache: dict[str, list[_LinkedDevice] | None] = {}
         self._imaging_cache: dict[str, list[ImagingOperation] | None] = {}
         self._case_versions: dict[str, datetime] = {}
-        self._detail_width: int | None = None
-
-    @property
-    def _cases_svc(self) -> CaseService:
-        return CaseService(self._manager)
 
     def compose(self) -> ComposeResult:
         yield ListDetailPane(
-            top_id="cases-top",
-            left_id="cases-left",
-            right_id="cases-right",
-            detail_id="case-dossier",
-            detail_text="Select a case…",
-            search_id="case-search",
-            search_placeholder="Search cases...",
-            header_id=CASE_HEADER_ID,
-            table_factory=lambda: DataTable(id=TABLE_ID, cursor_type="row", show_header=False, classes="pane-table"),
+            ListDetailConfig(
+                top_id="cases-top",
+                left_id="cases-left",
+                right_id="cases-right",
+                detail_id="case-dossier",
+                detail_text="Select a case…",
+                search_id="case-search",
+                search_placeholder="Search cases...",
+                header_id=CASE_HEADER_ID,
+                table_factory=lambda: DataTable(
+                    id=TABLE_ID, cursor_type="row", show_header=False, classes="pane-table"
+                ),
+            )
         )
 
     def _query(self) -> list[CaseResponseDto]:
@@ -137,7 +137,7 @@ class CasesView(TablePane[CaseResponseDto]):
         try:
             cases = self._query()
         except Exception as exc:  # boundary: every service failure becomes a toast, never a crash
-            self.app.notify(str(exc), severity="error")
+            notify_error(self.app, exc)
             return
         fresh = {c.number: c.updated_at for c in cases}
         if fresh != self._case_versions:
@@ -154,12 +154,6 @@ class CasesView(TablePane[CaseResponseDto]):
 
         first = f"{SELECT_PREFIX}{case.number}" if selected else f"  {case.number}"
         return [sanitize_terminal(first), status_text(case.status, case.is_deleted)]
-
-    def on_resize(self, event: Resize) -> None:
-        """Dividers are baked for one width; rebuild them when the width moves."""
-        if not sync_detail_width(self, "cases-right"):
-            return
-        self.render_detail()
 
     def render_detail(self) -> None:
         from trace_core.tui.widgets import DossierScroll
@@ -345,7 +339,7 @@ class CasesView(TablePane[CaseResponseDto]):
                     rows.append(_device_row(node, "", observed, False, at, who))
             self._device_cache[case_number] = rows
             return rows
-        except Exception:
+        except (ApplicationError, SQLAlchemyError):
             return None
 
     def _previously_linked(self, case_number: str) -> dict[str, tuple[datetime, str]]:
@@ -415,11 +409,23 @@ class CasesView(TablePane[CaseResponseDto]):
     def run_command(self, command: str) -> None:
         """Entry for the palette. Unknown ids toast instead of vanishing."""
         name = _CASE_COMMAND_ALIASES.get(command.removeprefix("case-"), command.removeprefix("case-"))
-        action = getattr(self, f"action_{name}", None)
-        if callable(action) and getattr(action, "__name__", "").startswith("action_"):
-            action()
-        else:
+        actions = {
+            "create": self.action_create,
+            "edit": self.action_edit,
+            "review": self.action_review,
+            "seal": self.action_seal,
+            "archive": self.action_archive,
+            "purge": self.action_purge,
+            "restore": self.action_restore,
+            "recent": self.action_recent,
+            "raw": self.action_raw,
+            "imaging": self.action_imaging,
+        }
+        action = actions.get(name)
+        if action is None:
             unknown_command(self, command)
+            return
+        action()
 
     def action_recent(self) -> None:
         self._recent = not self._recent
@@ -552,8 +558,9 @@ class CasesView(TablePane[CaseResponseDto]):
         from trace_core.audit.anchor import describe_anchor
 
         def _seal() -> str:
-            self._cases_svc.close_case(number, reason=reason, actor=None)
-            anchor = describe_anchor(self._cases_svc.session_manager, number)
+            svc = self._cases_svc
+            svc.close_case(number, reason=reason, actor=None)
+            anchor = describe_anchor(svc.session_manager, number)
             return f"Case {number} sealed. {anchor or 'Anchor: UNKNOWN.'}"
 
         run_guarded(self, _seal)

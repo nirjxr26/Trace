@@ -3,7 +3,7 @@
 from abc import ABC, abstractmethod
 from typing import Any, TypeVar
 
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
 from trace_core.core.clock import now_utc
@@ -13,7 +13,7 @@ EntityT = TypeVar("EntityT")
 IdT = TypeVar("IdT")
 
 
-def paginate(stmt, limit: int | None, offset: int | None):  # type: ignore[no-untyped-def]
+def paginate(stmt: Select[Any], limit: int | None, offset: int | None) -> Select[Any]:
     """Single source for offset/limit. None means no clause; 0 offset is a no-op, 0 limit yields no rows."""
     if offset is not None and offset:
         stmt = stmt.offset(offset)
@@ -34,9 +34,10 @@ class SqlAlchemyBaseRepository[ModelT, EntityT, IdT](ABC):
     Subclasses define ORM-to-Domain mapping and entity-specific queries.
     """
 
-    def __init__(self, session: Session, model_cls: type[ModelT]):
+    def __init__(self, session: Session, model_cls: type[ModelT], pk_name: str = "id"):
         self.session = session
         self.model_cls = model_cls
+        self.pk_name = pk_name
 
     @abstractmethod
     def _to_domain(self, model: ModelT) -> EntityT:
@@ -65,11 +66,11 @@ class SqlAlchemyBaseRepository[ModelT, EntityT, IdT](ABC):
         model = self._fetch(entity_id)
         return self._to_domain(model) if model else None
 
-    def _pk(self):  # type: ignore[no-untyped-def]
+    def _pk(self) -> Any:
         """The model's primary-key attribute."""
-        return getattr(self.model_cls, "id")
+        return getattr(self.model_cls, self.pk_name)
 
-    def _fetch(self, entity_id: IdT):  # type: ignore[no-untyped-def]
+    def _fetch(self, entity_id: IdT) -> ModelT | None:
         """Single source for PK fetch. Shared by get/update/soft-delete flows."""
         stmt = select(self.model_cls).where(self._pk() == entity_id)
         return self.session.scalar(stmt)
@@ -90,7 +91,9 @@ class SqlAlchemyBaseRepository[ModelT, EntityT, IdT](ABC):
         """Update an existing entity."""
         entity_id = getattr(entity, "id", None)
         if entity_id is None:
-            raise ValueError("Cannot update entity without an ID.")
+            from trace_core.core.errors import ValidationError
+
+            raise ValidationError("Cannot update entity without an ID.")
 
         model = self._fetch(entity_id)
         if not model:

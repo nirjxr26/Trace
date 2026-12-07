@@ -2,7 +2,9 @@ import json
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, model_validator
+
+from trace_core.updates.domain import KnownChannel
 
 MAX_MANIFEST_BYTES = 1_048_576
 # Ed25519 needs the whole message in memory, so this cap is the memory bound.
@@ -12,6 +14,13 @@ VERSION_PATTERN = r"^[0-9]+\.[0-9]+\.[0-9]+([._-][a-zA-Z0-9]+)*(\+[a-zA-Z0-9._-]
 VERSION_MAX_LENGTH = 64
 _MAX_ERROR_DETAILS = 5
 
+PLATFORM_ALIASES: dict[str, str] = {"win32": "windows", "linux": "linux", "darwin": "macos"}
+ARCH_ALIASES: dict[str, str] = {"amd64": "x64", "x86_64": "x64", "arm64": "arm64", "aarch64": "arm64"}
+PLATFORM_VALUES = tuple(dict.fromkeys(PLATFORM_ALIASES.values()))
+ARCH_VALUES = tuple(dict.fromkeys(ARCH_ALIASES.values()))
+_PLATFORM_PATTERN = rf"^({'|'.join(PLATFORM_VALUES)})$"
+_ARCH_PATTERN = rf"^({'|'.join(ARCH_VALUES)})$"
+
 
 class ManifestArtifact(BaseModel):
     filename: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9._+-]*$", max_length=255)
@@ -19,14 +28,14 @@ class ManifestArtifact(BaseModel):
     size: int = Field(ge=1, le=MAX_ARTIFACT_BYTES)
     signature: str | None = None
     signing_key_id: str | None = None
-    platform: str | None = Field(default=None, pattern=r"^(windows|linux|macos)$")
-    arch: str | None = Field(default=None, pattern=r"^(x64|arm64)$")
+    platform: str | None = Field(default=None, pattern=_PLATFORM_PATTERN)
+    arch: str | None = Field(default=None, pattern=_ARCH_PATTERN)
 
 
 class ReleaseManifest(BaseModel):
     schema_: int = Field(alias="schema", ge=1)
     product: str = Field(min_length=1, max_length=64)
-    channel: str
+    channel: KnownChannel
     version: str = Field(pattern=VERSION_PATTERN, max_length=VERSION_MAX_LENGTH)
     release_id: str = Field(min_length=1, max_length=64)
     published_at: str | None = None
@@ -43,13 +52,6 @@ class ReleaseManifest(BaseModel):
     artifacts: dict[str, ManifestArtifact]
 
     model_config = {"populate_by_name": True}
-
-    @field_validator("channel")
-    @classmethod
-    def _channel_known(cls, value: str) -> str:
-        from trace_core.updates.domain import UpdateChannel
-
-        return UpdateChannel.validate(value)
 
     @model_validator(mode="after")
     def _schema_range_both_or_neither(self) -> "ReleaseManifest":

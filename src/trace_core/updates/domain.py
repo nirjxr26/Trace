@@ -1,4 +1,7 @@
 from enum import StrEnum
+from typing import Annotated
+
+from pydantic import AfterValidator
 
 from trace_core.updates.errors import UpdateError
 
@@ -79,6 +82,9 @@ class UpdateChannel(StrEnum):
         return value
 
 
+KnownChannel = Annotated[str, AfterValidator(UpdateChannel.validate)]
+
+
 class UpdateResult(StrEnum):
     SUCCESS = "SUCCESS"
     FAILED = "FAILED"
@@ -95,9 +101,10 @@ class UpdateFailureStage(StrEnum):
     MIGRATION = "migration"
     # The pointer is flipped and the DB migrated, but the post-activation check failed.
     ACTIVATION = "activation"
+    UNKNOWN = "unknown"
 
     @classmethod
-    def from_state(cls, state: UpdateState) -> str:
+    def from_state(cls, state: UpdateState) -> "UpdateFailureStage":
         """Single source mapping lifecycle states to persisted stages."""
         if state in (UpdateState.CHECKING, UpdateState.AVAILABLE, UpdateState.READY_TO_INSTALL):
             return cls.POLICY
@@ -105,4 +112,4 @@ class UpdateFailureStage(StrEnum):
             return cls.STAGING
         if state in (UpdateState.MIGRATING, UpdateState.HEALTH_CHECK, UpdateState.ROLLING_BACK):
             return cls.HEALTH
-        return str(state).lower()
+        return cls.UNKNOWN

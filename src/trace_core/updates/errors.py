@@ -1,20 +1,21 @@
 """Update-pipeline error taxonomy.
 
 Every subclass below is a failure class the CLI routes on. `_update_error` in
-`core/cli/error_handler.py` maps them to distinct exit codes and remediation text, so
-which class a caller raises is a UX decision, not a stylistic one. That mapping was
-undocumented, which is how a mistyped channel ended up rendered as "Update Verification
-Failed" (H-24) and a failed migration ended up filed as a health failure (H-13).
+`core/cli/error_handler.py` is the single source for their exit codes and remediation
+text; do not restate the numbers here. Which class a caller raises is a UX decision, not
+a stylistic one. That mapping was undocumented, which is how a mistyped channel ended up
+rendered as "Update Verification Failed" (H-24) and a failed migration ended up filed as
+a health failure (H-13).
 
 Rules for adding one:
-- Transport or fetch failures -> UpdateNetworkError (exit 1). A network fault
+- Transport or fetch failures -> UpdateNetworkError. A network fault
   is never a trust failure, and a trust failure is never a network fault.
 - A response the client refuses (over the size cap, wrong content type)
   -> UpdateResponseRefused. Not a transport fault: retrying the same URL returns the same
   response.
-- Trust or authenticity failure -> UpdateVerificationError (exit 11). Never a network
+- Trust or authenticity failure -> UpdateVerificationError. Never a network
   error: the operator must not be told to retry a URL that was just refused.
-- Policy or platform refusal, not a fault -> UpdatePolicyBlockedError (exit 14).
+- Policy or platform refusal, not a fault -> UpdatePolicyBlockedError.
 - Recoverable-state problems -> RecoveryError; unrecoverable -> RecoveryBlockedError.
 - Only MigrationCompatibilityError may mean the database schema is incompatible.
 """

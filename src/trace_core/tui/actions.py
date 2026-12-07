@@ -24,12 +24,16 @@ def resolve_palette_command(command: str) -> str:
     return PALETTE_DEFAULT if command in PALETTE_ALIASES else command
 
 
+def notify_error(app: Any, exc: Exception) -> None:
+    app.notify(str(exc), severity="error")
+
+
 def run_guarded(view: Any, fn: Callable[[], str | None]) -> None:
     """Epilogue single source: run fn, toast its message, refresh; toast errors, still refresh."""
     try:
         message = fn()
     except Exception as exc:  # boundary: every service failure becomes a toast, never a crash
-        view.app.notify(str(exc), severity="error")
+        notify_error(view.app, exc)
     else:
         if message:
             view.app.notify(message)

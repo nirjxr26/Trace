@@ -23,7 +23,7 @@ from trace_core.imaging.domain import (
     ImagingSourceUnavailableError,
     ImagingState,
 )
-from trace_core.imaging.service import ImagingService
+from trace_core.imaging.service import ImagingService, OperationPaths
 
 pytestmark = pytest.mark.unit
 
@@ -81,7 +81,8 @@ def test_blocker_mode_defaults_to_none() -> None:
         piecewise=ImagingPiecewise(chunk_size=1024, count=0),
         created_at=now_utc(),
         finished_at=now_utc(),
-        tool_version="0.6.3",
+        tool_version="0.6.4",
+        evidence_class="FIXTURE",
     )
     assert operation.blocker_mode is BlockerMode.NONE
     assert manifest.blocker_mode is BlockerMode.NONE
@@ -97,20 +98,29 @@ def test_no_blocker_conflicts_with_other_modes() -> None:
 
 
 def test_start_details_carry_blocker_mode_and_non_evidentiary_flag() -> None:
-    no_blocker = ImagingService._start_details(_os_source(), (), resumed=False)
+    no_blocker = ImagingService._start_details(_os_source(), None, resumed=False)
     assert no_blocker["blocker_mode"] == "NONE"
     assert no_blocker["non_evidentiary"] is True
-    hardware = ImagingService._start_details(_os_source(hardware=True), (), resumed=False)
+    hardware = ImagingService._start_details(_os_source(hardware=True), None, resumed=False)
     assert hardware["blocker_mode"] == "HARDWARE"
     assert hardware["non_evidentiary"] is False
 
 
 def test_resume_with_mismatched_blocker_mode_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = OperationPaths(
+        Path("case"),
+        Path("partial"),
+        Path("checkpoint"),
+        Path("image"),
+        Path("manifest"),
+        "image.raw",
+        "manifest.json",
+    )
     monkeypatch.setattr("trace_core.imaging.service.read_checkpoint", lambda path: {"blocker_mode": "HARDWARE"})
     with pytest.raises(ImagingSourceUnavailableError):
-        ImagingService._require_blocker_mode_match(_os_source(), (None, None, Path("checkpoint")))
+        ImagingService._require_blocker_mode_match(_os_source(), paths)
     monkeypatch.setattr("trace_core.imaging.service.read_checkpoint", lambda path: None)
-    ImagingService._require_blocker_mode_match(_os_source(), (None, None, Path("checkpoint")))
+    ImagingService._require_blocker_mode_match(_os_source(), paths)
 
 
 def test_fixture_acquisition_records_no_blocker_mode(tmp_path: Path, temp_storage: Path) -> None:

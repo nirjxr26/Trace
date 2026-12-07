@@ -410,17 +410,19 @@ def test_shell_help_shows_pending_update(
 
 
 def test_uninstall_rejects_an_unknown_action() -> None:
+    from trace_core.core.cli.registry import ShellContext
     from trace_core.core.cli.uninstall_handler import UninstallShellCommandHandler
 
-    assert UninstallShellCommandHandler().execute("frobnicate", [], None) is False
+    assert UninstallShellCommandHandler().execute("frobnicate", [], ShellContext()) is False
 
 
 def test_uninstall_redirects_known_flags_to_standalone() -> None:
+    from trace_core.core.cli.registry import ShellContext
     from trace_core.core.cli.uninstall_handler import UninstallShellCommandHandler
 
     handler = UninstallShellCommandHandler()
-    assert handler.execute("--purge-data", [], None) is True
-    assert handler.execute("", [], None) is True
+    assert handler.execute("--purge-data", [], ShellContext()) is True
+    assert handler.execute("", [], ShellContext()) is True
 
 
 def test_the_root_completer_offers_every_registered_command() -> None:

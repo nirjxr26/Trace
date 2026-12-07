@@ -185,7 +185,7 @@ def test_the_palette_offers_both_link_commands() -> None:
 def test_the_footer_hint_points_to_the_command_palette() -> None:
     from trace_core.tui.app import TAB_HINTS
 
-    assert "Ctrl+P Commands" in TAB_HINTS["devices"]
+    assert ("Ctrl+P", "Commands") in TAB_HINTS["devices"]
 
 
 @pytest.mark.anyio

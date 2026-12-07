@@ -1,7 +1,4 @@
-from typing import Annotated
-
 from mcp.server import MCPServer
-from pydantic import Field
 
 from trace_core.devices.dto import CaseDeviceLinkDto, DeviceInfoDto, ObservationDto
 from trace_core.devices.service import DeviceService
@@ -13,17 +10,20 @@ from trace_core.mcp.constants import (
     TOOL_DEVICE_OBSERVED,
     TOOL_DEVICE_UNLINK,
 )
-from trace_core.mcp.errors import ToolFailure
-from trace_core.mcp.schemas import DeviceMutationArgs, checked
+from trace_core.mcp.schemas import (
+    CaseNumber,
+    DeviceLinksArgs,
+    DeviceMutationArgs,
+    HistoryLimit,
+    Kind,
+    LinkLimit,
+    Node,
+    Serial,
+    checked,
+)
 from trace_core.mcp.serialize import to_result
 from trace_core.mcp.server import ServerContext, execute, mcp_tool
 from trace_core.mcp.tools import OPEN_WORLD_READ, READ_ONLY, WRITE
-
-Kind = Annotated[str, Field(pattern="^(all|FILE|OS)$")]
-Serial = Annotated[str, Field(min_length=1, max_length=255)]
-Node = Annotated[str, Field(min_length=1, max_length=4096)]
-HistoryLimit = Annotated[int, Field(ge=1, le=50)]
-LinkLimit = Annotated[int, Field(ge=1, le=100)]
 
 
 def register(server: MCPServer, ctx: ServerContext) -> None:
@@ -61,7 +61,7 @@ def register(server: MCPServer, ctx: ServerContext) -> None:
         description="List case/device links by case number or device node.",
     )
     def trace_device_links(
-        case_number: Serial | None = None,
+        case_number: CaseNumber | None = None,
         node: Node | None = None,
         limit: LinkLimit = 100,
     ) -> dict:
@@ -74,7 +74,7 @@ def register(server: MCPServer, ctx: ServerContext) -> None:
         description="File a device node under a case. Confirm by repeating the case number.",
     )
     def trace_device_link(
-        node: Node, case_number: Serial, label: Serial | None = None, confirm: Serial | None = None
+        node: Node, case_number: CaseNumber, label: Serial | None = None, confirm: CaseNumber | None = None
     ) -> dict:
         return execute(ctx, TOOL_DEVICE_LINK, lambda: _link(ctx, node, case_number, label, confirm))
 
@@ -84,13 +84,13 @@ def register(server: MCPServer, ctx: ServerContext) -> None:
         annotations=WRITE,
         description="Remove a device node from a case. Confirm by repeating the case number.",
     )
-    def trace_device_unlink(node: Node, case_number: Serial, confirm: Serial | None = None) -> dict:
+    def trace_device_unlink(node: Node, case_number: CaseNumber, confirm: CaseNumber | None = None) -> dict:
         return execute(ctx, TOOL_DEVICE_UNLINK, lambda: _unlink(ctx, node, case_number, confirm))
 
 
 def _list(ctx: ServerContext, kind: str) -> dict:
     devices = DeviceService(ctx.session_manager).list_devices(kind=kind, audit_recognition=False)
-    return to_result([DeviceInfoDto.from_domain(device).model_dump(mode="json") for device in devices])
+    return to_result({"items": [DeviceInfoDto.from_domain(device).model_dump(mode="json") for device in devices]})
 
 
 def _observed(ctx: ServerContext) -> dict:
@@ -109,18 +109,17 @@ def _observed(ctx: ServerContext) -> dict:
 
 def _history(ctx: ServerContext, serial: str, limit: int) -> dict:
     rows = DeviceService(ctx.session_manager).observation_history(serial, limit)
-    return to_result([ObservationDto.from_domain(row).model_dump(mode="json") for row in rows])
+    return to_result({"items": [ObservationDto.from_domain(row).model_dump(mode="json") for row in rows]})
 
 
 def _links(ctx: ServerContext, case_number: str | None, node: str | None, limit: int) -> dict:
+    args = checked(DeviceLinksArgs, {"case_number": case_number, "node": node, "limit": limit})
     service = DeviceService(ctx.session_manager)
-    if case_number is not None and node is None:
-        links = service.links_for_case(case_number, limit)
-    elif node is not None and case_number is None:
-        links = service.links_for_node(node)[:limit]
+    if args.case_number is not None:
+        links = service.links_for_case(args.case_number, args.limit)
     else:
-        raise ToolFailure("VALIDATION", "Provide exactly one of case_number or node.")
-    return to_result([CaseDeviceLinkDto.from_domain(link).model_dump(mode="json") for link in links])
+        links = service.links_for_node(args.node or "")[: args.limit]
+    return to_result({"items": [CaseDeviceLinkDto.from_domain(link).model_dump(mode="json") for link in links]})
 
 
 def _link(ctx: ServerContext, node: str, case_number: str, label: str | None, confirm: str | None) -> dict:

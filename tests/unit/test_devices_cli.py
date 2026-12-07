@@ -352,7 +352,7 @@ def test_the_documented_tui_behaviour_is_what_the_tui_offers() -> None:
     from trace_core.tui.screens.cases import CasesView
 
     bound = {str(b.key) for b in CasesView.BINDINGS if isinstance(b, Binding)} | {"q", "enter"}
-    single_letter = {token for token in TAB_HINTS["cases"].split() if len(token) == 1 and token.isalpha()}
+    single_letter = {key for key, _ in TAB_HINTS["cases"] if len(key) == 1 and key.isalpha()}
     unbound = single_letter - bound
     assert not unbound, f"hint advertises unbound keys: {unbound}"
 

@@ -8,6 +8,7 @@ from rich.markup import escape
 from trace_core.audit.dto import AuditEventDto, AuditEventSummaryDto, AuditFilterDto
 from trace_core.audit.service import AuditService
 from trace_core.core.errors import ApplicationError, ValidationError
+from trace_core.core.formatting import format_bytes
 
 if TYPE_CHECKING:
     from trace_core.audit.renderers import DeviceAuditInfo
@@ -46,9 +47,9 @@ def plain_destination(in_path: str | Path) -> Path:
 
 
 def default_export_path(sealed: bool = False) -> Path:
-    from datetime import UTC, datetime
+    from trace_core.core.clock import now_utc
 
-    name = f"audit-{datetime.now(UTC).strftime('%Y-%m-%d-%H%M%S')}.jsonl"
+    name = f"audit-{now_utc().strftime('%Y-%m-%d-%H%M%S')}.jsonl"
     return sealed_destination(name) if sealed else Path(name)
 
 
@@ -78,17 +79,6 @@ def prompt_passphrase(confirm: bool = False) -> str:
     return value
 
 
-def _human_size(size: int) -> str:
-    if size < 1024:
-        return f"{size} B"
-    value = float(size)
-    for unit in ("KB", "MB", "GB"):
-        value /= 1024.0
-        if value < 1024 or unit == "GB":
-            return f"{value:.1f} {unit}"
-    return f"{value:.1f} GB"
-
-
 def _bundle_rows(path: Path) -> int:
     with path.open("r", encoding="utf-8", errors="replace") as handle:
         return max(sum(1 for line in handle if line.strip()) - 1, 0)
@@ -114,7 +104,7 @@ def _receipt(path: Path, *, sealed: bool, rows: int | None = None) -> BundleRece
 def receipt_rows(receipt: BundleReceipt) -> list[tuple[str, str]]:
     return [
         ("File", str(receipt.path)),
-        ("Size", _human_size(receipt.size_bytes)),
+        ("Size", format_bytes(receipt.size_bytes)),
         ("Events", f"{receipt.rows:,}"),
         ("SHA-256", f"{receipt.sha256[:12]}…{receipt.sha256[-8:]}"),
         ("Sealed", "yes — passphrase required" if receipt.sealed else "no"),

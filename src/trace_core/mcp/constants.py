@@ -29,50 +29,46 @@ TOOL_UNINSTALL: Final = "trace_uninstall"
 TOOL_RECOVERY: Final = "trace_recovery"
 TOOL_DB_MIGRATE: Final = "trace_db_migrate"
 
-READ_TOOLS: Final[frozenset[str]] = frozenset(
-    {
-        TOOL_STATUS,
-        TOOL_CASE_GET,
-        TOOL_CASE_LIST,
-        TOOL_AUDIT_LIST,
-        TOOL_AUDIT_GET,
-        TOOL_AUDIT_VERIFY,
-        TOOL_AUDIT_KEYS_LIST,
-        TOOL_DEVICE_LIST,
-        TOOL_DEVICE_OBSERVED,
-        TOOL_DEVICE_HISTORY,
-        TOOL_DEVICE_LINKS,
-    }
-)
+READ: Final = "read"
+WRITE: Final = "write"
+OVERRIDE: Final = "override"
 
-WRITE_TOOLS: Final[frozenset[str]] = frozenset(
-    {
-        TOOL_CASE_CREATE,
-        TOOL_CASE_UPDATE,
-        TOOL_CASE_REVIEW,
-        TOOL_CASE_CLOSE,
-        TOOL_CASE_ARCHIVE,
-        TOOL_CASE_RESTORE,
-        TOOL_DEVICE_LINK,
-        TOOL_DEVICE_UNLINK,
-    }
-)
+_TOOL_REGISTRY: Final[dict[str, str]] = {
+    TOOL_STATUS: READ,
+    TOOL_CASE_GET: READ,
+    TOOL_CASE_LIST: READ,
+    TOOL_CASE_CREATE: WRITE,
+    TOOL_CASE_UPDATE: WRITE,
+    TOOL_CASE_REVIEW: WRITE,
+    TOOL_CASE_CLOSE: WRITE,
+    TOOL_CASE_ARCHIVE: WRITE,
+    TOOL_CASE_RESTORE: WRITE,
+    TOOL_CASE_PURGE: OVERRIDE,
+    TOOL_AUDIT_LIST: READ,
+    TOOL_AUDIT_GET: READ,
+    TOOL_AUDIT_VERIFY: READ,
+    TOOL_AUDIT_EXPORT: OVERRIDE,
+    TOOL_AUDIT_DECRYPT: OVERRIDE,
+    TOOL_AUDIT_KEYS_INIT: OVERRIDE,
+    TOOL_AUDIT_KEYS_ROTATE: OVERRIDE,
+    TOOL_AUDIT_KEYS_LIST: READ,
+    TOOL_DEVICE_LIST: READ,
+    TOOL_DEVICE_OBSERVED: READ,
+    TOOL_DEVICE_HISTORY: READ,
+    TOOL_DEVICE_LINKS: READ,
+    TOOL_DEVICE_LINK: WRITE,
+    TOOL_DEVICE_UNLINK: WRITE,
+    TOOL_UPDATE_INSTALL: OVERRIDE,
+    TOOL_UNINSTALL: OVERRIDE,
+    TOOL_RECOVERY: OVERRIDE,
+    TOOL_DB_MIGRATE: OVERRIDE,
+}
 
-OVERRIDE_TOOLS: Final[frozenset[str]] = frozenset(
-    {
-        TOOL_CASE_PURGE,
-        TOOL_AUDIT_EXPORT,
-        TOOL_AUDIT_DECRYPT,
-        TOOL_AUDIT_KEYS_INIT,
-        TOOL_AUDIT_KEYS_ROTATE,
-        TOOL_UPDATE_INSTALL,
-        TOOL_UNINSTALL,
-        TOOL_RECOVERY,
-        TOOL_DB_MIGRATE,
-    }
-)
+READ_TOOLS: Final[frozenset[str]] = frozenset(name for name, access in _TOOL_REGISTRY.items() if access == READ)
+WRITE_TOOLS: Final[frozenset[str]] = frozenset(name for name, access in _TOOL_REGISTRY.items() if access == WRITE)
+OVERRIDE_TOOLS: Final[frozenset[str]] = frozenset(name for name, access in _TOOL_REGISTRY.items() if access == OVERRIDE)
 
-ALL_TOOLS: Final[frozenset[str]] = READ_TOOLS | WRITE_TOOLS | OVERRIDE_TOOLS
+ALL_TOOLS: Final[frozenset[str]] = frozenset(_TOOL_REGISTRY)
 
 CONFIRM_UNINSTALL: Final = "UNINSTALL"
 CONFIRM_RECOVERY: Final = "RECOVER"

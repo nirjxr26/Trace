@@ -1,6 +1,7 @@
 from enum import StrEnum
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
+from trace_core.core.formatting import format_bytes
 from trace_core.updates.domain import UpdateState
 
 
@@ -18,7 +19,7 @@ class StageStatus(StrEnum):
     FAILED = "failed"
 
 
-STAGE_ORDER = (Stage.VERIFY, Stage.DOWNLOAD, Stage.INSTALL, Stage.HEALTH)
+STAGE_ORDER = (Stage.DOWNLOAD, Stage.VERIFY, Stage.INSTALL, Stage.HEALTH)
 
 STAGE_LABEL: dict[Stage, str] = {
     Stage.VERIFY: "Verifying",
@@ -31,18 +32,17 @@ SPIN_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 SPIN_DELAY_SECONDS = 0.5
 
-STAGE_GLYPH: dict[StageStatus, str] = {
-    StageStatus.DONE: "●",
-    StageStatus.ACTIVE: SPIN_FRAMES[0],
-    StageStatus.FAILED: "✕",
-    StageStatus.PENDING: "▲",
-}
 
-STAGE_TOKEN: dict[StageStatus, str] = {
-    StageStatus.DONE: "green",
-    StageStatus.ACTIVE: "green",
-    StageStatus.FAILED: "red",
-    StageStatus.PENDING: "muted",
+class StageStyle(NamedTuple):
+    glyph: str
+    token: str
+
+
+STAGE_STYLE: dict[StageStatus, StageStyle] = {
+    StageStatus.DONE: StageStyle("●", "green"),
+    StageStatus.ACTIVE: StageStyle(SPIN_FRAMES[0], "green"),
+    StageStatus.FAILED: StageStyle("✕", "red"),
+    StageStatus.PENDING: StageStyle("▲", "muted"),
 }
 
 
@@ -61,7 +61,7 @@ def stage_glyph(status: StageStatus, frame: int = 0) -> str:
     frame instead of mutating shared state to get it."""
     if status is StageStatus.ACTIVE:
         return SPIN_FRAMES[frame % len(SPIN_FRAMES)]
-    return STAGE_GLYPH[status]
+    return STAGE_STYLE[status].glyph
 
 
 def stage_is_spinning(active_since: float | None, now: float) -> bool:
@@ -77,7 +77,7 @@ def stage_is_spinning(active_since: float | None, now: float) -> bool:
 
 
 def stage_token(status: StageStatus) -> str:
-    return STAGE_TOKEN[status]
+    return STAGE_STYLE[status].token
 
 
 def stage_from_state(state: UpdateState) -> Stage | None:
@@ -111,7 +111,7 @@ SILENT = SilentProgress()
 
 
 def format_mb(count: int) -> str:
-    return f"{count / (1 << 20):.1f} MB"
+    return format_bytes(count)
 
 
 def format_speed(read: int, total: int, elapsed: float) -> tuple[str, str]:

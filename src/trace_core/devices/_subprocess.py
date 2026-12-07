@@ -10,8 +10,11 @@ import json
 import shutil
 import subprocess
 import threading
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Final
+
+import structlog
 
 from trace_core.devices.domain import DeviceInterface, UnknownCause
 
@@ -20,7 +23,7 @@ TIMEOUT_SECONDS: Final[int] = 15
 READ_CHUNK: Final[int] = 1 << 16
 TERMINATE_GRACE: Final[int] = 5
 VERSION_TIMEOUT: Final[int] = 5
-SYSFS_RO_PATH: Final[str] = "/sys/block"
+SYSFS_BLOCK: Final[str] = "/sys/block"
 MIN_SMARTCTL: Final[tuple[int, ...]] = (5, 16)
 EACCES_DETAIL: Final[str] = "EACCES: access denied; retry from an elevated shell"
 
@@ -54,7 +57,14 @@ def _start(argv: list[str]) -> subprocess.Popen[bytes]:
         raise HelperFailure(UnknownCause.TOOL_MISSING, f"{argv[0]} could not be executed") from exc
 
 
-def run_capped(argv: list[str], *, timeout: int = TIMEOUT_SECONDS, cap: int = STDOUT_CAP) -> bytes:
+def run_capped(
+    argv: list[str],
+    *,
+    timeout: int = TIMEOUT_SECONDS,
+    cap: int = STDOUT_CAP,
+    timeout_cause: UnknownCause = UnknownCause.SMARTCTL_TIMEOUT,
+    malformed_cause: UnknownCause = UnknownCause.SMARTCTL_MALFORMED,
+) -> bytes:
     """Run a fixed argv list and return stdout, refusing anything over `cap` bytes.
 
     The cap is enforced *while reading*, not after: `subprocess.run` buffers the whole
@@ -107,14 +117,18 @@ def run_capped(argv: list[str], *, timeout: int = TIMEOUT_SECONDS, cap: int = ST
         stream.close()
 
     if timed_out.is_set():
-        raise HelperFailure(UnknownCause.SMARTCTL_TIMEOUT, f"{argv[0]} timed out after {timeout}s")
+        raise HelperFailure(timeout_cause, f"{argv[0]} timed out after {timeout}s")
     if overflow:
         _terminate(proc)
-        raise HelperFailure(UnknownCause.SMARTCTL_MALFORMED, f"{argv[0]} stdout exceeded {cap} bytes and was discarded")
+        raise HelperFailure(malformed_cause, f"{argv[0]} stdout exceeded {cap} bytes and was discarded")
 
-    proc.wait(timeout=TERMINATE_GRACE)
+    try:
+        proc.wait(timeout=TERMINATE_GRACE)
+    except subprocess.TimeoutExpired as exc:
+        _terminate(proc)
+        raise HelperFailure(timeout_cause, f"{argv[0]} did not exit within {TERMINATE_GRACE}s") from exc
     if proc.returncode != 0:
-        raise HelperFailure(UnknownCause.SMARTCTL_MALFORMED, f"{argv[0]} exited {proc.returncode}")
+        raise HelperFailure(malformed_cause, f"{argv[0]} exited {proc.returncode}")
     return b"".join(chunks)
 
 
@@ -122,24 +136,24 @@ def _terminate(proc: subprocess.Popen[bytes]) -> None:
     """Kill and reap, so an abandoned flood leaves no child behind holding a pipe."""
     try:
         proc.kill()
-    except OSError:
-        pass
+    except OSError as exc:
+        structlog.get_logger().warning("device helper could not be killed", pid=proc.pid, error=str(exc))
     try:
         proc.wait(timeout=TERMINATE_GRACE)
     except subprocess.TimeoutExpired:
-        pass
+        structlog.get_logger().warning("device helper did not exit after kill", pid=proc.pid)
 
 
-def decode_json(raw: bytes, *, tool: str) -> Any:
+def decode_json(raw: bytes, *, tool: str, cause: UnknownCause = UnknownCause.SMARTCTL_MALFORMED) -> Any:
     try:
         return json.loads(raw.decode("utf-8", errors="replace"))
     except ValueError as exc:
-        raise HelperFailure(UnknownCause.SMARTCTL_MALFORMED, f"{tool} emitted unparseable JSON") from exc
+        raise HelperFailure(cause, f"{tool} emitted unparseable JSON") from exc
 
 
 def read_sysfs_ro(device_name: str) -> bool | None:
     """`/sys/block/<dev>/ro` as 0/1, or None when sysfs cannot answer."""
-    path = Path(SYSFS_RO_PATH) / device_name / "ro"
+    path = Path(SYSFS_BLOCK) / device_name / "ro"
     try:
         return path.read_text(encoding="utf-8").strip() == "1"
     except OSError:
@@ -147,21 +161,30 @@ def read_sysfs_ro(device_name: str) -> bool | None:
 
 
 def lsblk_json(*, cap: int = STDOUT_CAP) -> Any:
-    """One `lsblk -J` call. Stdout is capped before parse [D21].
-
-    The cause names the tool that actually failed. `decode_json` reports
-    SMARTCTL_MALFORMED for any unparseable JSON, so an lsblk problem was recorded in the
-    ledger as a SMART problem - `UnknownCause` has no lsblk member, and the wrong tool
-    named to an examiner is worse than none.
-    """
+    """One `lsblk -J` call. Stdout is capped before parse [D21]."""
     raw = run_capped(
         ["lsblk", "-J", "-o", "NAME,SIZE,MODEL,SERIAL,TRAN,ROTA,RO,WWN", "--bytes"],
         cap=cap,
+        timeout_cause=UnknownCause.UNKNOWN_OTHER,
+        malformed_cause=UnknownCause.LSBLK_MALFORMED,
     )
+    return decode_json(raw, tool="lsblk", cause=UnknownCause.LSBLK_MALFORMED)
+
+
+def enrich_fingerprint(node: str, interface: DeviceInterface) -> tuple[UnknownCause | None, str | None, str | None]:
+    device_type = SMARTCTL_TYPES.get(interface)
+    if device_type is None:
+        return None, None, None
     try:
-        return json.loads(raw.decode("utf-8", errors="replace"))
-    except ValueError as exc:
-        raise HelperFailure(UnknownCause.LSBLK_MALFORMED, "lsblk emitted unparseable JSON") from exc
+        if (cause := smartctl_readiness()) is not None:
+            return cause, None, None
+        raw = run_capped(["smartctl", "-d", device_type, "-j", "-i", node])
+        document = decode_json(raw, tool="smartctl")
+    except HelperFailure as failure:
+        return failure.cause, None, None
+    if not isinstance(document, dict) or not smartctl_reported_no_error(document):
+        return UnknownCause.SMARTCTL_MALFORMED, None, None
+    return None, deep_text(document, "firmware_version"), deep_text(document, "wwn")
 
 
 def parse_version(raw: bytes) -> tuple[int, ...] | None:
@@ -180,7 +203,9 @@ def parse_version(raw: bytes) -> tuple[int, ...] | None:
     return tuple(int(part) for part in version.split(".") if part.isdigit()) or None
 
 
-_READINESS_CACHE: dict[str, tuple[Any, UnknownCause | None]] = {}
+Runner = Callable[..., bytes]
+
+_READINESS_CACHE: dict[str, tuple[Runner, UnknownCause | None]] = {}
 
 
 def _readiness_key() -> str:
@@ -214,7 +239,7 @@ def _readiness_now() -> UnknownCause | None:
     try:
         raw = run_capped(["smartctl", "--version"], timeout=VERSION_TIMEOUT)
     except HelperFailure as failure:
-        return failure.cause if failure.cause is UnknownCause.SMARTCTL_TIMEOUT else UnknownCause.TOOL_MISSING
+        return failure.cause
     parsed = parse_version(raw)
     if parsed is None:
         return UnknownCause.TOOL_VERSION_UNREADABLE
@@ -223,9 +248,11 @@ def _readiness_now() -> UnknownCause | None:
     return None
 
 
-def smartctl_succeeded(document: dict[str, Any]) -> bool:
-    status = document.get("smartctl", {})
-    return not isinstance(status, dict) or status.get("exit_status") in (0, None)
+def smartctl_reported_no_error(document: dict[str, Any]) -> bool:
+    status = document.get("smartctl")
+    if not isinstance(status, dict):
+        return True
+    return status.get("exit_status") in (0, None)
 
 
 def clean_text(raw: Any) -> str | None:

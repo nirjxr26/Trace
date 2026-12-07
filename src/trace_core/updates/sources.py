@@ -7,6 +7,9 @@ from typing import Any
 
 _HTTPS_PREFIX = "https://"
 _HTTP_PREFIX = "http://"  # NOSONAR
+_RETRYABLE_HTTP_CODES = frozenset({408, 429, 500, 502, 503, 504})
+_MAX_ATTEMPTS = 3
+_RETRY_BACKOFF_SECONDS = 1.0
 
 
 def is_http_url(url: str) -> bool:
@@ -64,7 +67,7 @@ class _HttpsRedirectGuard(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _validate_manifest_url(url: str) -> None:
+def _validate_https_url(url: str) -> None:
     from urllib.parse import urlparse
 
     from trace_core.updates.errors import UpdatePolicyBlockedError
@@ -77,7 +80,7 @@ def _validate_manifest_url(url: str) -> None:
         host = ""
     if url.startswith(_HTTP_PREFIX) and host.lower() in _LOOPBACK_HOSTS:
         return
-    raise UpdatePolicyBlockedError(f"refusing non-https manifest url {url!r}")
+    raise UpdatePolicyBlockedError(f"refusing non-https url {url!r}")
 
 
 _JSON_SUFFIX = ".json"
@@ -94,14 +97,7 @@ def has_json_suffix(url: str) -> bool:
 
 
 def _is_retryable_url_error(e: urllib.error.URLError) -> bool:
-    return not isinstance(e, urllib.error.HTTPError) or getattr(e, "code", 0) in (
-        408,
-        429,
-        500,
-        502,
-        503,
-        504,
-    )
+    return not isinstance(e, urllib.error.HTTPError) or getattr(e, "code", 0) in _RETRYABLE_HTTP_CODES
 
 
 def _read_manifest_response(response: Any, max_bytes: int) -> tuple[bytes, str | None]:
@@ -130,13 +126,13 @@ def _handle_url_error(e: urllib.error.URLError, attempt: int) -> None:
 
     if isinstance(e, urllib.error.HTTPError) and e.code == 304:
         raise _NotModified() from None
-    if _is_retryable_url_error(e) and attempt < 3:
-        time.sleep(attempt)
+    if _is_retryable_url_error(e) and attempt < _MAX_ATTEMPTS:
+        time.sleep(attempt * _RETRY_BACKOFF_SECONDS)
         return
     raise UpdateNetworkError(f"manifest download failed: {e}") from e
 
 
-def _with_retries(op):  # type: ignore[no-untyped-def]
+def _with_retries[T](op: Callable[[], T]) -> T:
     """Single source for URL retry loop. Shared by manifest and artifact fetches."""
     attempt = 0
     while True:
@@ -164,30 +160,33 @@ def stream_artifact_to_file(
     assert_safe_filename(filename)
     base = base_url.rstrip("/")
     url = f"{base}/{filename}"
-    _validate_manifest_url(url)
+    _validate_https_url(url)
     opener = urllib.request.build_opener(_HttpsRedirectGuard)
     request = urllib.request.Request(url, headers={"Accept": "application/octet-stream"})
 
-    def _download() -> Path:
+    def _stream() -> Path:
         written = 0
+        with opener.open(request, timeout=timeout) as response, dest_tmp.open("wb") as fout:
+            while True:
+                chunk = response.read(1 << 20)
+                if not chunk:
+                    break
+                written += len(chunk)
+                if written > max_bytes:
+                    raise UpdateResponseRefused(f"artifact exceeded {max_bytes} bytes")
+                fout.write(chunk)
+                if on_bytes is not None:
+                    on_bytes(written)
+        return dest_tmp
+
+    def _download() -> Path:
         try:
-            with opener.open(request, timeout=timeout) as response, dest_tmp.open("wb") as fout:
-                while True:
-                    chunk = response.read(1 << 20)
-                    if not chunk:
-                        break
-                    written += len(chunk)
-                    if written > max_bytes:
-                        raise UpdateResponseRefused(f"artifact exceeded {max_bytes} bytes")
-                    fout.write(chunk)
-                    if on_bytes is not None:
-                        on_bytes(written)
+            return _stream()
         except BaseException:
             # The next run reused this exact path, so every size-cap or network failure
             # left a partial file that accumulated across retries with no GC.
             dest_tmp.unlink(missing_ok=True)
             raise
-        return dest_tmp
 
     return _with_retries(_download)
 
@@ -202,7 +201,7 @@ class HttpManifestSource(ManifestSource):
 
     def fetch_with_etag(self, channel: str, etag: str | None = None) -> tuple[bytes, str | None]:
         url = f"{self.base_url}/{channel}{_JSON_SUFFIX}"
-        _validate_manifest_url(url)
+        _validate_https_url(url)
 
         opener = urllib.request.build_opener(_HttpsRedirectGuard)
         headers = {"Accept": "application/json"}
@@ -215,6 +214,12 @@ class HttpManifestSource(ManifestSource):
                 return _read_manifest_response(response, self.max_bytes)
 
         return _with_retries(_fetch)
+
+    def fetch_conditional(self, channel: str, etag: str | None = None) -> tuple[bytes, str | None] | None:
+        try:
+            return self.fetch_with_etag(channel, etag)
+        except _NotModified:
+            return None
 
     def fetch(self, channel: str) -> bytes:
         data, _ = self.fetch_with_etag(channel)

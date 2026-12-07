@@ -1,10 +1,11 @@
 import platform as _platform
 import sys
+from dataclasses import dataclass
 
 from packaging.version import Version
 
 from trace_core.updates.domain import UpdateChannel
-from trace_core.updates.manifest import ManifestArtifact, ReleaseManifest
+from trace_core.updates.manifest import ARCH_ALIASES, PLATFORM_ALIASES, ManifestArtifact, ReleaseManifest
 
 
 def _parse_version(v: str) -> Version:
@@ -26,52 +27,58 @@ CHANNEL_COMPATIBILITY: dict[UpdateChannel, set[UpdateChannel]] = {
 }
 
 
+@dataclass(frozen=True)
+class InstallVerdict:
+    ok: bool
+    reason: str | None
+    bypass_note: str | None = None
+
+
+def _bypass_note(current: str, manifest: ReleaseManifest) -> str | None:
+    minimum = manifest.minimum_supported_version
+    if minimum and _parse_version(current) < _parse_version(minimum):
+        return f"minimum-supported-version bypassed ({minimum})"
+    return None
+
+
 def is_installable(
     current: str,
     manifest: ReleaseManifest,
     channel: str = "stable",
     forensic_active: bool = False,
     allow_minimum_bypass: bool = False,
-) -> tuple[bool, str | None]:
+) -> InstallVerdict:
     from trace_core.updates.errors import UpdatePolicyBlockedError
 
     if not UpdateChannel.contains(channel):
         raise UpdatePolicyBlockedError(f"unknown channel {channel!r}")
     if forensic_active:
-        return False, "forensic operation active"
+        return InstallVerdict(False, "forensic operation active")
     current_channel = UpdateChannel(channel)
     if manifest.channel not in CHANNEL_COMPATIBILITY.get(current_channel, {current_channel}):
-        return False, f"channel {manifest.channel!r} not enabled on {channel}"
+        return InstallVerdict(False, f"channel {manifest.channel!r} not enabled on {channel}")
     if manifest.minimum_supported_version:
         if _parse_version(current) < _parse_version(manifest.minimum_supported_version):
             if allow_minimum_bypass:
-                return True, None
-            return False, f"minimum supported version {manifest.minimum_supported_version} not met"
-    return True, None
+                return InstallVerdict(True, None, _bypass_note(current, manifest))
+            return InstallVerdict(False, f"minimum supported version {manifest.minimum_supported_version} not met")
+    return InstallVerdict(True, None)
 
 
 def minimum_bypass_note(current: str, manifest: ReleaseManifest) -> str | None:
-    if manifest.minimum_supported_version and _parse_version(current) < _parse_version(
-        manifest.minimum_supported_version
-    ):
-        return f"minimum-supported-version bypassed ({manifest.minimum_supported_version})"
-    return None
+    return _bypass_note(current, manifest)
+
+
+def _detect(raw: str, aliases: dict[str, str]) -> str:
+    from trace_core.core.domain import strip_controls
+
+    safe = strip_controls(str(raw)).strip()[:32]
+    return aliases.get(str(raw).lower(), f"unknown({safe})")
 
 
 def _current_platform() -> tuple[str, str]:
-    from trace_core.core.domain import strip_controls
-
-    raw_machine = _platform.machine()
-    safe_machine = strip_controls(str(raw_machine)).strip()[:32]
-    machine = {
-        "amd64": "x64",
-        "x86_64": "x64",
-        "arm64": "arm64",
-        "aarch64": "arm64",
-    }.get(raw_machine.lower(), f"unknown({safe_machine})")
-    raw_system = sys.platform
-    safe_system = strip_controls(str(raw_system)).strip()[:32]
-    system = {"win32": "windows", "linux": "linux", "darwin": "macos"}.get(raw_system, f"unknown({safe_system})")
+    system = _detect(sys.platform, PLATFORM_ALIASES)
+    machine = _detect(_platform.machine(), ARCH_ALIASES)
     return system, machine
 
 

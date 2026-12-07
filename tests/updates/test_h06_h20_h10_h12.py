@@ -82,7 +82,7 @@ def test_h10_partial_download_is_removed(tmp_path, monkeypatch) -> None:  # type
             return _response(b"x" * (1 << 21))
 
     monkeypatch.setattr(sources.urllib.request, "build_opener", lambda *_a, **_k: _Opener())
-    monkeypatch.setattr(sources, "_validate_manifest_url", lambda _u: None)
+    monkeypatch.setattr(sources, "_validate_https_url", lambda _u: None)
     with pytest.raises(UpdateResponseRefused, match="exceeded"):
         sources.stream_artifact_to_file("https://example.test/base", "a.whl", dest, max_bytes=1 << 20)
     assert not Path(dest).exists(), "partial artifact must not survive a failed download"
@@ -98,7 +98,7 @@ def test_h10_legitimate_download_still_writes(tmp_path, monkeypatch) -> None:  #
             return _response(b"payload-bytes")
 
     monkeypatch.setattr(sources.urllib.request, "build_opener", lambda *_a, **_k: _Opener())
-    monkeypatch.setattr(sources, "_validate_manifest_url", lambda _u: None)
+    monkeypatch.setattr(sources, "_validate_https_url", lambda _u: None)
     got = sources.stream_artifact_to_file("https://example.test/base", "a.whl", dest, max_bytes=1 << 20)
     assert Path(got).read_bytes() == b"payload-bytes"
 
@@ -331,7 +331,7 @@ def test_h10_urllib_error_still_propagates(tmp_path, monkeypatch) -> None:  # ty
             raise urllib.error.URLError("boom")
 
     monkeypatch.setattr(sources.urllib.request, "build_opener", lambda *_a, **_k: _Opener())
-    monkeypatch.setattr(sources, "_validate_manifest_url", lambda _u: None)
+    monkeypatch.setattr(sources, "_validate_https_url", lambda _u: None)
 
     with pytest.raises(UpdateNetworkError, match="boom"):
         sources.stream_artifact_to_file("https://example.test/base", "a.whl", dest, max_bytes=1 << 20)

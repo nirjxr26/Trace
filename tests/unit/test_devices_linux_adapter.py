@@ -75,7 +75,9 @@ def test_enumeration_raises_when_lsblk_is_unavailable(monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(linux, "lsblk_json", _absent)
     adapter = linux.LinuxDevice()
-    with pytest.raises(HelperFailure):
+    from trace_core.devices.domain import DeviceEnumerationError
+
+    with pytest.raises(DeviceEnumerationError):
         adapter.list_block_devices()
 
 
@@ -88,7 +90,7 @@ def test_enumeration_never_opens_a_device_for_content(monkeypatch: pytest.Monkey
         calls.append(argv[0])
         return b"{}"
 
-    monkeypatch.setattr(linux, "run_capped", fake_run_capped)
+    monkeypatch.setattr(_subprocess, "run_capped", fake_run_capped)
     monkeypatch.setattr(_subprocess, "sha256_file", lambda *a, **k: pytest.fail("list hashed a device"), raising=False)
     linux.LinuxDevice().list_block_devices()
     assert calls == [], "enumeration reached smartctl or any enrichment helper"
@@ -102,13 +104,13 @@ def test_inspect_reads_nothing_but_calls_smartctl_once(monkeypatch: pytest.Monke
     # devices would contribute a real WWN and mask what smartctl reported.
     monkeypatch.setattr(linux, "lsblk_json", lambda: {})
     seen: list[list[str]] = []
-    monkeypatch.setattr(linux, "smartctl_readiness", lambda: None)
+    monkeypatch.setattr(_subprocess, "smartctl_readiness", lambda: None)
 
     def fake_run_capped(argv: list[str], **k: object) -> bytes:
         seen.append(argv)
         return json.dumps({"smartctl": {"exit_status": 0}, "firmware_version": "FW1", "wwn": "0xabc"}).encode()
 
-    monkeypatch.setattr(linux, "run_capped", fake_run_capped)
+    monkeypatch.setattr(_subprocess, "run_capped", fake_run_capped)
     inspection = adapter.inspect(_device("sda"))
     assert inspection.fingerprint.firmware == "FW1"
     assert inspection.fingerprint.wwn == "0xabc"
@@ -122,7 +124,7 @@ def test_a_synthesized_serial_is_never_reported_as_an_os_identity(monkeypatch: p
     monkeypatch.setattr(adapter, "_exists", lambda name: True)
     monkeypatch.setattr(linux, "_sysfs_value", lambda name, key: {"transport": "sata"}.get(key))
     monkeypatch.setattr(linux, "lsblk_json", lambda: {})
-    monkeypatch.setattr(linux, "smartctl_readiness", lambda: UnknownCause.TOOL_MISSING)
+    monkeypatch.setattr(_subprocess, "smartctl_readiness", lambda: UnknownCause.TOOL_MISSING)
 
     inspection = adapter.inspect(_device("sda"))
     assert inspection.fingerprint.serial.value.startswith("SYNTH-")
@@ -133,24 +135,28 @@ def test_smartctl_device_type_comes_only_from_a_closed_map(monkeypatch: pytest.M
     """[D20] `-d` is derived from transport, never from serial or model bytes."""
     adapter = linux.LinuxDevice()
     monkeypatch.setattr(adapter, "_exists", lambda name: True)
-    monkeypatch.setattr(linux, "smartctl_readiness", lambda: None)
+    monkeypatch.setattr(_subprocess, "smartctl_readiness", lambda: None)
     for transport, expected in (("usb", "usb"), ("sata", "sat"), ("nvme", "nvme"), ("scsi", "scsi")):
         seen: list[list[str]] = []
         monkeypatch.setattr(
             linux, "_sysfs_value", lambda name, key, _t=transport: {"serial": "S", "transport": _t}.get(key)
         )
         monkeypatch.setattr(
-            linux,
+            _subprocess,
             "run_capped",
             lambda argv, **k: _record_and_return(seen, argv, json.dumps({"smartctl": {"exit_status": 0}}).encode()),
         )
         adapter.inspect(_device("sdx"))
-        assert seen[0][2] == expected
+        assert next(argv for argv in seen if argv[0] == "smartctl")[2] == expected
 
     monkeypatch.setattr(linux, "_sysfs_value", lambda name, key: {"serial": "S", "transport": "floppy"}.get(key))
-    monkeypatch.setattr(
-        linux, "run_capped", lambda argv, **k: pytest.fail(f"unmapped transport reached smartctl: {argv}")
-    )
+
+    def _no_smartctl(argv, **k):
+        if argv[0] == "smartctl":
+            pytest.fail(f"unmapped transport reached smartctl: {argv}")
+        return b"{}"
+
+    monkeypatch.setattr(_subprocess, "run_capped", _no_smartctl)
     assert adapter.inspect(_device("sdy")).fingerprint.source == "os"
 
 
@@ -172,7 +178,7 @@ def test_native_fields_come_from_lsblk_not_an_invented_path(monkeypatch: pytest.
             "wwn": "0xdeadbeef",
         },
     )
-    monkeypatch.setattr(linux, "smartctl_readiness", lambda: UnknownCause.TOOL_MISSING)
+    monkeypatch.setattr(_subprocess, "smartctl_readiness", lambda: UnknownCause.TOOL_MISSING)
     inspection = adapter.inspect(_device("sda"))
     assert inspection.fingerprint.serial.value == "REAL1"
     assert inspection.fingerprint.model == "RealModel"
@@ -185,7 +191,7 @@ def test_native_serial_falls_back_through_sysfs_then_marks_absence(monkeypatch: 
     serial produced one identical fingerprint. `absent_serial` marks the state instead."""
     adapter = linux.LinuxDevice()
     monkeypatch.setattr(adapter, "_exists", lambda name: True)
-    monkeypatch.setattr(linux, "smartctl_readiness", lambda: UnknownCause.TOOL_MISSING)
+    monkeypatch.setattr(_subprocess, "smartctl_readiness", lambda: UnknownCause.TOOL_MISSING)
     monkeypatch.setattr(linux, "_sysfs_value", lambda name, key: "SYSFS1" if key == "serial" else None)
 
     monkeypatch.setattr(linux.LinuxDevice, "_entry", lambda self, name: {})
@@ -211,7 +217,7 @@ def test_a_swapped_serialless_disk_at_the_same_node_changes_identity(monkeypatch
     monkeypatch.setattr(adapter, "_exists", lambda name: True)
     monkeypatch.setattr(linux.LinuxDevice, "_entry", lambda self, name: {})
     monkeypatch.setattr(linux, "_sysfs_value", lambda name, key: None)
-    monkeypatch.setattr(linux, "smartctl_readiness", lambda: UnknownCause.TOOL_MISSING)
+    monkeypatch.setattr(_subprocess, "smartctl_readiness", lambda: UnknownCause.TOOL_MISSING)
 
     first = adapter.inspect(_device("sda", size_bytes=1024)).fingerprint.serial.value
     second = adapter.inspect(_device("sda", size_bytes=2048)).fingerprint.serial.value
@@ -248,7 +254,7 @@ def test_missing_lsblk_row_degrades_without_guessing(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(adapter, "_exists", lambda name: True)
     monkeypatch.setattr(linux.LinuxDevice, "_entry", lambda self, name: {})
     monkeypatch.setattr(linux, "_sysfs_value", lambda name, key: None)
-    monkeypatch.setattr(linux, "smartctl_readiness", lambda: UnknownCause.TOOL_MISSING)
+    monkeypatch.setattr(_subprocess, "smartctl_readiness", lambda: UnknownCause.TOOL_MISSING)
     device = _device("sda")
     fingerprint = adapter.inspect(device).fingerprint
     assert fingerprint.serial.value == absent_serial("/dev/sda", size_bytes=device.size_bytes, model=device.model_hint)
@@ -267,7 +273,7 @@ def test_inspect_reuses_the_enumerated_rows_instead_of_re_running_lsblk(monkeypa
 
     monkeypatch.setattr(linux, "lsblk_json", fake_lsblk_json)
     monkeypatch.setattr(adapter, "_exists", lambda name: True)
-    monkeypatch.setattr(linux, "smartctl_readiness", lambda: UnknownCause.TOOL_MISSING)
+    monkeypatch.setattr(_subprocess, "smartctl_readiness", lambda: UnknownCause.TOOL_MISSING)
     monkeypatch.setattr(linux, "_sysfs_value", lambda name, key: pytest.fail("lsblk row was not reused"))
 
     devices = [d for d in adapter.list_block_devices() if d.model_hint != "CD-ROM"]
@@ -289,7 +295,7 @@ def test_a_cold_inspect_still_reads_the_row_it_needs(monkeypatch: pytest.MonkeyP
 
     monkeypatch.setattr(linux, "lsblk_json", fake_lsblk_json)
     monkeypatch.setattr(adapter, "_exists", lambda name: True)
-    monkeypatch.setattr(linux, "smartctl_readiness", lambda: UnknownCause.TOOL_MISSING)
+    monkeypatch.setattr(_subprocess, "smartctl_readiness", lambda: UnknownCause.TOOL_MISSING)
     monkeypatch.setattr(linux, "_sysfs_value", lambda name, key: None)
     assert adapter.inspect(_device("sda")).fingerprint.serial.value == "S1"
     assert len(calls) == 1
@@ -326,7 +332,9 @@ def test_enumeration_failure_is_raised_not_reported_as_no_devices(monkeypatch: p
         raise HelperFailure(UnknownCause.TOOL_MISSING, "lsblk gone")
 
     monkeypatch.setattr(linux, "lsblk_json", _gone)
-    with pytest.raises(HelperFailure):
+    from trace_core.devices.domain import DeviceEnumerationError
+
+    with pytest.raises(DeviceEnumerationError):
         adapter.list_block_devices()
     assert adapter._rows == {}, "a stale row must not survive a failed enumeration"
 
@@ -402,21 +410,21 @@ def test_enrichment_degrades_to_native_with_a_named_cause(
 ) -> None:
     adapter = linux.LinuxDevice()
     monkeypatch.setattr(adapter, "_exists", lambda name: True)
-    monkeypatch.setattr(linux, "smartctl_readiness", lambda: None)
+    monkeypatch.setattr(_subprocess, "smartctl_readiness", lambda: None)
     if cause is UnknownCause.SMARTCTL_TIMEOUT:
 
         def _timeout(argv, **k):
             raise HelperFailure(cause, "hung")
 
-        monkeypatch.setattr(linux, "run_capped", _timeout)
+        monkeypatch.setattr(_subprocess, "run_capped", _timeout)
     elif cause is UnknownCause.TOOL_MISSING:
 
         def _missing(argv, **k):
             raise HelperFailure(cause, "absent")
 
-        monkeypatch.setattr(linux, "run_capped", _missing)
+        monkeypatch.setattr(_subprocess, "run_capped", _missing)
     else:
-        monkeypatch.setattr(linux, "run_capped", lambda argv, **k: b"{not json")
+        monkeypatch.setattr(_subprocess, "run_capped", lambda argv, **k: b"{not json")
 
     assert adapter._enrich("sda", linux.DeviceInterface.SATA)[0] is cause
 
@@ -424,8 +432,8 @@ def test_enrichment_degrades_to_native_with_a_named_cause(
 def test_oversized_smartctl_output_is_discarded(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     adapter = linux.LinuxDevice()
     monkeypatch.setattr(adapter, "_exists", lambda name: True)
-    monkeypatch.setattr(linux, "smartctl_readiness", lambda: None)
-    monkeypatch.setattr(linux, "run_capped", lambda argv, **k: b"x" * 4096)
+    monkeypatch.setattr(_subprocess, "smartctl_readiness", lambda: None)
+    monkeypatch.setattr(_subprocess, "run_capped", lambda argv, **k: b"x" * 4096)
     assert adapter._enrich("sda", linux.DeviceInterface.SATA)[0] is UnknownCause.SMARTCTL_MALFORMED
 
 
@@ -438,7 +446,7 @@ def test_oversized_lsblk_output_is_discarded(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(_subprocess.subprocess, "Popen", lambda *a, **k: _fake_proc(b"x" * 4096))
     with pytest.raises(HelperFailure) as caught:
         _subprocess.lsblk_json(cap=64)
-    assert caught.value.cause is UnknownCause.SMARTCTL_MALFORMED
+    assert caught.value.cause is UnknownCause.LSBLK_MALFORMED
     assert "exceeded" in str(caught.value)
 
 
@@ -451,9 +459,9 @@ def test_nested_partitions_are_enumerated_too(monkeypatch: pytest.MonkeyPatch) -
 def test_probe_reports_read_only_only_when_every_probe_agrees(monkeypatch: pytest.MonkeyPatch) -> None:
     adapter = linux.LinuxDevice()
     monkeypatch.setattr(adapter, "_exists", lambda name: True)
-    monkeypatch.setattr(adapter, "_exclusive_open", lambda path: True)
+    monkeypatch.setattr(adapter, "_exclusive_open", lambda path: linux.ProbeOutcome(value=True))
     monkeypatch.setattr(linux, "read_sysfs_ro", lambda name: True)
-    monkeypatch.setattr(adapter, "_blkroget", lambda path: True)
+    monkeypatch.setattr(adapter, "_blkroget", lambda path: linux.ProbeOutcome(value=True))
     checks, cause = adapter._probe("sda")
     assert cause is None
     assert {c.name for c in checks} == {
@@ -480,9 +488,13 @@ def test_probe_disagreement_is_never_guessed(
 ) -> None:
     adapter = linux.LinuxDevice()
     monkeypatch.setattr(adapter, "_exists", lambda name: True)
-    monkeypatch.setattr(adapter, "_exclusive_open", lambda path: True)
+    monkeypatch.setattr(adapter, "_exclusive_open", lambda path: linux.ProbeOutcome(value=True))
     monkeypatch.setattr(linux, "read_sysfs_ro", lambda name: sysfs_ro)
-    monkeypatch.setattr(adapter, "_blkroget", lambda path: ioctl)
+    monkeypatch.setattr(
+        adapter,
+        "_blkroget",
+        lambda path: linux.ProbeOutcome(value=ioctl) if isinstance(ioctl, bool) else linux.ProbeOutcome(),
+    )
     assert adapter._probe("sda")[1] is expected
 
 
@@ -495,9 +507,11 @@ def test_a_device_vanishing_mid_probe_is_not_recorded_as_an_io_fault(monkeypatch
     """
     adapter = linux.LinuxDevice()
     monkeypatch.setattr(adapter, "_exists", lambda name: True)
-    monkeypatch.setattr(adapter, "_exclusive_open", lambda path: OSError(linux.errno.ENOENT, "gone"))
+    monkeypatch.setattr(
+        adapter, "_exclusive_open", lambda path: linux.ProbeOutcome(error=OSError(linux.errno.ENOENT, "gone"))
+    )
     monkeypatch.setattr(linux, "read_sysfs_ro", lambda name: True)
-    monkeypatch.setattr(adapter, "_blkroget", lambda path: None)
+    monkeypatch.setattr(adapter, "_blkroget", lambda path: linux.ProbeOutcome())
     checks, cause = adapter._probe("sda")
     assert cause is UnknownCause.DEVICE_DISAPPEARED
     row = next(c for c in checks if c.name == linux.CHECK_OPEN_EXCLUSIVE)
@@ -526,9 +540,9 @@ def test_read_replaces_undecodable_bytes_instead_of_raising(monkeypatch: pytest.
 def test_permission_denied_names_eacces_with_remediation(monkeypatch: pytest.MonkeyPatch) -> None:
     adapter = linux.LinuxDevice()
     monkeypatch.setattr(adapter, "_exists", lambda name: True)
-    monkeypatch.setattr(adapter, "_exclusive_open", lambda path: True)
+    monkeypatch.setattr(adapter, "_exclusive_open", lambda path: linux.ProbeOutcome(value=True))
     monkeypatch.setattr(linux, "read_sysfs_ro", lambda name: None)
-    monkeypatch.setattr(adapter, "_blkroget", lambda path: PermissionError(13, "denied"))
+    monkeypatch.setattr(adapter, "_blkroget", lambda path: linux.ProbeOutcome(error=PermissionError(13, "denied")))
     checks, cause = adapter._probe("sda")
     assert cause is UnknownCause.EACCES
     assert "elevated" in " ".join(c.detail or "" for c in checks)
@@ -558,9 +572,9 @@ def test_evidence_shape_matches_the_fake_adapter(monkeypatch: pytest.MonkeyPatch
 
     adapter = linux.LinuxDevice()
     monkeypatch.setattr(adapter, "_exists", lambda name: True)
-    monkeypatch.setattr(adapter, "_exclusive_open", lambda path: True)
+    monkeypatch.setattr(adapter, "_exclusive_open", lambda path: linux.ProbeOutcome(value=True))
     monkeypatch.setattr(linux, "read_sysfs_ro", lambda name: True)
-    monkeypatch.setattr(adapter, "_blkroget", lambda path: True)
+    monkeypatch.setattr(adapter, "_blkroget", lambda path: linux.ProbeOutcome(value=True))
     linux_gate = adapter.verify(_device("sda"))
 
     box = Path(pytest.importorskip("tempfile").mkdtemp())
@@ -579,10 +593,10 @@ def test_evidence_shape_matches_the_fake_adapter(monkeypatch: pytest.MonkeyPatch
 def test_the_probe_never_shells_out(monkeypatch: pytest.MonkeyPatch) -> None:
     adapter = linux.LinuxDevice()
     monkeypatch.setattr(adapter, "_exists", lambda name: True)
-    monkeypatch.setattr(adapter, "_exclusive_open", lambda path: True)
+    monkeypatch.setattr(adapter, "_exclusive_open", lambda path: linux.ProbeOutcome(value=True))
     monkeypatch.setattr(linux, "read_sysfs_ro", lambda name: True)
-    monkeypatch.setattr(adapter, "_blkroget", lambda path: True)
-    monkeypatch.setattr(linux, "run_capped", lambda argv, **k: pytest.fail(f"the probe shelled out: {argv}"))
+    monkeypatch.setattr(adapter, "_blkroget", lambda path: linux.ProbeOutcome(value=True))
+    monkeypatch.setattr(_subprocess, "run_capped", lambda argv, **k: pytest.fail(f"the probe shelled out: {argv}"))
     assert adapter.verify(_device("sda")).verdict is WpVerdict.READ_ONLY
 
 
@@ -636,14 +650,17 @@ def test_a_failed_ioctl_probe_is_never_reported_as_protected() -> None:
     from trace_core.devices.domain import UnknownCause
     from trace_core.devices.linux import _probe_cause
 
+    def _outcome(value: bool | None) -> linux.ProbeOutcome:
+        return linux.ProbeOutcome(value=value)
+
     for sysfs_ro in (True, False):
-        assert _probe_cause(sysfs_ro, None, False) is not None, (
+        assert _probe_cause(sysfs_ro, _outcome(None), _outcome(False)) is not None, (
             f"a failed ioctl probe was read as confirmed protection (sysfs_ro={sysfs_ro})"
         )
-    assert _probe_cause(True, None, False) is UnknownCause.IOCTL_FAILURE
-    assert _probe_cause(True, True, False) is None, "an agreeing pair still confirms"
-    assert _probe_cause(False, False, False) is None
-    assert _probe_cause(True, False, False) is UnknownCause.SYSFS_DISAGREEMENT
+    assert _probe_cause(True, _outcome(None), _outcome(False)) is UnknownCause.IOCTL_FAILURE
+    assert _probe_cause(True, _outcome(True), _outcome(False)) is None, "an agreeing pair still confirms"
+    assert _probe_cause(False, _outcome(False), _outcome(False)) is None
+    assert _probe_cause(True, _outcome(False), _outcome(False)) is UnknownCause.SYSFS_DISAGREEMENT
 
 
 def test_an_unknown_verdict_is_not_rendered_as_success(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -702,7 +719,7 @@ def test_a_failed_blkroget_call_is_recorded_as_ioctl_failure(monkeypatch: pytest
     monkeypatch.setitem(sys.modules, "fcntl", fake_fcntl)
 
     outcome = adapter._blkroget(Path("/dev/sda"))
-    assert isinstance(outcome, OSError), "a failed ioctl is an OSError, not 'unsupported'"
+    assert outcome.error is not None, "a failed ioctl is an error, not 'unsupported'"
 
     row = linux._ioctl_check(outcome)
     assert row.result == UnknownCause.IOCTL_FAILURE.value

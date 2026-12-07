@@ -3,17 +3,21 @@ import json
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import BinaryIO, Literal
+from typing import BinaryIO, Literal, NamedTuple
 from uuid import UUID
+
+from pydantic import ValidationError
+from sqlalchemy.orm import Session
 
 from trace_core.audit.builder import for_imaging_event, for_imaging_reservation
 from trace_core.audit.domain import AuditAction
 from trace_core.audit.service import AuditService
 from trace_core.cases.domain import normalize_number, require_no_active_imaging
 from trace_core.cases.repository import SqlAlchemyCaseRepository
-from trace_core.cases.service import CaseNotFoundError, InvalidCaseStateError
+from trace_core.cases.service import CaseNotFoundError, InvalidCaseStateError, as_invalid_state
 from trace_core.core.canonical import canonical_json
 from trace_core.core.clock import now_utc
+from trace_core.core.database.session import DatabaseSessionManager
 from trace_core.core.domain import InvariantViolationError, bound_actor
 from trace_core.core.errors import AuthorizationError, NotFoundError
 from trace_core.core.fs import check_contained, ensure_dir
@@ -28,12 +32,12 @@ from trace_core.core.operators import (
 from trace_core.core.service import BaseService
 from trace_core.core.settings import settings
 from trace_core.devices.domain import WpVerdict
+from trace_core.devices.service import DeviceService
 from trace_core.devices.synthetic import synthetic_serial
 from trace_core.imaging.destination import (
-    append_partial,
     checkpoint_path,
-    create_partial,
     discard_checkpoint,
+    open_partial,
     partial_path,
     publish_image,
     read_checkpoint,
@@ -90,14 +94,32 @@ _IMAGING_OPERATION = "Imaging operation"
 _PARTIAL_MISMATCH = "The partial image does not match the resume checkpoint."
 
 
+def _require_viewer(session: Session, action: str = _VIEW_IMAGING) -> None:
+    require_role(session, ROLE_ADMIN, ROLE_AUDITOR, ROLE_INVESTIGATOR, action=action)
+
+
+class OperationPaths(NamedTuple):
+    case_dir: Path
+    partial: Path
+    checkpoint: Path
+    image: Path
+    manifest: Path
+    image_relpath: str
+    manifest_relpath: str
+
+
 class ImagingService(BaseService):
-    def __init__(self, session_manager=None, device_service=None) -> None:
+    def __init__(
+        self,
+        session_manager: DatabaseSessionManager | None = None,
+        device_service: DeviceService | None = None,
+    ) -> None:
         super().__init__(session_manager)
         self._device_service = device_service
 
     def list_for_case(self, case_identifier: str) -> list[ImagingOperation]:
         with self.transaction() as uow:
-            require_role(uow.session, ROLE_ADMIN, ROLE_AUDITOR, ROLE_INVESTIGATOR, action=_VIEW_IMAGING)
+            _require_viewer(uow.session)
             cases = SqlAlchemyCaseRepository(uow.session)
             case = cases.resolve(case_identifier)
             if case is not None:
@@ -110,13 +132,13 @@ class ImagingService(BaseService):
 
     def list_recent(self, limit: int = 100) -> list[ImagingOperation]:
         with self.transaction() as uow:
-            require_role(uow.session, ROLE_ADMIN, ROLE_AUDITOR, ROLE_INVESTIGATOR, action=_VIEW_IMAGING)
+            _require_viewer(uow.session)
             return SqlAlchemyImagingRepository(uow.session).list_recent(limit)
 
     def manifest_for(self, operation_id: UUID) -> dict[str, object]:
         root = Path(settings.storage_root)
         with self.transaction() as uow:
-            require_role(uow.session, ROLE_ADMIN, ROLE_AUDITOR, ROLE_INVESTIGATOR, action=_VIEW_IMAGING)
+            _require_viewer(uow.session)
             operation = SqlAlchemyImagingRepository(uow.session).get(operation_id)
             if operation is None:
                 raise NotFoundError(_IMAGING_OPERATION, str(operation_id))
@@ -140,9 +162,8 @@ class ImagingService(BaseService):
                 require_eligible_case(case.status, case.is_deleted)
                 require_no_active_imaging(imaging.has_blocking_operation(case.id))
             except (ImagingTransitionError, InvariantViolationError) as exc:
-                raise InvalidCaseStateError(str(exc)) from exc
-            user, host = current_identity()
-            actor = bound_actor(f"{user}@{host}")
+                raise as_invalid_state(exc) from exc
+            actor = self._actor()
             operation = imaging.create(case.id, case.number, actor)
             uow.before_commit(
                 AuditService(self.session_manager).record_hook(
@@ -155,7 +176,7 @@ class ImagingService(BaseService):
     def verify_image(self, operation_id: UUID) -> bool:
         root = Path(settings.storage_root)
         with self.transaction() as uow:
-            require_role(uow.session, ROLE_ADMIN, ROLE_AUDITOR, ROLE_INVESTIGATOR, action="verify an image")
+            _require_viewer(uow.session, "verify an image")
             operation = SqlAlchemyImagingRepository(uow.session).get(operation_id)
             if operation is None:
                 raise NotFoundError(_IMAGING_OPERATION, str(operation_id))
@@ -222,9 +243,9 @@ class ImagingService(BaseService):
                 require_mutator(uow.session, action="seal an image")
                 operation = SqlAlchemyImagingRepository(uow.session).get(operation_id)
                 operation, digest = self._seal_inputs(operation, operation_id)
-                case_dir, _, _, image, _, _, _ = self._operation_paths(operation.case_number, operation.id)
-                sealed = image.with_name("image.raw.sealed")
-                seal_meta = case_dir / "seal.json"
+                paths = self._operation_paths(operation.case_number, operation.id)
+                sealed = paths.image.with_name("image.raw.sealed")
+                seal_meta = paths.case_dir / "seal.json"
                 if seal_meta.exists() or sealed.exists():
                     raise ImagingDestinationError("This image is already sealed.")
                 image_relpath = operation.image_relpath
@@ -275,8 +296,7 @@ class ImagingService(BaseService):
                     raise NotFoundError(_IMAGING_OPERATION, str(operation_id))
                 if operation.state is not ImagingState.BYTE_VERIFIED:
                     raise InvalidCaseStateError("Only a byte-verified image can be unsealed.")
-                case_dir, _, _, _, _, _, _ = self._operation_paths(operation.case_number, operation.id)
-                seal_meta = case_dir / "seal.json"
+                seal_meta = self._operation_paths(operation.case_number, operation.id).case_dir / "seal.json"
                 if not seal_meta.is_file():
                     raise ImagingDestinationError("This image has no sealed copy.")
                 payload = self._read_manifest_payload(seal_meta)
@@ -323,11 +343,10 @@ class ImagingService(BaseService):
             try:
                 operation = imaging.abandon(operation_id)
             except ValueError as exc:
-                raise InvalidCaseStateError(str(exc)) from exc
+                raise as_invalid_state(exc) from exc
             if operation is None:
                 raise NotFoundError(_IMAGING_OPERATION, str(operation_id))
-            user, host = current_identity()
-            actor = bound_actor(f"{user}@{host}")
+            actor = self._actor()
             if candidate.state is ImagingState.PREPARING:
                 hook = for_imaging_reservation(AuditAction.IMAGING_ABANDONED, case.number, case.id, operation.id)
             else:
@@ -393,7 +412,7 @@ class ImagingService(BaseService):
         operation: ImagingOperation,
         source: ImagingSource,
         source_stat: os.stat_result | None,
-        paths: tuple,
+        paths: OperationPaths,
         offset: int,
         progress: Progress | None,
         cancelled: Cancelled | None,
@@ -528,25 +547,24 @@ class ImagingService(BaseService):
         )
         return source, source_stat
 
-    def _operation_paths(self, case_number: str, operation_id: UUID) -> tuple[Path, Path, Path, Path, Path, str, str]:
+    def _operation_paths(self, case_number: str, operation_id: UUID) -> OperationPaths:
         root = Path(settings.storage_root)
         case_dir = root / "cases" / case_number / "imaging" / str(operation_id)
         check_contained(case_dir, root, what="imaging operation directory")
-        partial = partial_path(case_dir)
         image = case_dir / "image.raw"
         manifest = case_dir / "manifest.json"
-        return (
-            case_dir,
-            partial,
-            checkpoint_path(case_dir),
-            image,
-            manifest,
-            relative_locator(root, image),
-            relative_locator(root, manifest),
+        return OperationPaths(
+            case_dir=case_dir,
+            partial=partial_path(case_dir),
+            checkpoint=checkpoint_path(case_dir),
+            image=image,
+            manifest=manifest,
+            image_relpath=relative_locator(root, image),
+            manifest_relpath=relative_locator(root, manifest),
         )
 
-    def _claim(self, operation: ImagingOperation, source: ImagingSource, paths: tuple) -> ImagingOperation:
-        _, _, _, _, _, image_relpath, manifest_relpath = paths
+    def _claim(self, operation: ImagingOperation, source: ImagingSource, paths: OperationPaths) -> ImagingOperation:
+        image_relpath, manifest_relpath = paths.image_relpath, paths.manifest_relpath
         with self.transaction() as uow:
             require_mutator(uow.session, action="start an imaging acquisition")
             cases = SqlAlchemyCaseRepository(uow.session)
@@ -556,7 +574,7 @@ class ImagingService(BaseService):
             try:
                 require_eligible_case(case.status, case.is_deleted)
             except ImagingTransitionError as exc:
-                raise InvalidCaseStateError(str(exc)) from exc
+                raise as_invalid_state(exc) from exc
             imaging = SqlAlchemyImagingRepository(uow.session)
             current = imaging.get(operation.id)
             if current is None:
@@ -589,10 +607,9 @@ class ImagingService(BaseService):
             )
             return claimed
 
-    def _checkpoint_payload(self, operation: ImagingOperation, paths: tuple) -> dict[str, object]:
-        case_dir, partial, checkpoint, _, _, _, _ = paths
-        payload = read_checkpoint(checkpoint)
-        if payload is None or not case_dir.is_dir() or not partial.is_file():
+    def _checkpoint_payload(self, operation: ImagingOperation, paths: OperationPaths) -> dict[str, object]:
+        payload = read_checkpoint(paths.checkpoint)
+        if payload is None or not paths.case_dir.is_dir() or not paths.partial.is_file():
             raise ImagingDestinationError("No usable resume checkpoint exists for this operation.")
         if payload.get("source_serial") != operation.source_serial:
             raise ImagingSourceChangedError("The resume checkpoint belongs to a different source.")
@@ -604,22 +621,21 @@ class ImagingService(BaseService):
         offset = payload.get("offset")
         if not isinstance(offset, int) or offset < 0 or offset > expected:
             raise ImagingDestinationError("The resume checkpoint has an invalid offset.")
-        if partial.stat().st_size != offset:
+        if paths.partial.stat().st_size != offset:
             raise ImagingDestinationError(_PARTIAL_MISMATCH)
         return payload
 
     def _acquiring_state(
-        self, operation: ImagingOperation, paths: tuple
+        self, operation: ImagingOperation, paths: OperationPaths
     ) -> tuple[int, str, tuple[ImagingBadRegion, ...]]:
         payload = self._checkpoint_payload(operation, paths)
         offset = payload.get("offset")
         digest = payload.get("digest")
         if not isinstance(offset, int) or not isinstance(digest, str) or len(digest) != 64:
             raise ImagingDestinationError("The checkpoint has no completed-copy digest.")
-        partial = paths[1]
-        if not partial.is_file() or partial.stat().st_size != offset:
+        if not paths.partial.is_file() or paths.partial.stat().st_size != offset:
             raise ImagingDestinationError(_PARTIAL_MISMATCH)
-        if self._partial_digest(partial) != digest:
+        if self._partial_digest(paths.partial) != digest:
             raise ImagingDestinationError(_PARTIAL_MISMATCH)
         return offset, digest, self._bad_regions_from_payload(payload)
 
@@ -633,14 +649,13 @@ class ImagingService(BaseService):
             if isinstance(item, dict):
                 try:
                     regions.append(ImagingBadRegion.model_validate(item))
-                except Exception:
+                except ValidationError:
                     continue
         return tuple(regions)
 
     @staticmethod
-    def _checkpoint_regions(paths: tuple) -> tuple[ImagingBadRegion, ...]:
-        _, _, checkpoint, _, _, _, _ = paths
-        payload = read_checkpoint(checkpoint)
+    def _checkpoint_regions(paths: OperationPaths) -> tuple[ImagingBadRegion, ...]:
+        payload = read_checkpoint(paths.checkpoint)
         return ImagingService._bad_regions_from_payload(payload) if payload is not None else ()
 
     def _resume_claim(
@@ -655,7 +670,7 @@ class ImagingService(BaseService):
             try:
                 require_eligible_case(case.status, case.is_deleted)
             except ImagingTransitionError as exc:
-                raise InvalidCaseStateError(str(exc)) from exc
+                raise as_invalid_state(exc) from exc
             imaging = SqlAlchemyImagingRepository(uow.session)
             claimed = imaging.resume_claim(operation.id, started_at)
             if claimed is None:
@@ -668,7 +683,7 @@ class ImagingService(BaseService):
                         case.number,
                         case.id,
                         operation.id,
-                        self._start_details(source, (), resumed=True),
+                        self._start_details(source, None, resumed=True),
                     ),
                     actor,
                 )
@@ -684,7 +699,7 @@ class ImagingService(BaseService):
                 raise ImagingDestinationExistsError("The imaging operation directory already exists.") from exc
             except OSError as exc:
                 raise ImagingDestinationError("The imaging operation directory could not be created.") from exc
-            return create_partial(partial)
+            return open_partial(partial)
         if not case_dir.is_dir() or not partial.is_file():
             raise ImagingDestinationError("The partial image disappeared before resume.")
         remaining = offset
@@ -697,7 +712,7 @@ class ImagingService(BaseService):
                 remaining -= len(chunk)
         if hasher.hexdigest() != initial_digest:
             raise ImagingDestinationError(_PARTIAL_MISMATCH)
-        return append_partial(partial)
+        return open_partial(partial, resume=True)
 
     @staticmethod
     def _check_synthetic_source(
@@ -711,13 +726,13 @@ class ImagingService(BaseService):
         operation: ImagingOperation,
         source: ImagingSource,
         source_stat: os.stat_result | None,
-        paths: tuple,
+        paths: OperationPaths,
         offset: int,
         *,
         progress: Progress | None,
         cancelled: Cancelled | None,
     ) -> tuple[ImagingOperation, tuple[ImagingBadRegion, ...]]:
-        case_dir, partial, checkpoint, _, _, _, _ = paths
+        case_dir, partial, checkpoint = paths.case_dir, paths.partial, paths.checkpoint
         writer: BinaryIO | None = None
         reader = open_source(source, source_stat)
         prior_regions = self._bad_regions_from_payload(read_checkpoint(checkpoint) or {}) if offset else ()
@@ -754,17 +769,7 @@ class ImagingService(BaseService):
             bad_regions = tuple(live_regions)
             write_checkpoint(
                 checkpoint,
-                {
-                    "offset": copied + offset,
-                    "expected_bytes": operation.expected_bytes or 0,
-                    "source_serial": source.serial,
-                    "source_node": source.node,
-                    "evidence_class": self._evidence_class(source),
-                    "blocker_mode": source.blocker_mode.value,
-                    "digest": digest,
-                    "bad_regions": [region.model_dump() for region in bad_regions],
-                    "tool_version": settings.version,
-                },
+                self._checkpoint_data(operation, source, copied + offset, digest, bad_regions),
             )
         except ImagingInterruptedError:
             self._close_writer(writer)
@@ -778,6 +783,26 @@ class ImagingService(BaseService):
             raise
         verifying = self._mark_verifying(operation, copied + offset, digest, bad_regions)
         return verifying, bad_regions
+
+    @staticmethod
+    def _checkpoint_data(
+        operation: ImagingOperation,
+        source: ImagingSource,
+        offset: int,
+        digest: str,
+        bad_regions: tuple[ImagingBadRegion, ...] | list[ImagingBadRegion],
+    ) -> dict[str, object]:
+        return {
+            "offset": offset,
+            "expected_bytes": operation.expected_bytes or 0,
+            "source_serial": source.serial,
+            "source_node": source.node,
+            "evidence_class": ImagingService._evidence_class(source),
+            "blocker_mode": source.blocker_mode.value,
+            "digest": digest,
+            "bad_regions": [region.model_dump() for region in bad_regions],
+            "tool_version": settings.version,
+        }
 
     @staticmethod
     def _checkpoint_callbacks(
@@ -799,17 +824,7 @@ class ImagingService(BaseService):
                 return
             write_checkpoint(
                 checkpoint,
-                {
-                    "offset": position["bytes"],
-                    "expected_bytes": operation.expected_bytes or 0,
-                    "source_serial": source.serial,
-                    "source_node": source.node,
-                    "evidence_class": ImagingService._evidence_class(source),
-                    "blocker_mode": source.blocker_mode.value,
-                    "digest": digest_state["value"],
-                    "bad_regions": [region.model_dump() for region in regions],
-                    "tool_version": settings.version,
-                },
+                ImagingService._checkpoint_data(operation, source, position["bytes"], digest_state["value"], regions),
             )
 
         def _progress(done: int, total: int, running_digest: str) -> None:
@@ -875,10 +890,11 @@ class ImagingService(BaseService):
         self,
         operation: ImagingOperation,
         source: ImagingSource,
-        paths: tuple,
+        paths: OperationPaths,
         bad_regions: tuple[ImagingBadRegion, ...] = (),
     ) -> ImagingOperation:
-        _, partial, checkpoint, image, manifest, image_relpath, _ = paths
+        partial, checkpoint, image, manifest = paths.partial, paths.checkpoint, paths.image, paths.manifest
+        image_relpath = paths.image_relpath
         expected = operation.expected_bytes or 0
         acquisition_sha256 = operation.acquisition_sha256
         if acquisition_sha256 is None:
@@ -954,27 +970,15 @@ class ImagingService(BaseService):
     def _manifest_matches(
         payload: dict[str, object], expected_bytes: int, expected_sha256: str, pieces: tuple[str, ...] | None = None
     ) -> bool:
-        if (
-            payload.get("manifest_version") != "trace-imaging-manifest-v1"
-            or payload.get("format") != "RAW"
-            or payload.get("expected_bytes") != expected_bytes
-            or payload.get("acquisition_sha256") != expected_sha256
-        ):
+        try:
+            manifest = ImagingManifest.model_validate(payload)
+        except ValidationError:
             return False
-        piecewise = payload.get("piecewise")
-        if not isinstance(piecewise, dict):
+        if manifest.expected_bytes != expected_bytes or manifest.acquisition_sha256 != expected_sha256:
             return False
-        if piecewise.get("algorithm") != "SHA-256" or piecewise.get("chunk_size") != PIECE_SIZE:
+        if manifest.piecewise.chunk_size != PIECE_SIZE:
             return False
-        hashes = piecewise.get("hashes")
-        count = piecewise.get("count")
-        if not isinstance(hashes, list) or not isinstance(count, int) or len(hashes) != count:
-            return False
-        if any(not isinstance(item, str) for item in hashes):
-            return False
-        if pieces is not None and tuple(hashes) != pieces:
-            return False
-        return True
+        return pieces is None or manifest.piecewise.hashes == pieces
 
     @staticmethod
     def _check_existing_manifest(
@@ -1062,8 +1066,10 @@ class ImagingService(BaseService):
         try:
             source_stat = os.stat(source.node)
             partial_stat = os.stat(partial)
-        except OSError:
-            return
+        except OSError as exc:
+            raise ImagingDestinationError(
+                "The destination could not be compared with the source; imaging is refused."
+            ) from exc
         if (source_stat.st_dev, source_stat.st_ino) == (partial_stat.st_dev, partial_stat.st_ino):
             raise ImagingDestinationError("The destination is the source; imaging into the source is refused.")
 
@@ -1085,9 +1091,8 @@ class ImagingService(BaseService):
         return "UNVERIFIED_WRITE_PROTECTION"
 
     @staticmethod
-    def _require_evidence_class_match(source: ImagingSource, paths: tuple) -> None:
-        checkpoint = paths[2]
-        payload = read_checkpoint(checkpoint)
+    def _require_evidence_class_match(source: ImagingSource, paths: OperationPaths) -> None:
+        payload = read_checkpoint(paths.checkpoint)
         if payload is None:
             return
         recorded = payload.get("evidence_class")
@@ -1097,8 +1102,8 @@ class ImagingService(BaseService):
             )
 
     @staticmethod
-    def _require_blocker_mode_match(source: ImagingSource, paths: tuple) -> None:
-        payload = read_checkpoint(paths[2])
+    def _require_blocker_mode_match(source: ImagingSource, paths: OperationPaths) -> None:
+        payload = read_checkpoint(paths.checkpoint)
         if payload is None:
             return
         recorded = payload.get("blocker_mode")
@@ -1108,9 +1113,9 @@ class ImagingService(BaseService):
             )
 
     @staticmethod
-    def _start_details(source: ImagingSource, paths: tuple, *, resumed: bool) -> dict[str, object]:
-        image_relpath = paths[5] if len(paths) > 5 else None
-        manifest_relpath = paths[6] if len(paths) > 6 else None
+    def _start_details(source: ImagingSource, paths: OperationPaths | None, *, resumed: bool) -> dict[str, object]:
+        image_relpath = paths.image_relpath if paths is not None else None
+        manifest_relpath = paths.manifest_relpath if paths is not None else None
         return {
             "source_kind": source.kind.value,
             "source_serial": source.serial,
@@ -1146,23 +1151,21 @@ class ImagingService(BaseService):
             pass
 
 
+_FAILURE_BY_EXCEPTION: tuple[tuple[type[BaseException] | tuple[type[BaseException], ...], ImagingFailure], ...] = (
+    (ImagingInterruptedError, ImagingFailure.INTERRUPTED),
+    (ImagingSourceUnavailableError, ImagingFailure.SOURCE_UNAVAILABLE),
+    (ImagingSourceChangedError, ImagingFailure.SOURCE_CHANGED),
+    ((ImagingSourceReadError, EOFError, BlockingIOError), ImagingFailure.SOURCE_READ_FAILED),
+    (ImagingDestinationExistsError, ImagingFailure.DESTINATION_EXISTS),
+    (ImagingDestinationError, ImagingFailure.DESTINATION_WRITE_FAILED),
+    (ImagingReadbackError, ImagingFailure.READBACK_MISMATCH),
+    (ImagingPublishError, ImagingFailure.PUBLISH_FAILED),
+    (OSError, ImagingFailure.DESTINATION_WRITE_FAILED),
+)
+
+
 def _failure_for(exc: Exception) -> ImagingFailure:
-    if isinstance(exc, ImagingInterruptedError):
-        return ImagingFailure.INTERRUPTED
-    if isinstance(exc, ImagingSourceUnavailableError):
-        return ImagingFailure.SOURCE_UNAVAILABLE
-    if isinstance(exc, ImagingSourceChangedError):
-        return ImagingFailure.SOURCE_CHANGED
-    if isinstance(exc, (ImagingSourceReadError, EOFError, BlockingIOError)):
-        return ImagingFailure.SOURCE_READ_FAILED
-    if isinstance(exc, ImagingDestinationExistsError):
-        return ImagingFailure.DESTINATION_EXISTS
-    if isinstance(exc, ImagingDestinationError):
-        return ImagingFailure.DESTINATION_WRITE_FAILED
-    if isinstance(exc, ImagingReadbackError):
-        return ImagingFailure.READBACK_MISMATCH
-    if isinstance(exc, ImagingPublishError):
-        return ImagingFailure.PUBLISH_FAILED
-    if isinstance(exc, OSError):
-        return ImagingFailure.DESTINATION_WRITE_FAILED
+    for kinds, failure in _FAILURE_BY_EXCEPTION:
+        if isinstance(exc, kinds):
+            return failure
     return ImagingFailure.INTERNAL_ERROR

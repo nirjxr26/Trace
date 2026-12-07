@@ -21,25 +21,23 @@ def test_availability(signed_release):
 
 def test_beta_blocked_on_stable(signed_release):
     manifest, _, _, _ = signed_release(channel="beta")
-    ok, reason = is_installable("0.1.0", manifest, "stable")
-    assert ok is False
-    assert reason
+    verdict = is_installable("0.1.0", manifest, "stable")
+    assert verdict.ok is False
+    assert verdict.reason
 
 
 def test_minimum_supported_version(signed_release):
     manifest, _, _, _ = signed_release(minimum_supported_version="1.4.0")
-    ok, _ = is_installable("0.1.0", manifest, "stable")
-    assert ok is False
-    ok, _ = is_installable("1.4.0", manifest, "stable")
-    assert ok is True
+    assert is_installable("0.1.0", manifest, "stable").ok is False
+    assert is_installable("1.4.0", manifest, "stable").ok is True
 
 
 def test_forensic_active_defers(signed_release):
     manifest, _, _, _ = signed_release()
-    ok, reason = is_installable("0.1.0", manifest, "stable", forensic_active=True)
-    assert ok is False
-    assert reason is not None
-    assert "forensic" in reason
+    verdict = is_installable("0.1.0", manifest, "stable", forensic_active=True)
+    assert verdict.ok is False
+    assert verdict.reason is not None
+    assert "forensic" in verdict.reason
 
 
 def test_channels_are_enum():

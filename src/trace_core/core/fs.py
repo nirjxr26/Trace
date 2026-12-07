@@ -1,72 +1,73 @@
 """Filesystem guardrails: restrictive permissions, containment, atomic writes."""
 
+import csv
 import json
 import os
 import re
+import struct
+import subprocess
 import tempfile
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from enum import StrEnum
 from pathlib import Path
-from typing import IO, Any
+from typing import IO, Any, NoReturn
+
+from trace_core.core.logging import get_logger
 
 _USER_SID: str | None = None
 _TIGHTENED: dict[str, tuple[int, int]] = {}
 _RECORD_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
 
 
-def _current_user_sid() -> str:
-    global _USER_SID
-    if _USER_SID is not None:
-        return _USER_SID
-    if os.name == "nt":
-        import ctypes
-        import ctypes.wintypes as wintypes
-        import struct
+def _windows_token_sid() -> str:
+    """Current user SID straight from the process token, via Win32."""
+    import ctypes
+    import ctypes.wintypes as wintypes
 
+    windll: Any = ctypes.WinDLL  # type: ignore[attr-defined]
+    advapi32 = windll("advapi32", use_last_error=True)
+    kernel32 = windll("kernel32", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    kernel32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p)]
+    advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+    token = wintypes.HANDLE()
+    if not kernel32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+        raise OSError("cannot open process token")
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+    kernel32.LocalFree.restype = ctypes.c_void_p
+    try:
+        size = wintypes.DWORD()
+        advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))
+        buffer = ctypes.create_string_buffer(size.value)
+        if not advapi32.GetTokenInformation(token, 1, buffer, size.value, ctypes.byref(size)):
+            raise OSError("cannot read process token")
+        sid_pointer = ctypes.c_void_p(struct.unpack_from("P", buffer.raw, 0)[0])
+        sid_text = ctypes.c_wchar_p()
+        if not advapi32.ConvertSidToStringSidW(sid_pointer, ctypes.byref(sid_text)) or not sid_text.value:
+            raise OSError("cannot convert user SID")
         try:
-            windll: Any = ctypes.WinDLL  # type: ignore[attr-defined]
-            advapi32 = windll("advapi32", use_last_error=True)
-            kernel32 = windll("kernel32", use_last_error=True)
-            kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-            kernel32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
-            kernel32.OpenProcessToken.restype = wintypes.BOOL
-            advapi32.GetTokenInformation.argtypes = [
-                wintypes.HANDLE,
-                ctypes.c_int,
-                ctypes.c_void_p,
-                wintypes.DWORD,
-                ctypes.POINTER(wintypes.DWORD),
-            ]
-            advapi32.GetTokenInformation.restype = wintypes.BOOL
-            advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p)]
-            advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
-            token = wintypes.HANDLE()
-            if not kernel32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
-                raise OSError("cannot open process token")
-            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-            kernel32.CloseHandle.restype = wintypes.BOOL
-            kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-            kernel32.LocalFree.restype = ctypes.c_void_p
-            try:
-                size = wintypes.DWORD()
-                advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))
-                buffer = ctypes.create_string_buffer(size.value)
-                if not advapi32.GetTokenInformation(token, 1, buffer, size.value, ctypes.byref(size)):
-                    raise OSError("cannot read process token")
-                sid_pointer = ctypes.c_void_p(struct.unpack_from("P", buffer.raw, 0)[0])
-                sid_text = ctypes.c_wchar_p()
-                if not advapi32.ConvertSidToStringSidW(sid_pointer, ctypes.byref(sid_text)) or not sid_text.value:
-                    raise OSError("cannot convert user SID")
-                _USER_SID = str(sid_text.value)
-                kernel32.LocalFree(sid_text)
-                return _USER_SID
-            finally:
-                kernel32.CloseHandle(token)
-        except (AttributeError, OSError, ValueError, struct.error):
-            pass
-    import csv
-    import subprocess
+            return str(sid_text.value)
+        finally:
+            kernel32.LocalFree(sid_text)
+    finally:
+        kernel32.CloseHandle(token)
 
+
+def _sid_from_whoami() -> str:
+    """Current user SID parsed from `whoami /user` CSV output."""
     result = subprocess.run(["whoami", "/user", "/fo", "csv", "/nh"], capture_output=True, text=True, check=False)
     if result.returncode != 0:
         raise OSError("cannot resolve the current user SID")
@@ -74,7 +75,20 @@ def _current_user_sid() -> str:
     row = rows[0] if rows else []
     if len(row) < 2 or not row[1].startswith("S-"):
         raise OSError("cannot resolve the current user SID")
-    _USER_SID = row[1].strip()
+    return row[1].strip()
+
+
+def _current_user_sid() -> str:
+    global _USER_SID
+    if _USER_SID is not None:
+        return _USER_SID
+    if os.name == "nt":
+        try:
+            _USER_SID = _windows_token_sid()
+            return _USER_SID
+        except (AttributeError, OSError, ValueError, struct.error) as exc:
+            get_logger().debug("Windows token SID lookup failed; falling back to whoami", error=str(exc))
+    _USER_SID = _sid_from_whoami()
     return _USER_SID
 
 
@@ -150,6 +164,10 @@ def tighten_tree(path: str | Path) -> None:
     _restrict_windows_acl(Path(path), directory=True, recursive=True, force=True)
 
 
+def _refuse(what: str) -> NoReturn:
+    raise ValueError(f"Refusing {what} escaping storage root")
+
+
 def check_contained(path: str | Path, root: str | Path, *, what: str = "path") -> Path:
     """Refuse paths escaping root. Backstop behind input validation.
 
@@ -165,17 +183,17 @@ def check_contained(path: str | Path, root: str | Path, *, what: str = "path") -
         base_abs = base.absolute()
         base_real = base.resolve()
     except OSError:
-        raise ValueError(f"Refusing {what} escaping storage root")
+        _refuse(what)
     if base_real != base_abs:
-        raise ValueError(f"Refusing {what} escaping storage root")
+        _refuse(what)
     try:
         resolved = Path(path).resolve()
     except OSError:
-        raise ValueError(f"Refusing {what} escaping storage root")
+        _refuse(what)
     try:
         resolved.relative_to(base_real)
     except ValueError:
-        raise ValueError(f"Refusing {what} escaping storage root")
+        _refuse(what)
     return resolved
 
 
@@ -219,13 +237,16 @@ def check_device_contained(path: str | Path, root: str | Path = "/dev", *, what:
     return resolved
 
 
+_HASH_CHUNK = 1024 * 1024
+
+
 def sha256_file(path: str | Path) -> str:
     import hashlib
 
     target = Path(path)
     h = hashlib.sha256()
     with target.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+        for chunk in iter(lambda: handle.read(_HASH_CHUNK), b""):
             h.update(chunk)
     return h.hexdigest()
 
@@ -398,11 +419,11 @@ def _release(handle: int) -> None:
             import fcntl  # type: ignore[import-not-found]
 
             fcntl.flock(handle, fcntl.LOCK_UN)  # type: ignore[attr-defined]
-    except Exception:
-        pass
+    except OSError as exc:
+        get_logger().debug("file lock release failed", error=str(exc))
 
 
-def _open_lock_file(path: Path):
+def _open_lock_file(path: Path) -> tuple[IO[Any], bool]:
     """Open a lock file without ever following a symlink.
 
     `open(path, "a+b")` follows symlinks, so a planted link at a lock path created the
@@ -425,17 +446,16 @@ def _open_lock_file(path: Path):
         return os.fdopen(os.open(path, flags | nofollow, 0o600), "r+b", closefd=True), True
 
 
-def file_lock(path: str | Path, *, blocking: bool = True, raise_on_fail: bool = True):  # type: ignore[no-untyped-def]
+def file_lock(path: str | Path, *, blocking: bool = True, raise_on_fail: bool = True) -> AbstractContextManager[bool]:
     """Exclusive lock on `path`. Yields whether the lock was acquired.
 
     blocking=False makes acquisition non-blocking; raise_on_fail=False yields the
     failure instead of raising. The two former wrappers differed only in those two
     booleans, so they are one function now.
     """
-    from contextlib import contextmanager
 
     @contextmanager
-    def _lock():  # type: ignore[no-untyped-def]
+    def _lock() -> Iterator[bool]:
         target = Path(path)
         ensure_dir(target.parent)
         handle, created = _open_lock_file(target)
@@ -444,8 +464,8 @@ def file_lock(path: str | Path, *, blocking: bool = True, raise_on_fail: bool = 
             if created:
                 try:
                     os.chmod(target, 0o600)
-                except OSError:
-                    pass
+                except OSError as exc:
+                    get_logger().debug("cannot restrict lock file permissions", path=str(target), error=str(exc))
             acquired = _acquire(handle.fileno(), blocking)
             if not acquired and raise_on_fail:
                 raise OSError(f"cannot acquire lock {path}")
@@ -458,6 +478,6 @@ def file_lock(path: str | Path, *, blocking: bool = True, raise_on_fail: bool = 
     return _lock()
 
 
-def try_file_lock(path: str | Path):  # type: ignore[no-untyped-def]
+def try_file_lock(path: str | Path) -> AbstractContextManager[bool]:
     """Non-blocking lock that yields False rather than raising when contended."""
     return file_lock(path, blocking=False, raise_on_fail=False)
