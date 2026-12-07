@@ -4,12 +4,11 @@ from pathlib import Path
 from typing import Any
 
 from trace_core.core.settings import settings
-from trace_core.updates.manifest import ReleaseManifest
+from trace_core.updates.manifest import VERSION_MAX_LENGTH, VERSION_PATTERN, ReleaseManifest
 from trace_core.updates.policy import is_installable, is_update_available
 from trace_core.updates.sources import is_http_url
 
-_VERSION_RE = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+([._-][a-zA-Z0-9]+)*(\+[a-zA-Z0-9._-]+)?$")
-_VERSION_MAX_LENGTH = 64
+_VERSION_RE = re.compile(VERSION_PATTERN)
 
 
 def default_manifest_target() -> str | None:
@@ -141,7 +140,7 @@ def pointer_version() -> tuple[str | None, str | None]:
         return None, f"the version pointer could not be read ({e})"
     if not active:
         return None, None
-    if len(active) > _VERSION_MAX_LENGTH or not _VERSION_RE.fullmatch(active):
+    if len(active) > VERSION_MAX_LENGTH or not _VERSION_RE.fullmatch(active):
         return None, "the version pointer holds a malformed version"
     return active, None
 
@@ -152,10 +151,8 @@ def get_installed_version() -> str:
     A package-version fallback is not evidence of what is installed. Callers that report
     status use `pointer_version()` so an unreadable pointer is named rather than papered over.
     """
-    from trace_core.core.settings import settings as _settings
-
     version, _problem = pointer_version()
-    return version if version is not None else _settings.version
+    return version if version is not None else settings.version
 
 
 def _cached_check_http(key: str, channel: str, cached: dict[str, Any] | None) -> dict[str, Any]:

@@ -68,12 +68,10 @@ def manifest_identity(target: str) -> dict[str, Any] | None:
 
     if is_http_url(target):
         return None
-    from pathlib import Path as _Path
-
     from trace_core.core.fs import sha256_file
 
     try:
-        stat = _Path(target).stat()
+        stat = Path(target).stat()
         return {"sha256": sha256_file(target), "mtime_ns": stat.st_mtime_ns, "size": stat.st_size}
     except OSError:
         return None

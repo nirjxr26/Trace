@@ -1,3 +1,5 @@
-KEY_ID = "ed25519:53712e8bb8a774e6"
-SUFFIX = "53712e8bb8a774e6"
+from trace_core.core.keyid import key_id_for_pubkey
+
 PUBKEY_HEX = "06f861cd99c820c0b2f8660182c10b8dad34e0a14474cdfabc7d03c759dc8322"
+KEY_ID = key_id_for_pubkey(bytes.fromhex(PUBKEY_HEX))
+SUFFIX = KEY_ID.removeprefix("ed25519:")

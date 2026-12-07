@@ -1,5 +1,4 @@
 import json
-import sys
 
 import pytest
 from typer.testing import CliRunner
@@ -25,13 +24,14 @@ def test_cache_invalidates_on_content_change(signed_release, temp_storage_root, 
     assert json.loads(second.stdout)["target"] == "1.6.0"
 
 
-def test_structlog_is_bound_to_stderr_not_stdout() -> None:
-    import structlog
-
-    from trace_core.core.logging import configure_logging
+def test_structlog_is_bound_to_stderr_not_stdout(capsys) -> None:  # type: ignore[no-untyped-def]
+    from trace_core.core.logging import configure_logging, get_logger
 
     configure_logging()
-    assert structlog.get_config()["logger_factory"]._file is sys.stderr
+    get_logger().info("stderr probe")
+    captured = capsys.readouterr()
+    assert "stderr probe" in captured.err
+    assert "stderr probe" not in captured.out
 
 
 def test_stale_cache_not_served_for_changed_file(signed_release, temp_storage_root, monkeypatch):

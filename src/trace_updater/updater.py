@@ -26,7 +26,8 @@ def install_root() -> Path:
       <parent>/install/  releases/<version>/ (immutable), staging/<tx>/ (mutable),
                          active-version (atomic pointer), previous-version, backups/
       <parent>/trust/releases/  release Ed25519 keys (0700/0600), revoked/ precedence
-      <storage>/state/  update-check.json, update-active.json, update-result.json, artifacts/
+      <storage>/state/  update-check.json, update-active.json, artifacts/
+      <storage>/update-result.json  last update result marker
     """
     from trace_core.core.settings import settings
 

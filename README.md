@@ -4,7 +4,7 @@
 
 Local-first forensic case management and device inspection with a tamper-evident chain of custody.
 
-**v0.6.1 · Python 3.12+ · Windows / Linux / macOS · MIT**
+**v0.6.2 · Python 3.12+ · Windows / Linux / macOS · MIT**
 
 </div>
 
@@ -64,7 +64,7 @@ Core design rules:
 
 - Interactive forensic console (`trace` with no arguments) with context-aware completion and ghost-text suggestions.
 - Non-interactive Typer CLI for scripting and pipelines (`--help` on every command).
-- Fullscreen Textual TUI (`trace tui`) with Cases, Devices, Audit, and Settings screens.
+- Fullscreen Textual TUI (`trace tui`) with Cases, Devices, Imaging, and Audit tabs plus a Settings popup.
 - Operations commands: `trace doctor` (preflight diagnostics), `trace db status | init | migrate`, and `trace uninstall [--purge-data]`.
 
 ---
@@ -98,16 +98,16 @@ Trace requires **Python 3.12+** and runs on Windows, Linux, and macOS.
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/nirjxr26/Trace/v0.3.6/install.ps1 | iex
+irm https://raw.githubusercontent.com/nirjxr26/Trace/v0.6.2/install.ps1 | iex
 ```
 
 **Linux / macOS (POSIX shell; also works in Git Bash on Windows):**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nirjxr26/Trace/v0.3.6/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/nirjxr26/Trace/v0.6.2/install.sh | sh
 ```
 
-Both commands are pinned to the `v0.3.6` release tag instead of the moving `main` branch.
+Both commands are pinned to the `v0.6.2` release tag instead of the moving `main` branch.
 
 The installer runs quietly by default and displays a live four-step progress list (Verifying, Downloading, Installing, Finishing setup). Detailed output is written to `~/.trace/install.log`. On success it prints `Installation complete` and `Trace vX.Y.Z installed successfully.`; on failure it prints `Install failed at '<step>' - see ~/.trace/install.log`.
 

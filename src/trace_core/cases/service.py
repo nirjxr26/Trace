@@ -161,6 +161,7 @@ class CaseService(BaseService):
             require_mutator(uow.session, action="create cases")
             repo = SqlAlchemyCaseRepository(uow.session)
 
+            case_number = ""
             try:
                 # Allocation locks the year row, so it contends. It sat outside this
                 # handler, which leaked a raw IntegrityError on the savepoint race and
@@ -204,7 +205,7 @@ class CaseService(BaseService):
                 return CaseResponseDto.from_domain(created)
             except IntegrityError as e:
                 err_msg = str(e).lower()
-                if any(marker in err_msg for marker in _NUMBER_UNIQUE_MARKERS):
+                if case_number and any(marker in err_msg for marker in _NUMBER_UNIQUE_MARKERS):
                     raise DuplicateCaseNumberError(case_number) from e
                 raise ApplicationError(f"Database constraint violation: {e}") from e
             except OperationalError as e:

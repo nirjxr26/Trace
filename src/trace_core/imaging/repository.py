@@ -6,6 +6,8 @@ from sqlalchemy.orm import Session
 
 from trace_core.core.clock import now_utc
 from trace_core.imaging.domain import (
+    FAILURE_STATES,
+    INACTIVE_STATES,
     BlockerMode,
     ImagingFailure,
     ImagingOperation,
@@ -15,13 +17,8 @@ from trace_core.imaging.domain import (
 )
 from trace_core.imaging.models import ImagingOperationModel
 
-_TERMINAL_STATES = (
-    ImagingState.BYTE_VERIFIED.value,
-    ImagingState.FAILED.value,
-    ImagingState.QUARANTINED.value,
-    ImagingState.INTERRUPTED.value,
-)
-_FAILURE_STATES = {ImagingState.INTERRUPTED, ImagingState.FAILED, ImagingState.QUARANTINED}
+_TERMINAL_STATES = tuple(state.value for state in ImagingState if state in INACTIVE_STATES)
+_FAILURE_STATES = FAILURE_STATES
 
 
 def _to_dto(model: ImagingOperationModel) -> ImagingOperation:

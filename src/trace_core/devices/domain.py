@@ -121,7 +121,7 @@ def _utc(value: datetime) -> datetime:
 
 
 class _DeviceModel(BaseModel):
-    model_config = ConfigDict(frozen=True, validate_assignment=True)
+    model_config = ConfigDict(frozen=True)
 
 
 class ObservedSerial(_DeviceModel):

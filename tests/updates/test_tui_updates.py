@@ -23,7 +23,7 @@ async def _open_updates(pilot, app) -> StatusModal:  # type: ignore[no-untyped-d
     await pilot.press("enter")
     await pilot.pause()
     assert app.screen is modal
-    assert "Settings" in _text(modal.query_one("#status-title", Static))
+    assert "Update" in _text(modal.query_one("#status-title", Static))
     return modal
 
 

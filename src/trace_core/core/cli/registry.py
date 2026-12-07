@@ -70,10 +70,11 @@ class ShellCommandRegistry:
 
     def resolve_alias(self, line: str) -> tuple[str, str, list[str]] | None:
         """Resolve a natural language alias into (command_name, action, remaining_args)."""
-        line_clean = line.strip().lower()
+        stripped = line.strip()
+        line_clean = stripped.lower()
         for alias, (cmd, action) in self._alias_map.items():
             if line_clean == alias or line_clean.startswith(alias + " "):
-                remainder = line[len(alias) :].strip()
+                remainder = stripped[len(alias) :].strip()
                 args = remainder.split() if remainder else []
                 return cmd, action, args
         return None

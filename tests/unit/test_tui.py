@@ -598,7 +598,7 @@ def test_the_palette_and_keys_offer_only_what_the_tui_runs() -> None:
     assert not {"updates-install", "uninstall", "database-migrate", "updates-check"} & names, (
         "settings actions live in the status popup, not as palette commands"
     )
-    advertised = " ".join(f"{key} {description}" for _, items in KeysModal.GROUPS for key, description in items)
+    advertised = " ".join(f"{key} {description}" for _, items in KeysModal.groups() for key, description in items)
     assert "install update" not in advertised
 
 
@@ -875,3 +875,17 @@ async def test_an_error_toast_with_sqlalchemy_text_does_not_crash_the_console(
         notes = list(app._notifications)
         assert any("only moves forward" in n.message for n in notes), notes
         assert all(n.markup is False for n in notes), notes
+
+
+async def test_copy_to_clipboard_notifies_text_copied(
+    seeded_manager: DatabaseSessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = TraceApp(seeded_manager)
+    async with app.run_test():
+        notices: list[tuple[str, dict]] = []
+        monkeypatch.setattr(app, "notify", lambda message, **kwargs: notices.append((message, kwargs)))
+        app.copy_to_clipboard("2026-CR-0001")
+        assert app.clipboard == "2026-CR-0001"
+        assert notices == [("Text copied !!", {"timeout": 2})]
+        app.copy_to_clipboard("")
+        assert notices == [("Text copied !!", {"timeout": 2})]

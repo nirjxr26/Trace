@@ -1,8 +1,10 @@
 import threading
 import time
 import uuid
-from collections.abc import Callable
-from typing import Any
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from typing import Any, Literal
 
 import structlog
 from mcp.server import MCPServer
@@ -12,7 +14,7 @@ from trace_core import __version__
 from trace_core.audit.builder import command_context
 from trace_core.core.database.session import DatabaseSessionManager, db_manager
 from trace_core.mcp import MCP_PROTOCOL_VERSION, SERVER_NAME
-from trace_core.mcp.errors import failure, result
+from trace_core.mcp.errors import map_error, result
 from trace_core.mcp.identity import active_operator
 
 
@@ -60,40 +62,58 @@ def mcp_tool(
     return register
 
 
-def execute(ctx: ServerContext, tool: str, operation: Callable[[], dict[str, Any]]) -> Any:
-    correlation_id = uuid.uuid4().hex
-    started = time.monotonic()
-    operator = "unknown"
-    outcome = "ok"
-    error_code = ""
+@dataclass
+class Span:
+    correlation_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+    started: float = field(default_factory=time.monotonic)
+    operator: str = "unknown"
+    outcome: str = "ok"
+    error_code: str = ""
+    mapped: dict[str, Any] | None = None
+
+
+@contextmanager
+def instrumented(ctx: ServerContext, label: str, kind: Literal["tool", "resource"], span: Span) -> Iterator[Span]:
     logger = structlog.get_logger()
+    command = f"mcp {label}" if kind == "tool" else f"mcp resource {label}"
     try:
-        with command_context(f"mcp {tool}"):
+        with command_context(command):
             operator_row = active_operator(ctx.session_manager)
-            operator = f"{operator_row.name}@{operator_row.host}"
+            span.operator = f"{operator_row.name}@{operator_row.host}"
+            yield span
+    except Exception as exc:
+        span.outcome = "error"
+        span.mapped = map_error(exc, span.correlation_id)
+        span.error_code = span.mapped["code"]
+        if kind == "tool":
+            logger.error(
+                "mcp_tool_failure",
+                tool=label,
+                correlation_id=span.correlation_id,
+                error_code=span.error_code,
+                error_type=type(exc).__name__,
+            )
+        raise
+    finally:
+        logger.info(
+            "mcp_tool_call" if kind == "tool" else "mcp_resource_read",
+            **({"tool": label} if kind == "tool" else {"resource": label}),
+            correlation_id=span.correlation_id,
+            operator=span.operator,
+            duration_ms=int((time.monotonic() - span.started) * 1000),
+            outcome=span.outcome,
+            error_code=span.error_code,
+        )
+
+
+def execute(ctx: ServerContext, tool: str, operation: Callable[[], dict[str, Any]]) -> Any:
+    from trace_core.updates.errors import UpdateNotAvailableError
+
+    span = Span()
+    try:
+        with instrumented(ctx, tool, "tool", span):
             payload = operation()
         return result(payload)
     except Exception as exc:
-        outcome = "error"
-        from trace_core.mcp.errors import map_error
-
-        error_code = map_error(exc, correlation_id)["code"]
-        logger.error(
-            "mcp_tool_failure",
-            tool=tool,
-            correlation_id=correlation_id,
-            error_code=error_code,
-            error_type=type(exc).__name__,
-        )
-        return failure(exc, correlation_id)
-    finally:
-        duration_ms = int((time.monotonic() - started) * 1000)
-        logger.info(
-            "mcp_tool_call",
-            tool=tool,
-            correlation_id=correlation_id,
-            operator=operator,
-            duration_ms=duration_ms,
-            outcome=outcome,
-            error_code=error_code,
-        )
+        mapped = span.mapped or map_error(exc, span.correlation_id)
+        return result(mapped, is_error=not isinstance(exc, UpdateNotAvailableError))

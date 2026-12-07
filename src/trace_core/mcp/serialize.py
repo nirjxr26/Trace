@@ -33,7 +33,8 @@ def size_guard(payload: dict[str, Any]) -> dict[str, Any]:
     if len(encoded.encode("utf-8")) > MAX_RESPONSE_BYTES:
         raise ToolFailure(
             "RESPONSE_TOO_LARGE",
-            "The result exceeds the 256 KiB MCP limit. Narrow the query with filters or pagination.",
+            f"The result exceeds the {MAX_RESPONSE_BYTES // 1024} KiB MCP limit. "
+            "Narrow the query with filters or pagination.",
         )
     return payload
 

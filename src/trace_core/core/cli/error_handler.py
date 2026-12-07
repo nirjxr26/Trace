@@ -239,7 +239,7 @@ def _update_error(e: Exception, operation_title: str | None, default_remediation
                     default_remediation or remed,
                     code,
                 )
-    except Exception:
+    except ImportError:
         pass
     return None
 

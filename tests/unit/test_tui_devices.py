@@ -733,6 +733,7 @@ async def test_device_poll_pauses_on_hidden_tab(session_manager, monkeypatch) ->
     """The 1 Hz change token fired on background tabs too. _token is only ever read by
     the poll tick, so its call count is the poll's footprint."""
     import asyncio
+    import time
 
     from trace_core.tui.screens.devices import DevicesView
 
@@ -756,7 +757,10 @@ async def test_device_poll_pauses_on_hidden_tab(session_manager, monkeypatch) ->
         await pilot.press("2")
         await _settle(app, pilot)
         calls = 0
-        await asyncio.sleep(1.3)
+        deadline = time.monotonic() + 5
+        while calls == 0 and time.monotonic() < deadline:
+            await pilot.pause()
+            await asyncio.sleep(0.05)
         assert calls > 0, "poll never resumed on the visible tab"
 
 

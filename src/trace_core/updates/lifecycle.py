@@ -70,6 +70,37 @@ class UpdateLifecycle:
         )
         return dto
 
+    def _record_failure(
+        self,
+        current: str,
+        manifest: ReleaseManifest,
+        channel: str,
+        started_at: datetime,
+        failure_reason: str,
+        override_note: str | None = None,
+    ) -> None:
+        from trace_core.updates.domain import UpdateFailureStage, can_transition
+
+        failure_stage = UpdateFailureStage.from_state(self.state)
+        if can_transition(self.state, UpdateState.FAILED):
+            try:
+                self.transition(UpdateState.FAILED)
+            except Exception as transition_exc:
+                structlog.get_logger().warning("failure state transition failed", error=str(transition_exc))
+        try:
+            self._record(
+                current,
+                manifest,
+                channel,
+                started_at,
+                result=UpdateResult.FAILED,
+                failure_stage=failure_stage,
+                failure_reason=failure_reason,
+                override_reason=override_note,
+            )
+        except Exception as record_exc:
+            structlog.get_logger().warning("failure history recording failed", error=str(record_exc))
+
     def transition(self, to: UpdateState) -> None:
         from trace_core.updates.marker import write_marker
 
@@ -244,46 +275,10 @@ class UpdateLifecycle:
             except UpdatePolicyBlockedError:
                 raise
             except Exception as e:
-                from trace_core.updates.domain import UpdateFailureStage, can_transition
-
-                failure_stage = UpdateFailureStage.from_state(self.state)
-                if can_transition(self.state, UpdateState.FAILED):
-                    self.transition(UpdateState.FAILED)
-                try:
-                    self._record(
-                        current,
-                        manifest,
-                        channel,
-                        started_at,
-                        result=UpdateResult.FAILED,
-                        failure_stage=failure_stage,
-                        failure_reason=str(e),
-                        override_reason=pre_note,
-                    )
-                except Exception as record_exc:
-                    structlog.get_logger().warning("failure history recording failed", error=str(record_exc))
+                self._record_failure(current, manifest, channel, started_at, str(e), pre_note)
                 raise
             except BaseException as e:
-                from trace_core.updates.domain import UpdateFailureStage, can_transition
-
-                failure_stage = UpdateFailureStage.from_state(self.state)
-                if can_transition(self.state, UpdateState.FAILED):
-                    try:
-                        self.transition(UpdateState.FAILED)
-                    except Exception as transition_exc:
-                        structlog.get_logger().warning("failure state transition failed", error=str(transition_exc))
-                try:
-                    self._record(
-                        current,
-                        manifest,
-                        channel,
-                        started_at,
-                        result=UpdateResult.FAILED,
-                        failure_stage=failure_stage,
-                        failure_reason=f"interrupted: {type(e).__name__}",
-                    )
-                except Exception as record_exc:
-                    structlog.get_logger().warning("failure history recording failed", error=str(record_exc))
+                self._record_failure(current, manifest, channel, started_at, f"interrupted: {type(e).__name__}")
                 raise
             finally:
                 import contextlib

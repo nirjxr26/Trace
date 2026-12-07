@@ -55,12 +55,27 @@ def _source(module) -> str:  # type: ignore[no-untyped-def]
     return inspect.getsource(module)
 
 
+def test_logging_survives_a_closed_stderr(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+    import sys
+
+    from trace_core.core import logging as trace_logging
+
+    closed = io.StringIO()
+    closed.close()
+    monkeypatch.setattr(sys, "stderr", closed)
+    trace_logging.configure_logging()
+    trace_logging.get_logger().info("still writes")
+
+
 def test_update_lifecycle_has_one_history_recorder() -> None:
     from trace_core.updates import lifecycle as lifecycle_mod
 
     src = _source(lifecycle_mod)
     assert src.count("UpdateResultDto(") == 1, "only _record may build the DTO; run()/_run_locked must delegate"
-    assert src.count("self._record(") == 8, "7 call sites plus the definition"
+    failure_src = inspect.getsource(lifecycle_mod.UpdateLifecycle._record_failure)
+    assert "self._record(" in failure_src, "the failure path must delegate to _record"
+    assert "UpdateResultDto(" not in failure_src, "the failure path must not build its own DTO"
 
 
 def test_update_lifecycle_record_fills_the_invariant_fields() -> None:
@@ -165,14 +180,13 @@ def test_stage_label_is_one_map_shared_by_every_surface():
 def test_stage_line_consumers_read_the_shared_map():
     """Stage labels come from the shared helper, never a private copy.
 
-    The settings sidebar no longer lists stages at all - the update popup owns that - so the
-    guard here is that no consumer reintroduces a private STAGE_DONE_LABEL copy.
+    The update popup owns stage labels, so no TUI module may reintroduce a private
+    STAGE_DONE_LABEL copy.
     """
     assert "stage_label" in _source(update_renderers)
-    from trace_core.tui.screens import settings as settings_screen
-
-    settings_src = _source(settings_screen)
-    assert "STAGE_DONE_LABEL" not in settings_src
+    tui_root = Path(__file__).resolve().parents[2] / "src" / "trace_core" / "tui"
+    offenders = [path.name for path in tui_root.rglob("*.py") if "STAGE_DONE_LABEL" in path.read_text("utf-8")]
+    assert not offenders, f"a private STAGE_DONE_LABEL copy came back in {offenders}"
 
 
 def test_step_line_renders_a_glyph_for_every_status():

@@ -209,11 +209,9 @@ def _pg_parts(url: str) -> tuple[str, str | None]:
     scheme, _, rest = pg_url.partition("://")
     if not rest:
         return pg_url, None
-    at = rest.rfind("@")
-    if at == -1:
+    creds, sep, hostpart = rest.rpartition("@")
+    if not sep:
         return pg_url, None
-    creds_host = rest
-    creds, _, hostpart = creds_host.partition("@")
     if ":" not in creds:
         return pg_url, None
     user, _, password = creds.partition(":")

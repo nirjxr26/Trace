@@ -26,6 +26,7 @@ _FAILED_STAGE = {
     "health": Stage.HEALTH,
     "migration": Stage.INSTALL,
     "recovery": Stage.HEALTH,
+    "activation": Stage.HEALTH,
 }
 
 
@@ -94,15 +95,15 @@ def _active_version() -> str | None:
 
     try:
         return updater_mod.read_active(updater_mod.install_root())
-    except Exception:
+    except (OSError, ValueError):
         return None
 
 
 def _needs_recovery(dto: UpdateResultDto) -> bool:
     """Whether `trace recovery` is the right next step for this failure.
 
-    `failure_stage == RECOVERY` is never produced by any code path — both RECOVERY_REQUIRED
-    exits record HEALTH or ACTIVATION — so gating on it meant the user who most needed to run
+    RECOVERY is kept for older persisted results. Both RECOVERY_REQUIRED exits now record
+    HEALTH or ACTIVATION, so gating on RECOVERY alone meant the user who most needed to run
     recovery was never told.
     """
     stage = str(dto.failure_stage or "")

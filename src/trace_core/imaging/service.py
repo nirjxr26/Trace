@@ -44,6 +44,7 @@ from trace_core.imaging.destination import (
 )
 from trace_core.imaging.domain import (
     BASE_MANIFEST_LIMITATIONS,
+    INACTIVE_STATES,
     NO_BLOCKER_LIMITATION,
     BlockerMode,
     ImagingAcquisitionError,
@@ -74,12 +75,7 @@ from trace_core.imaging.stream import CHUNK_SIZE, PIECE_SIZE, copy_raw_with_regi
 from trace_core.imaging.vault import ALGORITHM, open_sealed, seal_file
 from trace_core.updates.lock import update_lock
 
-_FAILED_STATES = {
-    ImagingState.BYTE_VERIFIED,
-    ImagingState.INTERRUPTED,
-    ImagingState.FAILED,
-    ImagingState.QUARANTINED,
-}
+_FAILED_STATES = INACTIVE_STATES
 _CHECKPOINT_BYTES = 64 * 1024 * 1024
 _VIEW_IMAGING = "view imaging operations"
 _IMAGING_OPERATION = "Imaging operation"

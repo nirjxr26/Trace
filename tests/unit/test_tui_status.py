@@ -25,6 +25,14 @@ async def _wait(pilot, app, selector: str, needle: str) -> str:  # type: ignore[
     return _text(app.screen.query_one(selector, Static))
 
 
+async def test_key_five_opens_status_popup(session_manager: DatabaseSessionManager) -> None:
+    app = TraceApp(session_manager)
+    async with app.run_test() as pilot:
+        await pilot.press("5")
+        await pilot.pause()
+        assert isinstance(app.screen, StatusModal)
+
+
 async def test_palette_command_opens_status_popup(session_manager: DatabaseSessionManager) -> None:
     app = TraceApp(session_manager)
     async with app.run_test() as pilot:
@@ -54,7 +62,7 @@ async def test_system_status_row_and_detail(
         await pilot.pause()
         modal = app.screen
         assert isinstance(modal, StatusModal)
-        assert "Settings" in _text(modal.query_one("#status-title", Static))
+        assert "System status" in _text(modal.query_one("#status-title", Static))
         text = await _wait(pilot, app, "#status-detail", "PASS")
         assert "Database" in text
         assert "FAIL" not in text
@@ -159,7 +167,7 @@ async def test_updates_row_opens_detail_popup(
         await pilot.pause()
         modal = app.screen
         assert isinstance(modal, StatusModal)
-        assert "Settings" in _text(modal.query_one("#status-title", Static))
+        assert "Update" in _text(modal.query_one("#status-title", Static))
         text = await _wait(pilot, app, "#status-detail", "Update available to")
         assert "Update available to 1.5.0" in text
         assert "trace update install" in text

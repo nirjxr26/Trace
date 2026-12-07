@@ -1,15 +1,10 @@
 from pathlib import Path
 
 from trace_core.core.canonical import canonical_json
+from trace_core.core.keyid import KEY_PREFIX, key_id_for_pubkey
 from trace_core.updates.errors import UpdateVerificationError
 from trace_core.updates.manifest import ReleaseManifest
-from trace_core.updates.trust import KEY_PREFIX, revoked_path, trust_key_path
-
-
-def key_id_for_pubkey(raw_pub: bytes) -> str:
-    import hashlib
-
-    return f"{KEY_PREFIX}{hashlib.sha256(raw_pub).hexdigest()[:16]}"
+from trace_core.updates.trust import revoked_path, trust_key_path
 
 
 def canonical_manifest_bytes(manifest: ReleaseManifest) -> bytes:

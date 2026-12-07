@@ -439,6 +439,7 @@ def file_lock(path: str | Path, *, blocking: bool = True, raise_on_fail: bool = 
         target = Path(path)
         ensure_dir(target.parent)
         handle, created = _open_lock_file(target)
+        acquired = False
         try:
             if created:
                 try:
