@@ -100,8 +100,9 @@ def test_lifecycle_refuses_an_untrusted_pointer(session_manager, signed_release,
 
     monkeypatch.setattr(checker, "pointer_version", lambda: (None, "the version pointer could not be read"))
     manifest, _, art_path, _ = signed_release()
+    lifecycle = UpdateLifecycle("tx-hard-pointer", session_manager)
     with pytest.raises(UpdateError) as caught:
-        UpdateLifecycle("tx-hard-pointer", session_manager).run(manifest, art_path)
+        lifecycle.run(manifest, art_path)
     message = str(caught.value)
     assert "cannot tell which version is installed" in message, message
     assert "Run `trace recovery`" in message, message
@@ -343,6 +344,7 @@ def test_staging_refuses_a_symlinked_destination(tmp_path: Path) -> None:
     except OSError as e:
         pytest.skip(f"symlinks unavailable on this platform: {e}")
 
+    digest = hashlib.sha256(payload).hexdigest()
     with pytest.raises(ValueError, match="Refusing"):
-        updater_mod.stage_artifact(src, staging, expected_sha256=hashlib.sha256(payload).hexdigest())
+        updater_mod.stage_artifact(src, staging, expected_sha256=digest)
     assert outside.read_bytes() == b"do not overwrite"

@@ -16,13 +16,14 @@ from textual.widgets import ListItem, ListView, Static
 
 from trace_core.core.ui.renderers import sanitize_terminal
 from trace_core.tui.forms import _BaseModal
-from trace_core.tui.palette import PALETTE_CSS, PALETTE_TITLE_CSS
+from trace_core.tui.palette import PALETTE_CSS, PALETTE_LIST_SELECTOR, PALETTE_TITLE_CSS
 from trace_core.tui.theme import DOT_BAD, DOT_OK
 
 if TYPE_CHECKING:
     from trace_core.core.database.session import DatabaseSessionManager
 
 MAX_ERROR_DETAIL = 500
+STATUS_DETAIL_SELECTOR = "#status-detail"
 CHECKING = "Checking…"
 CHECKING_UPDATES = "Checking for updates…"
 
@@ -152,7 +153,7 @@ class StatusModal(_BaseModal, ModalScreen[None]):
         for row_id, value in rows:
             self.call_later(self._set_value, row_id, value)
 
-    @on(ListView.Selected, "#palette-list")
+    @on(ListView.Selected, PALETTE_LIST_SELECTOR)
     def _selected(self, event: ListView.Selected) -> None:
         if event.item is None:
             return
@@ -166,8 +167,8 @@ class StatusModal(_BaseModal, ModalScreen[None]):
     def _open_detail(self, name: str, title: str, detail: str) -> None:
         self._detail = name
         self.query_one("#status-title", Static).update(title)
-        self.query_one("#palette-list", ListView).display = False
-        target = self.query_one("#status-detail", Static)
+        self.query_one(PALETTE_LIST_SELECTOR, ListView).display = False
+        target = self.query_one(STATUS_DETAIL_SELECTOR, Static)
         target.update(detail)
         target.display = True
 
@@ -177,22 +178,22 @@ class StatusModal(_BaseModal, ModalScreen[None]):
             return
         self._detail = None
         self.query_one("#status-title", Static).update("Settings")
-        self.query_one("#status-detail", Static).display = False
-        view = self.query_one("#palette-list", ListView)
+        self.query_one(STATUS_DETAIL_SELECTOR, Static).display = False
+        view = self.query_one(PALETTE_LIST_SELECTOR, ListView)
         view.display = True
         view.focus()
 
     def action_list_down(self) -> None:
         if self._detail is None:
-            self.query_one("#palette-list", ListView).action_cursor_down()
+            self.query_one(PALETTE_LIST_SELECTOR, ListView).action_cursor_down()
 
     def action_list_up(self) -> None:
         if self._detail is None:
-            self.query_one("#palette-list", ListView).action_cursor_up()
+            self.query_one(PALETTE_LIST_SELECTOR, ListView).action_cursor_up()
 
     def _update_detail(self, value: str | Text) -> None:
         if self._detail is not None:
-            self.query_one("#status-detail", Static).update(value)
+            self.query_one(STATUS_DETAIL_SELECTOR, Static).update(value)
 
     async def _load_updates(self) -> None:
         from trace_core.updates.checker import peek_cached_update

@@ -199,31 +199,38 @@ def stage_release(
     return target
 
 
-def prune_retention(base: str | Path, keep_backups: int = RETENTION_BACKUPS) -> None:
-    """Single source for retention. Prunes old staging tx dirs, artifact cache, keeps N backups."""
-    cutoff = now_utc().timestamp() - RETENTION_STAGING_DAYS * 86400
-    staging = Path(base) / "staging"
-    if staging.is_dir():
-        for child in staging.iterdir():
-            if not child.is_dir():
-                continue
-            try:
-                expired = child.stat().st_mtime < cutoff
-            except OSError:
-                continue
-            if expired:
-                shutil.rmtree(child, ignore_errors=True)
-    backups = Path(base) / "backups"
-    if backups.is_dir():
+def _prune_staging(staging: Path, cutoff: float) -> None:
+    if not staging.is_dir():
+        return
+    for child in staging.iterdir():
+        if not child.is_dir():
+            continue
         try:
-            files = sorted([p for p in backups.iterdir() if p.is_file()], key=lambda p: p.stat().st_mtime, reverse=True)
+            expired = child.stat().st_mtime < cutoff
         except OSError:
-            files = []
+            continue
+        if expired:
+            shutil.rmtree(child, ignore_errors=True)
+
+
+def _prune_backups(backups: Path, keep_backups: int) -> None:
+    if not backups.is_dir():
+        return
+    try:
+        files = sorted([p for p in backups.iterdir() if p.is_file()], key=lambda p: p.stat().st_mtime, reverse=True)
+    except OSError:
+        return
+    for stale in files[keep_backups:]:
         try:
-            for stale in files[keep_backups:]:
-                stale.unlink(missing_ok=True)
+            stale.unlink(missing_ok=True)
         except OSError:
             pass
+
+
+def prune_retention(base: str | Path, keep_backups: int = RETENTION_BACKUPS) -> None:
+    """Single source for retention. Prunes old staging tx dirs, artifact cache, keeps N backups."""
+    _prune_staging(Path(base) / "staging", now_utc().timestamp() - RETENTION_STAGING_DAYS * 86400)
+    _prune_backups(Path(base) / "backups", keep_backups)
 
 
 def read_release_meta(base: str | Path, version: str) -> dict | None:

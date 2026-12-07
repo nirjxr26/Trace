@@ -1,4 +1,3 @@
-import binascii
 import hashlib
 import json
 import os
@@ -6,7 +5,7 @@ import tempfile
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import BinaryIO
+from typing import BinaryIO, cast
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
@@ -29,13 +28,14 @@ from trace_core.imaging.stream import CHUNK_SIZE
 
 AAD = b"trace-imaging-seal-v1"
 MAX_HEADER = 4096
+_HEADER_MALFORMED = "Sealed image header is malformed."
 
 
 def _unb64(text: str) -> bytes:
     try:
         return unb64(text, strict=True)
-    except (binascii.Error, ValueError) as exc:
-        raise ValidationError("Sealed image header is malformed.") from exc
+    except ValueError as exc:
+        raise ValidationError(_HEADER_MALFORMED) from exc
 
 
 def _derive_key(passphrase: str, salt: bytes, iterations: int) -> bytes:
@@ -95,35 +95,41 @@ def seal_file(source: Path, target: Path, passphrase: str, plaintext_sha256: str
     return target.stat().st_size, header
 
 
+def _read_header(reader: BinaryIO) -> tuple[dict[str, object], int]:
+    header_line = reader.readline(MAX_HEADER + 1)
+    if len(header_line) > MAX_HEADER or not header_line.endswith(b"\n"):
+        raise ValidationError("Sealed image header is missing or too large.")
+    try:
+        header = json.loads(header_line.decode("ascii"))
+    except ValueError as exc:
+        raise ValidationError(_HEADER_MALFORMED) from exc
+    if not isinstance(header, dict):
+        raise ValidationError(_HEADER_MALFORMED)
+    if header.get("alg") != ALGORITHM:
+        raise ValidationError("Sealed image algorithm does not match this build.")
+    salt_text = header.get("salt")
+    nonce_text = header.get("nonce")
+    iterations = header.get("iterations")
+    expected_hash = header.get("plaintext_sha256")
+    if (
+        not isinstance(salt_text, str)
+        or not isinstance(nonce_text, str)
+        or not isinstance(iterations, int)
+        or not isinstance(expected_hash, str)
+    ):
+        raise ValidationError(_HEADER_MALFORMED)
+    return header, len(header_line)
+
+
 def open_sealed(source: Path, target: Path, passphrase: str) -> str:
     try:
         with source.open("rb") as reader:
-            header_line = reader.readline(MAX_HEADER + 1)
-            if len(header_line) > MAX_HEADER or not header_line.endswith(b"\n"):
-                raise ValidationError("Sealed image header is missing or too large.")
-            try:
-                header = json.loads(header_line.decode("ascii"))
-            except (UnicodeDecodeError, ValueError) as exc:
-                raise ValidationError("Sealed image header is malformed.") from exc
-            if not isinstance(header, dict):
-                raise ValidationError("Sealed image header is malformed.")
-            if header.get("alg") != ALGORITHM:
-                raise ValidationError("Sealed image algorithm does not match this build.")
-            salt_text = header.get("salt")
-            nonce_text = header.get("nonce")
-            iterations = header.get("iterations")
-            expected_hash = header.get("plaintext_sha256")
-            if (
-                not isinstance(salt_text, str)
-                or not isinstance(nonce_text, str)
-                or not isinstance(iterations, int)
-                or not isinstance(expected_hash, str)
-            ):
-                raise ValidationError("Sealed image header is malformed.")
-            salt = _unb64(salt_text)
-            nonce = _unb64(nonce_text)
-            key = _derive_key(passphrase, salt, iterations)
-            tag = source.stat().st_size - len(header_line) - 16
+            header, header_len = _read_header(reader)
+            salt = _unb64(str(header["salt"]))
+            nonce = _unb64(str(header["nonce"]))
+            key = _derive_key(passphrase, salt, cast(int, header["iterations"]))
+            expected_hash = str(header["plaintext_sha256"])
+            tag = source.stat().st_size - header_len - 16
             if tag < 0:
                 raise ValidationError("Sealed image body is missing.")
             decryptor = Cipher(algorithms.AES(key), modes.GCM(nonce)).decryptor()

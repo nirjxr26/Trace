@@ -104,8 +104,9 @@ def test_a_migration_whose_repair_does_not_take_is_rolled_back(monkeypatch) -> N
 
     monkeypatch.setattr(migrations_mod, "MIGRATION_VERIFIERS", {18: lambda conn: False})
 
+    manager = cast(DatabaseSessionManager, _StubManager())
     with pytest.raises(RuntimeError, match="failed re-verification"):
-        selfheal.heal_schema_drift(cast(DatabaseSessionManager, _StubManager()))
+        selfheal.heal_schema_drift(manager)
 
 
 def test_a_verified_migration_is_left_alone(monkeypatch) -> None:

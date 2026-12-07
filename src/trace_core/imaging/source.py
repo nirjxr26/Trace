@@ -75,7 +75,7 @@ class _SourceBase:
             self._reset()
 
     def _reset(self) -> None:
-        pass
+        return None
 
 
 class FileSource(_SourceBase):

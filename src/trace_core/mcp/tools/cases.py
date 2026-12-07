@@ -166,11 +166,18 @@ def _list(
         limit=limit,
         offset=offset,
     )
-    items = CaseService(ctx.session_manager).list_cases(filter_dto)
+    service = CaseService(ctx.session_manager)
+    items = service.list_cases(filter_dto)
+    total = service.count_cases(filter_dto)
     return to_result(
         {
             "items": [item.model_dump(mode="json") for item in items],
-            "pagination": {"limit": filter_dto.limit, "offset": filter_dto.offset, "returned": len(items)},
+            "pagination": {
+                "limit": filter_dto.limit,
+                "offset": filter_dto.offset,
+                "returned": len(items),
+                "total": total,
+            },
         }
     )
 

@@ -243,6 +243,11 @@ class CaseService(BaseService):
             cases = repo.list_cases(query_filter)
             return [CaseResponseDto.from_domain(c) for c in cases]
 
+    def count_cases(self, filter_dto: CaseFilterDto | None = None) -> int:
+        """Count cases matching the same filters as list_cases."""
+        with self.session_manager.session() as session:
+            return SqlAlchemyCaseRepository(session).count_cases(filter_dto or CaseFilterDto())
+
     def update_case(
         self, identifier: str, dto: CaseUpdateDto, actor: str | None = None, reason: str = ""
     ) -> CaseResponseDto:

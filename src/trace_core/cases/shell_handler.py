@@ -350,7 +350,7 @@ class CaseShellCommandHandler(BaseShellHandler):
             act, f"Action '{act}' is not valid for case commands. Type 'help' for available actions."
         )
 
-    def _deselect_case(self, service: CaseService, sub_args: list[str], ctx: ShellContext) -> None:
+    def _deselect_case(self, _service: CaseService, _sub_args: list[str], ctx: ShellContext) -> None:
         ctx.active_case = None
         console.print("[dim]Active case context cleared.[/dim]")
 

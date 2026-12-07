@@ -7,7 +7,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.context import Context
 
 from trace_core.audit.domain import AuditAction
-from trace_core.audit.dto import AuditFilterDto
+from trace_core.audit.dto import AuditFilterDto, VerifyResultDto
 from trace_core.audit.service import AuditService
 from trace_core.mcp import services
 from trace_core.mcp.constants import (
@@ -185,7 +185,12 @@ def _list(ctx: ServerContext, request: AuditListRequest) -> dict:
     return to_result(
         {
             "items": [item.model_dump(mode="json") for item in items],
-            "pagination": {"limit": request.limit, "offset": request.offset, "returned": len(items)},
+            "pagination": {
+                "limit": request.limit,
+                "offset": request.offset,
+                "returned": len(items),
+                "total": service.count_events(filter_dto),
+            },
         }
     )
 
@@ -194,8 +199,31 @@ def _get(ctx: ServerContext, seq: int) -> dict:
     return to_result(AuditService(ctx.session_manager).get_by_seq(seq).model_dump(mode="json"))
 
 
+def _verify_summary(result: VerifyResultDto) -> str:
+    if result.is_valid:
+        if not result.events_verified:
+            return "Ledger valid: no events recorded yet."
+        return f"Ledger valid: {result.events_verified} events verified (seq {result.first_seq}-{result.last_seq})."
+    at = f" at seq {result.first_mismatch_seq}" if result.first_mismatch_seq is not None else ""
+    kind = f" ({result.mismatch_type})" if result.mismatch_type else ""
+    lines = [
+        f"Ledger INVALID: verification failed{at}{kind}. {result.events_verified} events verified before the failure."
+    ]
+    if result.mismatch_type == "signature":
+        lines.append(
+            "The active signing key may not match the key that signed this record. "
+            "Run `trace audit verify` on the workstation; do not edit the ledger."
+        )
+    if result.sequence_gaps:
+        lines.append(f"Sequence gaps: {result.sequence_gaps}.")
+    return " ".join(lines)
+
+
 def _verify(ctx: ServerContext, on_progress: Callable[[int], None] | None = None) -> dict:
-    return to_result(AuditService(ctx.session_manager).verify(on_progress=on_progress).model_dump(mode="json"))
+    result = AuditService(ctx.session_manager).verify(on_progress=on_progress)
+    payload = result.model_dump(mode="json")
+    payload["summary"] = _verify_summary(result)
+    return to_result(payload)
 
 
 def _export(ctx: ServerContext, filename: str, encrypt: bool, overwrite: bool, confirm: str | None) -> dict:

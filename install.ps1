@@ -324,6 +324,23 @@ function Show-ReleaseList {
     exit $LASTEXITCODE
 }
 
+function Confirm-PurgeData {
+    if (-not [bool]$PurgeData) {
+        return
+    }
+    if ([Console]::IsInputRedirected) {
+        $confirm = Read-Host "Remove storage and config? Database server is kept. Type PURGE to confirm"
+        $accepted = $confirm -eq "PURGE"
+    } else {
+        $confirm = Read-Host "Remove storage and config? Database server is kept. Confirm y/N"
+        $accepted = $confirm -eq "y" -or $confirm -eq "Y"
+    }
+    if (-not $accepted) {
+        Write-Output "Cancelled."
+        exit 0
+    }
+}
+
 function Uninstall-TraceApp {
     param([string]$RepoRoot)
     $appDir = Join-Path $Home ".trace\app"
@@ -332,21 +349,7 @@ function Uninstall-TraceApp {
     if ($RepoRoot -and (Test-Path (Join-Path $RepoRoot ".env"))) {
         $envFile = Join-Path $RepoRoot ".env"
     }
-    if ([bool]$PurgeData) {
-        if ([Console]::IsInputRedirected) {
-            $confirm = Read-Host "Remove storage and config? Database server is kept. Type PURGE to confirm"
-            if ($confirm -ne "PURGE") {
-                Write-Output "Cancelled."
-                exit 0
-            }
-        } else {
-            $confirm = Read-Host "Remove storage and config? Database server is kept. Confirm y/N"
-            if ($confirm -ne "y" -and $confirm -ne "Y") {
-                Write-Output "Cancelled."
-                exit 0
-            }
-        }
-    }
+    Confirm-PurgeData
     Remove-TracePath -Path $shim
     if (Test-Path $appDir) {
         Remove-TracePath -Path $appDir -Recurse
