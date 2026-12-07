@@ -115,9 +115,9 @@ def check_policy(manifest, channel: str) -> None:
     from trace_core.updates.policy import is_installable, is_update_available
 
     current = get_installed_version()
-    installable, reason = is_installable(current, manifest, channel, False)
-    if not installable:
-        fail(f"a box on {current} cannot install this release: {reason}")
+    verdict = is_installable(current, manifest, channel, False)
+    if not verdict.ok:
+        fail(f"a box on {current} cannot install this release: {verdict.reason}")
     ok(f"box on {current} -> {manifest.version}: installable")
     if is_update_available(current, manifest):
         ok(f"{manifest.version} is newer than {current}, so users WILL receive it")
@@ -126,10 +126,10 @@ def check_policy(manifest, channel: str) -> None:
     floor = manifest.minimum_supported_version
     if not floor:
         return
-    blocked, why = is_installable("0.0.1", manifest, channel, False)
-    if blocked:
-        fail(f"a box below the floor {floor} is still allowed to install: {why}")
-    ok(f"boxes below {floor} stay blocked, as intended ({why})")
+    blocked = is_installable("0.0.1", manifest, channel, False)
+    if blocked.ok:
+        fail(f"a box below the floor {floor} is still allowed to install: {blocked.reason}")
+    ok(f"boxes below {floor} stay blocked, as intended ({blocked.reason})")
 
 
 def download_artifact(manifest, base: str, storage: Path) -> Path:
@@ -158,10 +158,10 @@ def download_artifact(manifest, base: str, storage: Path) -> Path:
 
 def check_artifact_signature(dest: Path, artifact) -> None:
     step("Verify the artifact (size, sha256, Ed25519)")
-    from trace_core.updates.verifier import verify_artifact
+    from trace_core.updates.verifier import verify_named_artifact
 
     try:
-        verify_artifact(dest, artifact)
+        verify_named_artifact(dest, artifact)
     except Exception as exc:
         fail(f"artifact verification refused: {exc}")
     ok(f"sha256 {artifact.sha256[:16]}... and signature valid")

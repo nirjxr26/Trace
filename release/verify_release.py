@@ -122,8 +122,8 @@ def main() -> None:
     _verify_artifact_integrity(manifest, Path.cwd())
     _verify_trust_bundle(manifest, Path.cwd())
     _sync_trusted_keys()
-    from trace_core.updates.verifier import verify_artifact as verify_one_artifact
     from trace_core.updates.verifier import verify_manifest_signature
+    from trace_core.updates.verifier import verify_named_artifact as verify_one_artifact
 
     verify_manifest_signature(manifest)
     # Selects each artifact by its own manifest key rather than asking the client-side
