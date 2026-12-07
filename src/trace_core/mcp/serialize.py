@@ -28,7 +28,9 @@ def json_safe(value: Any) -> Any:
     return value
 
 
-def encode_payload(value: Any) -> str:
+def encode_payload(value: Any, *, pretty: bool = False) -> str:
+    if pretty:
+        return json.dumps(value, ensure_ascii=False, indent=2, default=str)
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
 
 

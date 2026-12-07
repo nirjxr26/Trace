@@ -35,6 +35,12 @@ def _require_db() -> None:
         raise typer.Exit(EXIT_ERROR)
 
 
+def _applied_cell(applied_at: Any, status: str) -> str:
+    if applied_at:
+        return format_india_table_time(applied_at)
+    return "N/A" if status == "Applied" else "-"
+
+
 def _migration_table(entries: list[tuple], bp: str, term_w: int) -> tuple[list[tuple[str, dict]], list[list]]:
     """Migration columns and rows from one spec: XS keeps Ver/Name, wider adds Status/Applied."""
     specs: list[tuple[str, bool, dict, Any]] = [
@@ -62,9 +68,7 @@ def _migration_table(entries: list[tuple], bp: str, term_w: int) -> tuple[list[t
             "Applied",
             bp != "XS",
             {"style": "dim", "no_wrap": True, "max_width": 14},
-            lambda version, name, status, applied_at: (
-                format_india_table_time(applied_at) if applied_at else ("N/A" if status == "Applied" else "-")
-            ),
+            lambda version, name, status, applied_at: _applied_cell(applied_at, status),
         ),
     ]
     columns: list[tuple[str, dict]] = [(header, opts) for header, visible, opts, _ in specs if visible]

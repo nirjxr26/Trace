@@ -20,11 +20,13 @@ from trace_core.tui.theme import TRACE_THEME
 if TYPE_CHECKING:
     from trace_core.core.database.session import DatabaseSessionManager
 
+PALETTE_KEY = "Ctrl+P"
+
 TAB_HINTS: dict[str, tuple[tuple[str, str], ...]] = {
-    "cases": (("↑↓", "Navigate"), ("/", "Search"), ("Ctrl+P", "Commands"), ("q", "Quit")),
-    "devices": (("↑↓", "Navigate"), ("/", "Search"), ("Ctrl+P", "Commands"), ("q", "Quit")),
-    "audit": (("↑↓", "Navigate"), ("Enter", "Open"), ("/", "Search"), ("Ctrl+P", "Commands"), ("q", "Quit")),
-    "imaging": (("↑↓", "Operations"), ("/", "Search"), ("Ctrl+P", "Commands"), ("q", "Quit")),
+    "cases": (("↑↓", "Navigate"), ("/", "Search"), (PALETTE_KEY, "Commands"), ("q", "Quit")),
+    "devices": (("↑↓", "Navigate"), ("/", "Search"), (PALETTE_KEY, "Commands"), ("q", "Quit")),
+    "audit": (("↑↓", "Navigate"), ("Enter", "Open"), ("/", "Search"), (PALETTE_KEY, "Commands"), ("q", "Quit")),
+    "imaging": (("↑↓", "Operations"), ("/", "Search"), (PALETTE_KEY, "Commands"), ("q", "Quit")),
 }
 
 _TAB_ORDER = ("cases", "devices", "imaging", "audit")

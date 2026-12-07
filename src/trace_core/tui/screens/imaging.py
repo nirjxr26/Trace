@@ -4,6 +4,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import PurePath
 from time import monotonic
+from typing import NamedTuple
 from uuid import UUID
 
 from rich.text import Text
@@ -37,16 +38,16 @@ DETAIL_ID = "imaging-dossier"
 TABLE_COLUMNS = (("Case", 14), ("Status", 12))
 UTC_TIMESTAMP_FORMAT = "%d %b %Y, %H:%M UTC"
 BYTE_VERIFIED_REQUIRED = "Select a byte-verified image first."
+PIECE_HASHES = "Piece hashes"
 
 
 class _InspectModal(_BaseModal):
     CSS = PALETTE_CSS + PALETTE_TITLE_CSS
 
     def _head(self, title: str) -> ComposeResult:
-        with Vertical(id="palette-box"):
-            with Horizontal(id="palette-head"):
-                yield Static(title, id="status-title")
-                yield Static("esc", id="palette-esc")
+        with Vertical(id="palette-box"), Horizontal(id="palette-head"):
+            yield Static(title, id="status-title")
+            yield Static("esc", id="palette-esc")
 
 
 class PieceHashesModal(_InspectModal):
@@ -55,7 +56,7 @@ class PieceHashesModal(_InspectModal):
         self._hashes = hashes
 
     def compose(self) -> ComposeResult:
-        yield from self._head("Piece hashes")
+        yield from self._head(PIECE_HASHES)
         yield ListView(*[ListItem(Static(f"{index + 1}: {value}")) for index, value in enumerate(self._hashes)])
 
 
@@ -224,6 +225,74 @@ class ImagingProgressModal(_BaseModal):
         self.query_one("#progress-bad", Static).update(bad)
 
 
+class _Verdicts(NamedTuple):
+    acquisition: str
+    acquisition_style: str
+    integrity: str
+    integrity_style: str
+    evidence: str
+    evidence_style: str
+    evidence_class: str
+
+
+class _DossierFacts(NamedTuple):
+    piece: dict
+    encryption: dict
+    digest: str
+    readback: str
+    verified: bool
+    image_path: str
+    manifest_path: str
+    sealed: str
+    stopped: str
+    zero_filled: int
+    expected: int
+    copied: int
+
+
+def _acquisition_verdict(state: ImagingState, expected: int, copied: int, bad_regions: list[dict]) -> tuple[str, str]:
+    if state is ImagingState.PREPARING:
+        return "PREPARING", THEME_TOKENS["muted"]
+    if state is ImagingState.ACQUIRING:
+        return "ACQUIRING", THEME_HEX["blue"]
+    if state is ImagingState.VERIFYING:
+        return "VERIFYING", THEME_HEX["amber"]
+    if state is ImagingState.FAILED or state is ImagingState.QUARANTINED:
+        return "FAILED", THEME_HEX["red"]
+    if state is ImagingState.INTERRUPTED or copied < expected or bad_regions:
+        return "PARTIAL", THEME_HEX["amber"]
+    return "COMPLETE", THEME_HEX["green"]
+
+
+def _integrity_verdict(state: ImagingState, digest: str, readback: str) -> tuple[str, str]:
+    if state is ImagingState.QUARANTINED:
+        return "VERIFICATION FAILED", THEME_HEX["red"]
+    if state is ImagingState.VERIFYING:
+        return "VERIFYING", THEME_HEX["amber"]
+    if not digest or not readback or state is not ImagingState.BYTE_VERIFIED:
+        return "NOT VERIFIED", THEME_TOKENS["muted"]
+    if digest == readback:
+        return "HASH MATCH", THEME_HEX["green"]
+    return "HASH MISMATCH", THEME_HEX["red"]
+
+
+def _evidence_verdict(operation: ImagingOperation, manifest: dict[str, object]) -> tuple[str, str, str]:
+    evidence_class = str(manifest.get("evidence_class") or "")
+    if evidence_class == "HARDWARE_WRITE_BLOCK" or (
+        evidence_class != "SOFTWARE_ONLY" and operation.blocker_mode.value == "HARDWARE"
+    ):
+        return "HARDWARE VERIFIED", THEME_HEX["green"], evidence_class
+    if evidence_class == "SOFTWARE_ONLY":
+        return "SOFTWARE-ONLY", THEME_HEX["amber"], evidence_class
+    if operation.source_kind is ImagingSourceKind.FILE:
+        return "NOT APPLICABLE", THEME_TOKENS["muted"], evidence_class
+    if evidence_class == "UNVERIFIED_WRITE_PROTECTION":
+        return "UNVERIFIED", THEME_HEX["amber"], evidence_class
+    if operation.source_protection == "WRITABLE":
+        return "NOT PROTECTED", THEME_HEX["red"], evidence_class
+    return "UNKNOWN", THEME_HEX["amber"], evidence_class
+
+
 class ImagingView(TablePane[ImagingOperation]):
     BINDINGS = [
         Binding("n", "reserve", "Reserve"),
@@ -240,7 +309,7 @@ class ImagingView(TablePane[ImagingOperation]):
         Binding("ctrl+a", "toggle_advanced", "Advanced details", show=False),
         Binding("ctrl+g", "preview_progress", "Progress popup preview", show=False),
         Binding("ctrl+h", "bad_regions", "All bad regions", show=False),
-        Binding("ctrl+k", "piece_hashes", "Piece hashes", show=False),
+        Binding("ctrl+k", "piece_hashes", PIECE_HASHES, show=False),
         Binding("alt+s", "acquire_software", "Software-block acquire", show=False),
     ]
 
@@ -423,7 +492,7 @@ class ImagingView(TablePane[ImagingOperation]):
             "manifest_version": "trace-imaging-manifest-v1",
             "format": "RAW",
             "byte_integrity": "verified",
-            "tool_version": "0.6.5",
+            "tool_version": "0.6.6",
             "expected_bytes": 8_000_000_000,
             "copied_bytes": 7_812_345_678,
             "acquisition_sha256": digest,
@@ -485,18 +554,20 @@ class ImagingView(TablePane[ImagingOperation]):
                 body,
                 operation,
                 manifest,
-                piece,
-                encryption,
-                digest,
-                readback,
-                verified,
-                image_path,
-                manifest_path,
-                sealed,
-                stopped,
-                zero_filled,
-                expected,
-                copied,
+                _DossierFacts(
+                    piece,
+                    encryption,
+                    digest,
+                    readback,
+                    verified,
+                    image_path,
+                    manifest_path,
+                    sealed,
+                    stopped,
+                    zero_filled,
+                    expected,
+                    copied,
+                ),
             )
 
     @staticmethod
@@ -508,48 +579,12 @@ class ImagingView(TablePane[ImagingOperation]):
         bad_regions: list[dict],
         digest: str,
         readback: str,
-    ) -> tuple[str, str, str, str, str, str, str]:
+    ) -> _Verdicts:
         state = operation.state
-        if state is ImagingState.PREPARING:
-            acquisition, acquisition_style = "PREPARING", THEME_TOKENS["muted"]
-        elif state is ImagingState.ACQUIRING:
-            acquisition, acquisition_style = "ACQUIRING", THEME_HEX["blue"]
-        elif state is ImagingState.VERIFYING:
-            acquisition, acquisition_style = "VERIFYING", THEME_HEX["amber"]
-        elif state is ImagingState.FAILED or state is ImagingState.QUARANTINED:
-            acquisition, acquisition_style = "FAILED", THEME_HEX["red"]
-        elif state is ImagingState.INTERRUPTED or copied < expected or bad_regions:
-            acquisition, acquisition_style = "PARTIAL", THEME_HEX["amber"]
-        else:
-            acquisition, acquisition_style = "COMPLETE", THEME_HEX["green"]
-
-        if state is ImagingState.QUARANTINED:
-            integrity, integrity_style = "VERIFICATION FAILED", THEME_HEX["red"]
-        elif state is ImagingState.VERIFYING:
-            integrity, integrity_style = "VERIFYING", THEME_HEX["amber"]
-        elif not digest or not readback or state is not ImagingState.BYTE_VERIFIED:
-            integrity, integrity_style = "NOT VERIFIED", THEME_TOKENS["muted"]
-        elif digest == readback:
-            integrity, integrity_style = "HASH MATCH", THEME_HEX["green"]
-        else:
-            integrity, integrity_style = "HASH MISMATCH", THEME_HEX["red"]
-
-        evidence_class = str(manifest.get("evidence_class") or "")
-        if evidence_class == "HARDWARE_WRITE_BLOCK" or (
-            evidence_class != "SOFTWARE_ONLY" and operation.blocker_mode.value == "HARDWARE"
-        ):
-            evidence, evidence_style = "HARDWARE VERIFIED", THEME_HEX["green"]
-        elif evidence_class == "SOFTWARE_ONLY":
-            evidence, evidence_style = "SOFTWARE-ONLY", THEME_HEX["amber"]
-        elif operation.source_kind is ImagingSourceKind.FILE:
-            evidence, evidence_style = "NOT APPLICABLE", THEME_TOKENS["muted"]
-        elif evidence_class == "UNVERIFIED_WRITE_PROTECTION":
-            evidence, evidence_style = "UNVERIFIED", THEME_HEX["amber"]
-        elif operation.source_protection == "WRITABLE":
-            evidence, evidence_style = "NOT PROTECTED", THEME_HEX["red"]
-        else:
-            evidence, evidence_style = "UNKNOWN", THEME_HEX["amber"]
-        return (
+        acquisition, acquisition_style = _acquisition_verdict(state, expected, copied, bad_regions)
+        integrity, integrity_style = _integrity_verdict(state, digest, readback)
+        evidence, evidence_style, evidence_class = _evidence_verdict(operation, manifest)
+        return _Verdicts(
             acquisition,
             acquisition_style,
             integrity,
@@ -740,28 +775,11 @@ class ImagingView(TablePane[ImagingOperation]):
             if not primary or status != "Not present":
                 kv_row(body, name, status, LABEL_LG)
 
-    def _dossier_advanced(
-        self,
-        body: Text,
-        operation: ImagingOperation,
-        manifest: dict[str, object],
-        piece: dict,
-        encryption: dict,
-        digest: str,
-        readback: str,
-        verified: bool,
-        image_path: str,
-        manifest_path: str,
-        sealed: str,
-        stopped: str,
-        zero_filled: int,
-        expected: int,
-        copied: int,
-    ) -> None:
-        section_head(body, "ADVANCED DETAILS")
+    def _advanced_integrity(self, body: Text, facts: _DossierFacts) -> None:
+        piece = facts.piece
         section_head(body, "Integrity & verification")
-        kv_row(body, "Acquisition SHA-256", digest, LABEL_LG)
-        kv_row(body, "Read-back SHA-256", readback, LABEL_LG)
+        kv_row(body, "Acquisition SHA-256", facts.digest, LABEL_LG)
+        kv_row(body, "Read-back SHA-256", facts.readback, LABEL_LG)
         kv_row(
             body,
             "Verification scope",
@@ -769,29 +787,35 @@ class ImagingView(TablePane[ImagingOperation]):
             LABEL_LG,
         )
         kv_row(body, "Verification method", "Saved image read-back", LABEL_LG)
-        kv_row(body, "Verified at", stopped, LABEL_LG)
+        kv_row(body, "Verified at", facts.stopped, LABEL_LG)
         kv_row(body, "Piece size", f"{int(piece.get('chunk_size', 0)):,} bytes" if piece else "", LABEL_LG)
         kv_row(body, "Piece count", str(piece.get("count", "")) if piece else "", LABEL_LG)
         hashes = piece.get("hashes")
         count = len(hashes) if isinstance(hashes, list) else 0
-        kv_row(body, "Piece hashes", f"Recorded ({count:,})  Ctrl+K", LABEL_LG)
+        kv_row(body, PIECE_HASHES, f"Recorded ({count:,})  Ctrl+K", LABEL_LG)
 
+    def _advanced_acquisition(
+        self, body: Text, operation: ImagingOperation, manifest: dict[str, object], facts: _DossierFacts
+    ) -> None:
+        if operation.failure_category:
+            reason = format_enum_label(operation.failure_category.value)
+        elif facts.copied < facts.expected:
+            reason = "Acquisition limit reached"
+        else:
+            reason = ""
         section_head(body, "Acquisition metadata")
         kv_row(body, "Acquisition ID", str(operation.id), LABEL_LG)
         kv_row(body, "Format", str(manifest.get("format", "RAW")), LABEL_LG)
         kv_row(body, "Acquisition scope", "image extent / source capacity", LABEL_LG)
-        kv_row(body, "Source bytes read", f"{copied - zero_filled:,} bytes", LABEL_LG)
-        kv_row(body, "Image bytes written", f"{copied:,} bytes", LABEL_LG)
-        kv_row(body, "Unacquired bytes", f"{expected - copied:,} bytes", LABEL_LG)
-        kv_row(body, "Zero-filled bytes", f"{zero_filled:,} bytes", LABEL_LG)
-        reason = (
-            format_enum_label(operation.failure_category.value)
-            if operation.failure_category
-            else ("Acquisition limit reached" if copied < expected else "")
-        )
+        kv_row(body, "Source bytes read", f"{facts.copied - facts.zero_filled:,} bytes", LABEL_LG)
+        kv_row(body, "Image bytes written", f"{facts.copied:,} bytes", LABEL_LG)
+        kv_row(body, "Unacquired bytes", f"{facts.expected - facts.copied:,} bytes", LABEL_LG)
+        kv_row(body, "Zero-filled bytes", f"{facts.zero_filled:,} bytes", LABEL_LG)
         kv_row(body, "Termination reason", reason, LABEL_LG)
         kv_row(body, "Tool version", str(manifest.get("tool_version", "")), LABEL_LG)
 
+    def _advanced_manifest(self, body: Text, manifest: dict[str, object], facts: _DossierFacts) -> None:
+        encryption = facts.encryption
         section_head(body, "Manifest & encryption")
         kv_row(body, "Manifest version", str(manifest.get("manifest_version", "")), LABEL_LG)
         kv_row(body, "Manifest created", str(manifest.get("created_at", "")), LABEL_LG)
@@ -805,10 +829,11 @@ class ImagingView(TablePane[ImagingOperation]):
             f"{int(encryption.get('sealed_size_bytes', 0)):,} bytes" if encryption else "",
             LABEL_LG,
         )
-        kv_row(body, "Image path", image_path, LABEL_LG)
-        kv_row(body, "Manifest path", manifest_path, LABEL_LG)
-        kv_row(body, "Sealed path", sealed, LABEL_LG)
+        kv_row(body, "Image path", facts.image_path, LABEL_LG)
+        kv_row(body, "Manifest path", facts.manifest_path, LABEL_LG)
+        kv_row(body, "Sealed path", facts.sealed, LABEL_LG)
 
+    def _advanced_diagnostics(self, body: Text, operation: ImagingOperation, manifest: dict[str, object]) -> None:
         section_head(body, "Diagnostics & audit")
         kv_row(body, "Source kind", operation.source_kind.value if operation.source_kind else "", LABEL_LG)
         kv_row(body, "Adapter", operation.source_adapter or "", LABEL_LG)
@@ -826,6 +851,19 @@ class ImagingView(TablePane[ImagingOperation]):
         kv_row(body, "Blocker mode", str(manifest.get("blocker_mode") or operation.blocker_mode.value), LABEL_LG)
         kv_row(body, "Evidence class", str(manifest.get("evidence_class") or "UNCLASSIFIED"), LABEL_LG)
         kv_row(body, "Audit references", "Acquisition events in Audit tab", LABEL_LG)
+
+    def _dossier_advanced(
+        self,
+        body: Text,
+        operation: ImagingOperation,
+        manifest: dict[str, object],
+        facts: _DossierFacts,
+    ) -> None:
+        section_head(body, "ADVANCED DETAILS")
+        self._advanced_integrity(body, facts)
+        self._advanced_acquisition(body, operation, manifest, facts)
+        self._advanced_manifest(body, manifest, facts)
+        self._advanced_diagnostics(body, operation, manifest)
 
     def _manifest_for_render(self, operation: ImagingOperation) -> dict[str, object]:
         try:

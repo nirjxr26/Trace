@@ -26,6 +26,7 @@ esac
 
 PHASE_SOURCE="source"
 PHASE_DEPENDENCIES="dependencies"
+PHASE_UNINSTALL="uninstall"
 TRACE_HOME="${HOME}/.trace"
 TRACE_INSTALL_LOG="${TRACE_HOME}/install.log"
 TRACE_DISPLAY_VERSION=""
@@ -166,27 +167,31 @@ trace_success() {
 }
 
 trace_check_ref() {
-  case "$1" in
+  trace_ref="$1"
+  case "$trace_ref" in
     ''|'-'*|*'..'*)
-      printf "Invalid ref '%s'.\n" "$1" >&2
+      printf "Invalid ref '%s'.\n" "$trace_ref" >&2
       exit 2
       ;;
+    *) ;;
   esac
 }
 
 trace_encode_ref() {
-  printf '%s' "$1" | od -An -v -tx1 | tr -d ' \n' | sed 's/../%&/g'
+  trace_ref="$1"
+  printf '%s' "$trace_ref" | od -An -v -tx1 | tr -d ' \n' | sed 's/../%&/g'
 }
 
 trace_sha256_file() {
+  trace_file="$1"
   if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | cut -d' ' -f1
+    sha256sum "$trace_file" | cut -d' ' -f1
   elif command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$1" | cut -d' ' -f1
+    shasum -a 256 "$trace_file" | cut -d' ' -f1
   else
     for TRACE_PY_FALLBACK in python3 python; do
       if command -v "$TRACE_PY_FALLBACK" >/dev/null 2>&1; then
-        "$TRACE_PY_FALLBACK" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$1"
+        "$TRACE_PY_FALLBACK" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$trace_file"
         return
       fi
     done
@@ -243,6 +248,7 @@ trace_list_versions() {
         printf "Invalid selection.\n" >&2
         exit 1
         ;;
+      *) ;;
     esac
     TRACE_SEL="$(printf "%s\n" "$TRACE_TAGS" | sed -n "${TRACE_PICK}p")"
     if [ -z "$TRACE_SEL" ]; then
@@ -284,19 +290,19 @@ trace_do_uninstall() {
       exit 1
     fi
   fi
-  rm -f "$TRACE_SHIM" 2>>"$TRACE_INSTALL_LOG" || trace_fail "uninstall"
+  rm -f "$TRACE_SHIM" 2>>"$TRACE_INSTALL_LOG" || trace_fail "$PHASE_UNINSTALL"
   if [ -d "$TRACE_APP_DIR" ]; then
-    rm -rf "$TRACE_APP_DIR" 2>>"$TRACE_INSTALL_LOG" || trace_fail "uninstall"
+    rm -rf "$TRACE_APP_DIR" 2>>"$TRACE_INSTALL_LOG" || trace_fail "$PHASE_UNINSTALL"
   fi
   if [ -n "$TRACE_ENV_FILE" ]; then
-    rm -f "$TRACE_ENV_FILE" 2>>"$TRACE_INSTALL_LOG" || trace_fail "uninstall"
+    rm -f "$TRACE_ENV_FILE" 2>>"$TRACE_INSTALL_LOG" || trace_fail "$PHASE_UNINSTALL"
   fi
   if [ -f "${HOME}/.trace/app/.env" ]; then
-    rm -f "${HOME}/.trace/app/.env" 2>>"$TRACE_INSTALL_LOG" || trace_fail "uninstall"
+    rm -f "${HOME}/.trace/app/.env" 2>>"$TRACE_INSTALL_LOG" || trace_fail "$PHASE_UNINSTALL"
   fi
   if [ "$TRACE_PURGE_DATA" = "1" ]; then
-    rm -rf "${HOME}/.trace/trust" 2>>"$TRACE_INSTALL_LOG" || trace_fail "uninstall"
-    rm -rf "${HOME}/.trace/storage" 2>>"$TRACE_INSTALL_LOG" || trace_fail "uninstall"
+    rm -rf "${HOME}/.trace/trust" 2>>"$TRACE_INSTALL_LOG" || trace_fail "$PHASE_UNINSTALL"
+    rm -rf "${HOME}/.trace/storage" 2>>"$TRACE_INSTALL_LOG" || trace_fail "$PHASE_UNINSTALL"
     printf "Removed launcher, app, config, trust, storage.\n"
     printf "Kept: PostgreSQL server. To drop data run: DROP DATABASE trace;\n"
   else

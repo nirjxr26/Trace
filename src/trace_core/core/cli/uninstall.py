@@ -43,7 +43,7 @@ def _clear_readonly_and_retry(
     exc: BaseException,
 ) -> None:
     if not isinstance(exc, PermissionError):
-        raise
+        raise exc
     _make_writable(path)
     func(path)
 

@@ -16,6 +16,7 @@ from trace_core.core.errors import (
     ValidationError,
 )
 from trace_core.devices.domain import DeviceEnumerationError, DeviceError
+from trace_core.mcp.formatting import format_tool_text
 from trace_core.updates.errors import UpdateError, UpdateInProgressError, UpdateNotAvailableError
 
 
@@ -44,15 +45,15 @@ def _safe_message(exc: Exception) -> str:
     return "The operation was refused. No further details are available."
 
 
-def _audit_tamper_message(exc: Exception) -> str:
+def _audit_tamper_message(_exc: Exception) -> str:
     return "Ledger verification failed. Run `trace audit verify` for details on this workstation."
 
 
-def _db_unavailable_message(exc: Exception) -> str:
+def _db_unavailable_message(_exc: Exception) -> str:
     return "The database could not be reached."
 
 
-def _internal_message(exc: Exception) -> str:
+def _internal_message(_exc: Exception) -> str:
     return "An unexpected error occurred."
 
 
@@ -99,15 +100,19 @@ def is_error_exception(exc: Exception) -> bool:
     return not isinstance(exc, UpdateNotAvailableError)
 
 
-def result(payload: dict[str, Any], *, is_error: bool = False) -> CallToolResult:
+def result(payload: dict[str, Any], *, tool: str | None = None, is_error: bool = False) -> CallToolResult:
     from trace_core.mcp.serialize import encode_payload
 
     return CallToolResult(
-        content=[TextContent(type="text", text=encode_payload(payload))],
+        content=[
+            TextContent(
+                type="text", text=format_tool_text(tool, payload) if tool else encode_payload(payload, pretty=True)
+            )
+        ],
         structured_content=payload,
         is_error=is_error,
     )
 
 
-def failure(exc: Exception, correlation_id: str) -> CallToolResult:
-    return result(map_error(exc, correlation_id), is_error=is_error_exception(exc))
+def failure(exc: Exception, correlation_id: str, *, tool: str | None = None) -> CallToolResult:
+    return result(map_error(exc, correlation_id), tool=tool, is_error=is_error_exception(exc))

@@ -449,7 +449,7 @@ def test_installer_logs_and_env_files_are_private() -> None:
 def test_shell_uninstall_never_swallows_a_deletion_failure() -> None:
     body = _shell_function_body("trace_do_uninstall")
     assert "|| true" not in body
-    assert body.count('|| trace_fail "uninstall"') >= 5
+    assert body.count('|| trace_fail "$PHASE_UNINSTALL"') >= 5
 
 
 def test_shell_rollback_restore_failure_is_reported() -> None:

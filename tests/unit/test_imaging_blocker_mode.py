@@ -81,7 +81,7 @@ def test_blocker_mode_defaults_to_none() -> None:
         piecewise=ImagingPiecewise(chunk_size=1024, count=0),
         created_at=now_utc(),
         finished_at=now_utc(),
-        tool_version="0.6.5",
+        tool_version="0.6.6",
         evidence_class="FIXTURE",
     )
     assert operation.blocker_mode is BlockerMode.NONE
@@ -117,8 +117,9 @@ def test_resume_with_mismatched_blocker_mode_is_refused(monkeypatch: pytest.Monk
         "manifest.json",
     )
     monkeypatch.setattr("trace_core.imaging.service.read_checkpoint", lambda path: {"blocker_mode": "HARDWARE"})
+    source = _os_source()
     with pytest.raises(ImagingSourceUnavailableError):
-        ImagingService._require_blocker_mode_match(_os_source(), paths)
+        ImagingService._require_blocker_mode_match(source, paths)
     monkeypatch.setattr("trace_core.imaging.service.read_checkpoint", lambda path: None)
     ImagingService._require_blocker_mode_match(_os_source(), paths)
 
