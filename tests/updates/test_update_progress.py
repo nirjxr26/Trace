@@ -274,7 +274,8 @@ def test_the_spinner_names_the_product_and_target_and_holds_still_across_stages(
     display.on_stage(Stage.INSTALL, StageStatus.ACTIVE)
     second = _rendered(display)
     assert "Installing Trace v0.2.4" in first
-    assert first == second
+    # The spinner frame animates on a timer; the line after it must hold still.
+    assert first.split(" ", 1)[1] == second.split(" ", 1)[1]
     for label in ("Downloading", "Verifying", "Finishing setup"):
         assert label not in first, f"{label} leaked into the live line"
     display.close()
