@@ -88,9 +88,9 @@ def test_install_still_works_when_the_pointer_is_fine(monkeypatch, signed_releas
 
     monkeypatch.setattr(checker, "pointer_version", lambda: ("1.0.0", None))
     _v, manifest_path, art_path, _ = signed_release()
-    manifest, _target, current, _entry = load_update(str(manifest_path), str(art_path))
-    assert current == "1.0.0", current
-    assert manifest is not None
+    plan = load_update(str(manifest_path), str(art_path))
+    assert plan.current == "1.0.0", plan.current
+    assert plan.manifest is not None
 
 
 def test_the_check_card_says_the_version_is_unknown(monkeypatch) -> None:

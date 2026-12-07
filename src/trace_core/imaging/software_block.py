@@ -1,6 +1,8 @@
 import platform
+from enum import StrEnum
 from pathlib import Path
 
+from trace_core.devices.linux import _read as _read_text
 from trace_core.imaging.domain import (
     ImagingSourceUnavailableError,
     ImagingSourceUnsupportedError,
@@ -11,11 +13,10 @@ _UDEV_DIRS = (Path("/etc/udev/rules.d"), Path("/run/udev/rules.d"), Path("/usr/l
 _SETRO_MARKERS = ("blockdev --setro", "wrtblk", "blkroset")
 
 
-def _read_text(path: Path) -> str | None:
-    try:
-        return path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
+class AutoState(StrEnum):
+    ENABLED = "ENABLED"
+    DISABLED = "DISABLED"
+    UNKNOWN = "UNKNOWN"
 
 
 def _fstab_auto_enabled(fstab: str) -> bool:
@@ -35,7 +36,7 @@ def _fstab_auto_enabled(fstab: str) -> bool:
     return False
 
 
-def _systemd_automount_state() -> str:
+def _systemd_automount_state() -> AutoState:
     for directory in (
         Path("/etc/systemd/system"),
         Path("/usr/lib/systemd/system"),
@@ -44,44 +45,44 @@ def _systemd_automount_state() -> str:
         automount_units = tuple(directory.glob("*.automount"))
         mount_units = tuple(directory.glob("*.mount"))
         if automount_units:
-            return "ENABLED"
+            return AutoState.ENABLED
         for unit in mount_units:
             body = _read_text(unit)
             if body is None:
-                return "UNKNOWN"
+                return AutoState.UNKNOWN
             if "x-systemd.automount" in body:
-                return "ENABLED"
-    return "DISABLED"
+                return AutoState.ENABLED
+    return AutoState.DISABLED
 
 
-def _automount_state() -> str:
+def _automount_state() -> AutoState:
     fstab = _read_text(Path("/etc/fstab"))
     if fstab is None:
-        return "UNKNOWN"
+        return AutoState.UNKNOWN
     if _fstab_auto_enabled(fstab):
-        return "ENABLED"
+        return AutoState.ENABLED
     mounts = _read_text(Path("/proc/self/mounts"))
     if mounts is None:
-        return "UNKNOWN"
+        return AutoState.UNKNOWN
     for raw in mounts.splitlines():
         fields = raw.split()
         if len(fields) > 2 and fields[2] == "autofs":
-            return "ENABLED"
+            return AutoState.ENABLED
     return _systemd_automount_state()
 
 
-def _mdadm_auto_state(text: str) -> str:
+def _mdadm_auto_state(text: str) -> AutoState:
     disabled = False
     for raw in text.splitlines():
         fields = raw.strip().split("#", 1)[0].split()
         if fields and fields[0].upper() == "AUTO":
             if [value.lower() for value in fields[1:]] != ["none"]:
-                return "ENABLED"
+                return AutoState.ENABLED
             disabled = True
-    return "DISABLED" if disabled else "UNKNOWN"
+    return AutoState.DISABLED if disabled else AutoState.UNKNOWN
 
 
-def _lvm_auto_state(text: str) -> str:
+def _lvm_auto_state(text: str) -> AutoState:
     found = False
     for raw in text.splitlines():
         line = raw.strip()
@@ -89,35 +90,35 @@ def _lvm_auto_state(text: str) -> str:
             continue
         found = True
         if "[]" not in line:
-            return "ENABLED"
-    return "DISABLED" if found else "ENABLED"
+            return AutoState.ENABLED
+    return AutoState.DISABLED if found else AutoState.ENABLED
 
 
-def _live_raid_state() -> str:
+def _live_raid_state() -> AutoState:
     mdstat = _read_text(Path("/proc/mdstat"))
     if mdstat is None:
-        return "UNKNOWN"
+        return AutoState.UNKNOWN
     for raw in mdstat.splitlines():
         if raw.lstrip().startswith("md") and "[" in raw:
-            return "ENABLED"
+            return AutoState.ENABLED
     try:
         if any(entry.name != "control" for entry in Path("/dev/mapper").iterdir()):
-            return "ENABLED"
+            return AutoState.ENABLED
     except OSError:
-        return "UNKNOWN"
-    return "DISABLED"
+        return AutoState.UNKNOWN
+    return AutoState.DISABLED
 
 
-def _raid_lvm_state() -> str:
+def _raid_lvm_state() -> AutoState:
     mdadm = _read_text(Path("/etc/mdadm/mdadm.conf"))
     lvm = _read_text(Path("/etc/lvm/lvm.conf"))
     if mdadm is None or lvm is None:
-        return "UNKNOWN"
+        return AutoState.UNKNOWN
     md_state = _mdadm_auto_state(mdadm)
-    if md_state != "DISABLED":
+    if md_state != AutoState.DISABLED:
         return md_state
     lvm_state = _lvm_auto_state(lvm)
-    if lvm_state != "DISABLED":
+    if lvm_state != AutoState.DISABLED:
         return lvm_state
     return _live_raid_state()
 
@@ -235,25 +236,35 @@ def preflight_software_write_block(node: str) -> SoftwareWriteBlock:
     udev = _udev_rules()
     mounted = _mounted(node)
     read_only = _block_device_read_only(node)
-    if automount != "DISABLED":
+    refusals = (
+        (
+            automount,
+            automount != AutoState.DISABLED,
+            "Automount preflight is unknown or enabled; software write blocking refused.",
+        ),
+        (
+            raid_lvm,
+            raid_lvm != AutoState.DISABLED,
+            "RAID/LVM auto-activation preflight is unknown or enabled; software write blocking refused.",
+        ),
+        (udev, not udev, "No kernel write-block udev rule was found; software write blocking refused."),
+        (
+            mounted,
+            mounted is None or mounted,
+            "The source mount state could not be cleared; software write blocking refused.",
+        ),
+        (
+            read_only,
+            read_only is not True,
+            "The whole block device is not kernel read-only; software write blocking refused.",
+        ),
+    )
+    for _, refused, message in refusals:
+        if refused:
+            raise ImagingSourceUnavailableError(message)
+    if mounted is None or read_only is None:
         raise ImagingSourceUnavailableError(
-            "Automount preflight is unknown or enabled; software write blocking refused."
-        )
-    if raid_lvm != "DISABLED":
-        raise ImagingSourceUnavailableError(
-            "RAID/LVM auto-activation preflight is unknown or enabled; software write blocking refused."
-        )
-    if not udev:
-        raise ImagingSourceUnavailableError(
-            "No kernel write-block udev rule was found; software write blocking refused."
-        )
-    if mounted is None or mounted:
-        raise ImagingSourceUnavailableError(
-            "The source mount state could not be cleared; software write blocking refused."
-        )
-    if read_only is not True:
-        raise ImagingSourceUnavailableError(
-            "The whole block device is not kernel read-only; software write blocking refused."
+            "The source state could not be determined; software write blocking refused."
         )
     return SoftwareWriteBlock(
         kernel_version=kernel,

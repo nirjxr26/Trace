@@ -3,12 +3,28 @@ from mcp.types import ToolAnnotations
 
 from trace_core.mcp.server import ServerContext
 
-READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)
-OPEN_WORLD_READ = ToolAnnotations(
-    read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=True
-)
-WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False)
-DESTRUCTIVE = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=False, open_world_hint=False)
+_ANNOTATION_SPECS: dict[str, tuple[bool, bool, bool, bool]] = {
+    "READ_ONLY": (True, False, True, False),
+    "OPEN_WORLD_READ": (True, False, True, True),
+    "WRITE": (False, False, False, False),
+    "DESTRUCTIVE": (False, True, False, False),
+}
+
+
+def _annotation(name: str) -> ToolAnnotations:
+    read_only, destructive, idempotent, open_world = _ANNOTATION_SPECS[name]
+    return ToolAnnotations(
+        read_only_hint=read_only,
+        destructive_hint=destructive,
+        idempotent_hint=idempotent,
+        open_world_hint=open_world,
+    )
+
+
+READ_ONLY = _annotation("READ_ONLY")
+OPEN_WORLD_READ = _annotation("OPEN_WORLD_READ")
+WRITE = _annotation("WRITE")
+DESTRUCTIVE = _annotation("DESTRUCTIVE")
 
 
 def register_all(server: MCPServer, ctx: ServerContext) -> None:

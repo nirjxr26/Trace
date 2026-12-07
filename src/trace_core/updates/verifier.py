@@ -44,7 +44,7 @@ def verify_artifact_content(path: Path, artifact: ManifestArtifact) -> None:
     verify_artifact_signature_file(path, artifact.signature, artifact.signing_key_id)
 
 
-def verify_artifact(path: Path, artifact: ManifestArtifact) -> None:
+def verify_named_artifact(path: Path, artifact: ManifestArtifact) -> None:
     assert_safe_filename(artifact.filename)
     if path.name != artifact.filename:
         raise UpdateVerificationError(f"filename mismatch: {path.name} != {artifact.filename}")
@@ -67,4 +67,4 @@ def resolve_artifact(manifest: ReleaseManifest, artifact_path: Path) -> Manifest
 
 def verify_manifest(manifest: ReleaseManifest, artifact_path: Path) -> None:
     verify_manifest_signature(manifest)
-    verify_artifact(artifact_path, resolve_artifact(manifest, artifact_path))
+    verify_named_artifact(artifact_path, resolve_artifact(manifest, artifact_path))

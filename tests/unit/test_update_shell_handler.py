@@ -55,7 +55,7 @@ def test_an_unknown_action_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_completions_offer_only_update_flags() -> None:
     handler = UpdateShellCommandHandler()
     assert handler.get_completions("update ", None) == ["check", "install"]
-    assert handler.get_completions("update check --", None) == ["--output", "--manifest"]
+    assert handler.get_completions("update check --", None) == ["--output"]
     assert handler.get_completions("update check -o", None) == ["-o"]
     assert handler.get_completions("update install --y", None) == ["--yes"]
     assert handler.get_completions("case ", None) == []

@@ -28,14 +28,17 @@ def coerce_utc(dt: datetime | None) -> datetime | None:
     return dt.astimezone(UTC)
 
 
-def _coerce_utc_required(dt: datetime) -> datetime:
+def coerce_utc_required(dt: datetime) -> datetime:
     """coerce_utc narrowed to a non-None argument, for type-checked non-optional callers."""
     return coerce_utc(dt)
 
 
 def canonical_ts(dt: datetime) -> str:
     """UTC Zulu string single source for hashing, export, and anchors."""
-    return _coerce_utc_required(dt).isoformat().replace("+00:00", "Z")
+    return coerce_utc_required(dt).isoformat().replace("+00:00", "Z")
+
+
+_coerce_utc_required = coerce_utc_required
 
 
 def parse_trailing_seq(value: str) -> int | None:

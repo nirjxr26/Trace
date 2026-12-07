@@ -53,7 +53,7 @@ def test_stage_mapping_covers_all_states():
         UpdateState.FAILED,
     ):
         assert stage_from_state(state) is None
-    assert tuple(STAGE_ORDER) == (Stage.VERIFY, Stage.DOWNLOAD, Stage.INSTALL, Stage.HEALTH)
+    assert tuple(STAGE_ORDER) == (Stage.DOWNLOAD, Stage.VERIFY, Stage.INSTALL, Stage.HEALTH)
 
 
 def test_format_speed_guards():

@@ -1,3 +1,4 @@
+import threading
 from pathlib import Path
 
 from trace_core.core import keyid
@@ -5,6 +6,7 @@ from trace_core.core.fs import check_contained, ensure_dir
 from trace_core.core.settings import settings
 
 _TRUST_ROOT_CACHE: tuple[str, Path] | None = None
+_TRUST_ROOT_LOCK = threading.Lock()
 
 KEY_PREFIX = keyid.KEY_PREFIX
 
@@ -28,11 +30,13 @@ def _key_suffix(key_id: str) -> str:
 def trust_root() -> Path:
     global _TRUST_ROOT_CACHE
     storage_root = str(Path(settings.storage_root))
-    if _TRUST_ROOT_CACHE is not None and _TRUST_ROOT_CACHE[0] == storage_root and _TRUST_ROOT_CACHE[1].exists():
-        return _TRUST_ROOT_CACHE[1]
-    root = ensure_dir(Path(settings.storage_root).parent / "trust" / "releases")
-    _TRUST_ROOT_CACHE = (storage_root, root)
-    return root
+    with _TRUST_ROOT_LOCK:
+        cached = _TRUST_ROOT_CACHE
+        if cached is not None and cached[0] == storage_root and cached[1].exists():
+            return cached[1]
+        root = ensure_dir(Path(settings.storage_root).parent / "trust" / "releases")
+        _TRUST_ROOT_CACHE = (storage_root, root)
+        return root
 
 
 def _contained_key_path(key_id: str, relative: Path, what: str) -> Path:

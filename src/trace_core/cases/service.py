@@ -10,6 +10,7 @@ from trace_core.cases.domain import (
     Case,
     CaseStatus,
     TransitionError,
+    changed_fields,
     normalise_optional,
     require_no_active_imaging,
     tracked_snapshot,
@@ -31,7 +32,7 @@ from trace_core.core.errors import (
     ValidationError,
 )
 from trace_core.core.operators import require_admin, require_mutator
-from trace_core.core.service import BaseService
+from trace_core.core.service import BaseService, UnitOfWork
 
 
 class CaseError(ApplicationError):
@@ -71,13 +72,17 @@ class InvalidCaseStateError(StateTransitionError, CaseError):
         super().__init__(current_state="", target_state="", reason=message)
 
 
-def _resolve_actor(actor: str | None, fallback: str = "system") -> str:
+def as_invalid_state(exc: Exception) -> InvalidCaseStateError:
+    return InvalidCaseStateError(str(exc))
+
+
+def claimed_actor(actor: str | None, fallback: str = "system") -> str:
     """Resolve the claimed display name kept in case metadata, defaulting to fallback or system."""
     cleaned = strip_controls(actor).strip() if actor else ""
     return cleaned or strip_controls(fallback).strip() or "system"
 
 
-def _os_actor() -> str:
+def ledger_actor() -> str:
     """Accountable OS identity (user@host) recorded as the ledger actor for case mutations."""
     from trace_core.core.operators import current_identity
 
@@ -118,6 +123,15 @@ def _audit_hook(
     return _hook
 
 
+def _emit(
+    uow: UnitOfWork,
+    build: Callable[[], tuple[Any, Any, dict[str, Any], Any]],
+    actor: str,
+    claimed: str | None = None,
+) -> None:
+    uow.before_commit(_audit_hook(build, actor, claimed))
+
+
 def _close_audit_hook(updated: Any, examiner: str, claimed: str | None, pinned: dict[str, Any]):  # type: ignore[no-untyped-def]
     """Ledger entry for the close, written inside the mutation's own transaction."""
     from trace_core.audit.builder import for_case_closed
@@ -126,7 +140,7 @@ def _close_audit_hook(updated: Any, examiner: str, claimed: str | None, pinned: 
         dto = _record_audit(
             s,
             for_case_closed(updated.number, updated.id, updated.closure_reason or "", examiner),
-            _os_actor(),
+            ledger_actor(),
             claimed=claimed,
         )
         if dto is None or dto.seq is None:
@@ -185,18 +199,17 @@ class CaseService(BaseService):
 
                 from trace_core.audit.builder import for_case_created
 
-                uow.before_commit(
-                    _audit_hook(
-                        lambda: for_case_created(
-                            created.number,
-                            created.id,
-                            created.title,
-                            created.lead_examiner,
-                            number_source="manual" if dto.number else "auto",
-                        ),
-                        _os_actor(),
-                        claimed=actor,
-                    )
+                _emit(
+                    uow,
+                    lambda: for_case_created(
+                        created.number,
+                        created.id,
+                        created.title,
+                        created.lead_examiner,
+                        number_source="manual" if dto.number else "auto",
+                    ),
+                    ledger_actor(),
+                    claimed=actor,
                 )
                 return CaseResponseDto.from_domain(created)
             except IntegrityError as e:
@@ -227,15 +240,7 @@ class CaseService(BaseService):
         query_filter = filter_dto or CaseFilterDto()
         with self.session_manager.session() as session:
             repo = SqlAlchemyCaseRepository(session)
-            cases = repo.list_cases(
-                status=query_filter.status,
-                search=query_filter.search,
-                include_deleted=query_filter.include_deleted,
-                limit=query_filter.limit,
-                offset=query_filter.offset,
-                recent=query_filter.recent,
-                deleted_only=query_filter.deleted_only,
-            )
+            cases = repo.list_cases(query_filter)
             return [CaseResponseDto.from_domain(c) for c in cases]
 
     def update_case(
@@ -254,48 +259,39 @@ class CaseService(BaseService):
                     f"Cannot update closed case '{identifier}'. Closed cases are permanently sealed."
                 )
 
-            # snapshot before for 5W1H diff
             before = tracked_snapshot(case)
-            changed: list[str] = []
-            if dto.title is not None and dto.title != case.title:
-                changed.append("title")
-                case.title = dto.title
-            if dto.lead_examiner is not None and dto.lead_examiner != case.lead_examiner:
-                changed.append("lead_examiner")
-                case.lead_examiner = dto.lead_examiner
+            after = tracked_snapshot(case)
+            if dto.title is not None:
+                after["title"] = dto.title
+            if dto.lead_examiner is not None:
+                after["lead_examiner"] = dto.lead_examiner
             # None and "" both mean "empty": comparing (and storing) the
             # normalized form keeps no-op edits from minting audit noise.
-            if dto.description is not None and normalise_optional(dto.description) != normalise_optional(
-                case.description
-            ):
-                changed.append("description")
-                case.description = normalise_optional(dto.description)
-            if dto.notes is not None and normalise_optional(dto.notes) != normalise_optional(case.notes):
-                changed.append("notes")
-                case.notes = normalise_optional(dto.notes)
+            if dto.description is not None:
+                after["description"] = normalise_optional(dto.description)
+            if dto.notes is not None:
+                after["notes"] = normalise_optional(dto.notes)
             if dto.tags is not None:
                 # The domain lowercases tags on validation; comparing the raw DTO list
                 # against the normalised entity value minted phantom "tags" diffs
                 # (e.g. --tags USB on a case holding usb) with before == after.
-                normalised_tags = sorted({t.strip().lower() for t in dto.tags if t.strip()})
-                if normalised_tags != sorted(set(case.tags)):
-                    changed.append("tags")
-                    case.tags = list(normalised_tags)
+                after["tags"] = sorted({t.strip().lower() for t in dto.tags if t.strip()})
 
+            changed = changed_fields(before, after)
             if not changed:
                 return CaseResponseDto.from_domain(case)
 
-            after = tracked_snapshot(case)
+            for name in changed:
+                setattr(case, name, after[name])
             updated = repo.update(case)
 
             from trace_core.audit.builder import for_case_updated
 
-            uow.before_commit(
-                _audit_hook(
-                    lambda: for_case_updated(updated.number, updated.id, changed, before, after, reason=reason),
-                    _os_actor(),
-                    claimed=actor,
-                )
+            _emit(
+                uow,
+                lambda: for_case_updated(updated.number, updated.id, changed, before, after, reason=reason),
+                ledger_actor(),
+                claimed=actor,
             )
             return CaseResponseDto.from_domain(updated)
 
@@ -319,7 +315,7 @@ class CaseService(BaseService):
             try:
                 transition_case(case, target)
             except TransitionError as e:
-                raise InvalidCaseStateError(str(e)) from e
+                raise as_invalid_state(e) from e
 
             updated = repo.update(case)
             after = {"status": updated.status.value}
@@ -327,14 +323,13 @@ class CaseService(BaseService):
             from trace_core.audit.builder import for_case_updated
 
             command = f"case review {updated.number}" + (" --resume" if resume else "")
-            uow.before_commit(
-                _audit_hook(
-                    lambda: for_case_updated(
-                        updated.number, updated.id, ["status"], before, after, reason=reason, command=command
-                    ),
-                    _os_actor(),
-                    claimed=actor,
-                )
+            _emit(
+                uow,
+                lambda: for_case_updated(
+                    updated.number, updated.id, ["status"], before, after, reason=reason, command=command
+                ),
+                ledger_actor(),
+                claimed=actor,
             )
             return CaseResponseDto.from_domain(updated)
 
@@ -347,16 +342,7 @@ class CaseService(BaseService):
         with self.transaction() as uow:
             require_mutator(uow.session, action="close cases")
             repo = SqlAlchemyCaseRepository(uow.session)
-            candidate = _require_case(repo, identifier)
-            case = repo.lock_for_imaging(candidate.id)
-            if case is None:
-                raise CaseNotFoundError(identifier)
-            from trace_core.imaging.repository import SqlAlchemyImagingRepository
-
-            try:
-                require_no_active_imaging(SqlAlchemyImagingRepository(uow.session).has_blocking_operation(case.id))
-            except InvariantViolationError as exc:
-                raise InvalidCaseStateError(str(exc)) from exc
+            case = self._locked_case(uow, repo, identifier)
 
             if case.is_deleted:
                 raise InvalidCaseStateError(f"Cannot close soft-deleted or archived case '{identifier}'.")
@@ -364,11 +350,11 @@ class CaseService(BaseService):
             if case.status == CaseStatus.CLOSED:
                 raise InvalidCaseStateError(f"Case '{identifier}' is already permanently closed.")
 
-            examiner = closed_by.strip() or _resolve_actor(actor, case.lead_examiner)
+            examiner = closed_by.strip() or claimed_actor(actor, case.lead_examiner)
             try:
                 transition_case(case, CaseStatus.CLOSED, reason=reason, closed_by=examiner)
             except TransitionError as e:
-                raise InvalidCaseStateError(str(e)) from e
+                raise as_invalid_state(e) from e
 
             updated = repo.update(case)
             pinned: dict[str, Any] = {}
@@ -377,6 +363,19 @@ class CaseService(BaseService):
             uow.before_commit(_close_anchor_hook(updated, pinned))
             uow.on_commit(self._publish_anchor)
             return CaseResponseDto.from_domain(updated)
+
+    def _locked_case(self, uow: UnitOfWork, repo: SqlAlchemyCaseRepository, identifier: str) -> Case:
+        candidate = _require_case(repo, identifier)
+        case = repo.lock_for_imaging(candidate.id)
+        if case is None:
+            raise CaseNotFoundError(identifier)
+        from trace_core.imaging.repository import SqlAlchemyImagingRepository
+
+        try:
+            require_no_active_imaging(SqlAlchemyImagingRepository(uow.session).has_blocking_operation(case.id))
+        except InvariantViolationError as exc:
+            raise as_invalid_state(exc) from exc
+        return case
 
     def _publish_anchor(self) -> None:
         try:
@@ -397,17 +396,8 @@ class CaseService(BaseService):
         with self.transaction() as uow:
             require_mutator(uow.session, action="archive cases")
             repo = SqlAlchemyCaseRepository(uow.session)
-            candidate = _require_case(repo, identifier)
-            case = repo.lock_for_imaging(candidate.id)
-            if case is None:
-                raise CaseNotFoundError(identifier)
-            from trace_core.imaging.repository import SqlAlchemyImagingRepository
-
-            try:
-                require_no_active_imaging(SqlAlchemyImagingRepository(uow.session).has_blocking_operation(case.id))
-            except InvariantViolationError as exc:
-                raise InvalidCaseStateError(str(exc)) from exc
-            resolved_actor = _resolve_actor(actor, case.lead_examiner)
+            case = self._locked_case(uow, repo, identifier)
+            resolved_actor = claimed_actor(actor, case.lead_examiner)
 
             if not purge and case.is_deleted:
                 raise InvalidCaseStateError(f"Case '{identifier}' is already archived/deleted.")
@@ -424,24 +414,22 @@ class CaseService(BaseService):
 
                 from trace_core.audit.builder import for_case_purged
 
-                uow.before_commit(
-                    _audit_hook(
-                        lambda: for_case_purged(purged_number, purged_id),
-                        _os_actor(),
-                        claimed=actor,
-                    )
+                _emit(
+                    uow,
+                    lambda: for_case_purged(purged_number, purged_id),
+                    ledger_actor(),
+                    claimed=actor,
                 )
                 return result
             result = repo.soft_delete(case.id, expected_version=case.version, archived_by=resolved_actor)
 
             from trace_core.audit.builder import for_case_archived
 
-            uow.before_commit(
-                _audit_hook(
-                    lambda: for_case_archived(case.number, case.id),
-                    _os_actor(),
-                    claimed=actor,
-                )
+            _emit(
+                uow,
+                lambda: for_case_archived(case.number, case.id),
+                ledger_actor(),
+                claimed=actor,
             )
             return result
 
@@ -461,11 +449,10 @@ class CaseService(BaseService):
 
             from trace_core.audit.builder import for_case_restored
 
-            uow.before_commit(
-                _audit_hook(
-                    lambda: for_case_restored(restored.number, restored.id),
-                    _os_actor(),
-                    claimed=actor,
-                )
+            _emit(
+                uow,
+                lambda: for_case_restored(restored.number, restored.id),
+                ledger_actor(),
+                claimed=actor,
             )
             return CaseResponseDto.from_domain(restored)

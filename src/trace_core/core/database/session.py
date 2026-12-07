@@ -75,6 +75,15 @@ class DatabaseSessionManager:
         self._instance_key = uuid.uuid4().hex[:12]
 
     @property
+    def url(self) -> str:
+        return self._url
+
+    @property
+    def identity(self) -> str:
+        """Credential-free URL plus the per-instance key. Safe as a cache key."""
+        return f"{sanitized_db_identity(self._url)}|{self._instance_key}"
+
+    @property
     def engine(self) -> Engine:
         if self._engine is None:
             self._engine = create_db_engine(self._url)
@@ -274,12 +283,10 @@ def db_identity(manager: DatabaseSessionManager | None = None) -> str:
     import hashlib
 
     try:
-        url = manager._url if manager is not None else settings.database_url
-        clean = sanitized_db_identity(url)
-        nonce = getattr(manager, "_instance_key", "") if manager is not None else ""
-    except Exception:
-        clean, nonce = "unknown", ""
-    return hashlib.sha256(f"{clean}|{nonce}".encode()).hexdigest()[:16]
+        identity = manager.identity if manager is not None else f"{sanitized_db_identity(settings.database_url)}|"
+    except (AttributeError, TypeError):
+        identity = "unknown"
+    return hashlib.sha256(identity.encode()).hexdigest()[:16]
 
 
 def get_db(ctx: Any | None) -> DatabaseSessionManager:  # type: ignore[no-untyped-def]
@@ -296,7 +303,7 @@ def get_db(ctx: Any | None) -> DatabaseSessionManager:  # type: ignore[no-untype
         mgr = getattr(getattr(ctx, "service", None), "session_manager", None)
         if mgr is not None:
             return mgr  # type: ignore[no-any-return]
-    except Exception:
+    except AttributeError:
         pass
     from trace_core.core import service as core_service
 

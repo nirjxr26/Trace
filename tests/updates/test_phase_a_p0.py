@@ -64,13 +64,13 @@ def test_strict_key_import_rejects_trailing_garbage(release_keys):
 
 def test_ipv6_loopback_with_port_allowed():
     from trace_core.updates.errors import UpdateError
-    from trace_core.updates.sources import _validate_manifest_url
+    from trace_core.updates.sources import _validate_https_url
 
-    _validate_manifest_url("http://[::1]:8000/stable.json")
-    _validate_manifest_url("http://localhost:8000/stable.json")
-    _validate_manifest_url("https://updates.example.com/stable.json")
+    _validate_https_url("http://[::1]:8000/stable.json")
+    _validate_https_url("http://localhost:8000/stable.json")
+    _validate_https_url("https://updates.example.com/stable.json")
     with pytest.raises(UpdateError):
-        _validate_manifest_url("http://updates.example.com/stable.json")
+        _validate_https_url("http://updates.example.com/stable.json")
 
 
 def test_trust_path_traversal_rejected(temp_storage_root):

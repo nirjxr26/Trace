@@ -69,7 +69,7 @@ def test_case_converts_non_utc_timezone_to_canonical_utc() -> None:
 
 def test_case_validation_rejects_open_with_closed_at() -> None:
     now = datetime.now(UTC)
-    with pytest.raises(ValueError, match="An OPEN case cannot have a closed_at timestamp"):
+    with pytest.raises(ValueError, match="A case in OPEN cannot have a closed_at timestamp"):
         Case(
             number="2026-CR-0005",
             title="Invalid Open",
@@ -107,7 +107,7 @@ def test_case_identity_immutability() -> None:
 
 
 def test_case_validation_rejects_open_with_closure_details() -> None:
-    with pytest.raises(ValueError, match="An OPEN case cannot have a closure_reason"):
+    with pytest.raises(ValueError, match="A case in OPEN cannot have a closure_reason"):
         Case(
             number="2026-CR-0008",
             title="Invalid Open",
@@ -116,7 +116,7 @@ def test_case_validation_rejects_open_with_closure_details() -> None:
             closure_reason="Premature reason",
         )
 
-    with pytest.raises(ValueError, match="An OPEN case cannot have a closed_by examiner"):
+    with pytest.raises(ValueError, match="A case in OPEN cannot have a closed_by examiner"):
         Case(
             number="2026-CR-0009",
             title="Invalid Open",

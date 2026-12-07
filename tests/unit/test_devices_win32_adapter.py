@@ -9,7 +9,7 @@ from typing import cast
 
 import pytest
 
-from trace_core.devices import file_device, linux, synthetic, win32
+from trace_core.devices import _subprocess, file_device, linux, synthetic, win32
 from trace_core.devices._subprocess import HelperFailure
 from trace_core.devices.domain import DeviceGoneError, DeviceInfo, DeviceKind, UnknownCause, WpVerdict
 from trace_core.devices.service import DeviceService
@@ -404,10 +404,10 @@ def test_inspect_closes_its_handle(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_smartctl_type_comes_only_from_a_closed_map(monkeypatch: pytest.MonkeyPatch) -> None:
     """[D20] the `-d` value is never built from serial or model bytes."""
     adapter = win32.Win32Device()
-    monkeypatch.setattr(win32, "smartctl_readiness", lambda: None)
+    monkeypatch.setattr(_subprocess, "smartctl_readiness", lambda: None)
     seen: list[list[str]] = []
     monkeypatch.setattr(
-        win32,
+        _subprocess,
         "run_capped",
         lambda argv, **k: _record_and_return(
             seen, argv, json.dumps({"smartctl": {"exit_status": 0}, "wwn": {"naa": 1}}).encode()
@@ -440,24 +440,24 @@ def test_smartctl_type_comes_only_from_a_closed_map(monkeypatch: pytest.MonkeyPa
 def test_enrichment_degrades_to_native_with_a_named_cause(
     monkeypatch: pytest.MonkeyPatch, cause: UnknownCause, payload: bytes | None
 ) -> None:
-    monkeypatch.setattr(win32, "smartctl_readiness", lambda: None)
+    monkeypatch.setattr(_subprocess, "smartctl_readiness", lambda: None)
     if payload is None:
 
         def _fail(argv, **k):
             raise HelperFailure(cause, "nope")
 
-        monkeypatch.setattr(win32, "run_capped", _fail)
+        monkeypatch.setattr(_subprocess, "run_capped", _fail)
     else:
-        monkeypatch.setattr(win32, "run_capped", lambda argv, **k: payload)
+        monkeypatch.setattr(_subprocess, "run_capped", lambda argv, **k: payload)
     assert win32.Win32Device()._enrich(0, win32.DeviceInterface.SATA)[0] is cause
 
 
 def test_smartctl_device_type_never_reaches_the_node_unvalidated(monkeypatch: pytest.MonkeyPatch) -> None:
     """[D20], [D21] the node is an argv element, never interpolated into a shell string."""
-    monkeypatch.setattr(win32, "smartctl_readiness", lambda: None)
+    monkeypatch.setattr(_subprocess, "smartctl_readiness", lambda: None)
     seen: list[list[str]] = []
     monkeypatch.setattr(
-        win32,
+        _subprocess,
         "run_capped",
         lambda argv, **k: _record_and_return(seen, argv, json.dumps({"smartctl": {"exit_status": 0}}).encode()),
     )
@@ -475,9 +475,9 @@ def test_evidence_shape_is_identical_across_all_three_adapters(monkeypatch: pyte
 
     lin = linux.LinuxDevice()
     monkeypatch.setattr(lin, "_exists", lambda name: True)
-    monkeypatch.setattr(lin, "_exclusive_open", lambda path: True)
+    monkeypatch.setattr(lin, "_exclusive_open", lambda path: linux.ProbeOutcome(value=True))
     monkeypatch.setattr(linux, "read_sysfs_ro", lambda name: True)
-    monkeypatch.setattr(lin, "_blkroget", lambda path: True)
+    monkeypatch.setattr(lin, "_blkroget", lambda path: linux.ProbeOutcome(value=True))
     linux_gate = lin.verify(
         DeviceInfo(node="/dev/sda", kind=DeviceKind.OS, requires_real_hardware_opt_in=True, size_bytes=128)
     )

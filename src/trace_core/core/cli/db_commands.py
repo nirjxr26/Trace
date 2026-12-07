@@ -1,6 +1,9 @@
 """Typer CLI commands for database management and migrations."""
 
+from typing import Any
+
 import typer
+from rich.text import Text
 
 from trace_core.core.cli.error_handler import capture_cli_errors
 from trace_core.core.cli.exit_codes import EXIT_ERROR
@@ -12,7 +15,9 @@ from trace_core.core.ui.renderers import (
     console,
     create_key_value_grid,
     fit_text,
+    format_india_table_time,
     kv_width,
+    render_minimalist_table,
     render_success,
     table_padding,
 )
@@ -30,47 +35,47 @@ def _require_db() -> None:
         raise typer.Exit(EXIT_ERROR)
 
 
-def _migration_table_columns(bp: str, term_w: int) -> list[tuple[str, dict]]:
-    """Migration columns: XS keeps Ver/Name, wider adds Status/Applied."""
-    columns: list[tuple[str, dict]] = [
-        ("Ver", {"style": "bold", "no_wrap": True, "max_width": 5}),
-        ("Name", {"overflow": "ellipsis", "max_width": max(16, term_w - 50)}),
+def _migration_table(entries: list[tuple], bp: str, term_w: int) -> tuple[list[tuple[str, dict]], list[list]]:
+    """Migration columns and rows from one spec: XS keeps Ver/Name, wider adds Status/Applied."""
+    specs: list[tuple[str, bool, dict, Any]] = [
+        (
+            "Ver",
+            True,
+            {"style": "bold", "no_wrap": True, "max_width": 5},
+            lambda version, name, status, applied_at: str(version),
+        ),
+        (
+            "Name",
+            True,
+            {"overflow": "ellipsis", "max_width": max(16, term_w - 50)},
+            lambda version, name, status, applied_at: name,
+        ),
+        (
+            "Status",
+            bp != "XS",
+            {"no_wrap": True, "max_width": 10},
+            lambda version, name, status, applied_at: (
+                Text("Applied", style="green") if status == "Applied" else Text("Pending", style="yellow")
+            ),
+        ),
+        (
+            "Applied",
+            bp != "XS",
+            {"style": "dim", "no_wrap": True, "max_width": 14},
+            lambda version, name, status, applied_at: (
+                format_india_table_time(applied_at) if applied_at else ("N/A" if status == "Applied" else "-")
+            ),
+        ),
     ]
-    if bp != "XS":
-        columns += [
-            ("Status", {"no_wrap": True, "max_width": 10}),
-            ("Applied", {"style": "dim", "no_wrap": True, "max_width": 14}),
-        ]
-    return columns
-
-
-def _migration_table_rows(entries: list[tuple], bp: str) -> list[list]:
-    """Migration rows from shared entries. XS keeps Ver/Name only."""
-    from rich.text import Text
-
-    from trace_core.core.ui.renderers import format_india_table_time
-
-    rows: list[list] = []
-    for version, name, status, applied_at in entries:
-        row = [str(version), name]
-        if bp != "XS":
-            if status == "Applied":
-                row += [
-                    Text("Applied", style="green"),
-                    format_india_table_time(applied_at) if applied_at else "N/A",
-                ]
-            else:
-                row += [Text("Pending", style="yellow"), "-"]
-        rows.append(row)
-    return rows
+    columns: list[tuple[str, dict]] = [(header, opts) for header, visible, opts, _ in specs if visible]
+    rows = [[cell(*entry) for _, visible, _, cell in specs if visible] for entry in entries]
+    return columns, rows
 
 
 @db_app.command("status")
 def db_status() -> None:
     """Check database connection and show migration / table status."""
     with capture_cli_errors("Database Health Check Failed"):
-        from rich.text import Text
-
         snap = fetch_db_snapshot(db_manager)
         is_healthy, message, masked_url = snap.healthy, snap.message, snap.masked_url
 
@@ -104,12 +109,11 @@ def db_status() -> None:
             tables_str = fit_text(tables_str, max(20, term_w - 12))
         console.print("\n[bold]Tables:[/bold] " + (tables_str if tables else "[dim]None[/dim]"))
 
-        from trace_core.core.ui.renderers import render_minimalist_table
-
+        columns, rows = _migration_table(migration_entries(applied, pending), bp, term_w)
         render_minimalist_table(
             "Schema Migrations",
-            _migration_table_columns(bp, term_w),
-            _migration_table_rows(migration_entries(applied, pending), bp),
+            columns,
+            rows,
             empty_message="No migrations recorded.",
         )
 

@@ -9,21 +9,22 @@ from typing import Any
 
 from rich.markup import escape
 
+from trace_core.core.formatting import format_bytes
 from trace_core.core.ui.renderers import (
     console,
     render_minimalist_table,
     render_output,
     render_section_title,
 )
-from trace_core.core.ui.theme import THEME_HEX, THEME_TOKENS
+from trace_core.core.ui.theme import THEME_TOKENS
 from trace_core.devices.domain import WpVerdict
 from trace_core.devices.dto import DeviceInfoDto, FingerprintDto, InspectionDto, ObservationDto, WpCheckDto
 from trace_core.devices.service import short_id
 
-VERDICT_STYLES: dict[str, tuple[str, str]] = {
-    WpVerdict.READ_ONLY.value: ("READ ONLY", THEME_TOKENS["status_closed"]),
-    WpVerdict.WRITABLE.value: ("WRITABLE", THEME_TOKENS["status_archived"]),
-    WpVerdict.UNKNOWN.value: ("UNKNOWN", THEME_TOKENS["status_review"]),
+VERDICT_STYLES: dict[WpVerdict, tuple[str, str]] = {
+    WpVerdict.READ_ONLY: ("READ ONLY", THEME_TOKENS["status_closed"]),
+    WpVerdict.WRITABLE: ("WRITABLE", THEME_TOKENS["status_archived"]),
+    WpVerdict.UNKNOWN: ("UNKNOWN", THEME_TOKENS["status_review"]),
 }
 
 
@@ -62,23 +63,13 @@ def readable_model(model: str) -> str:
     return text.strip(" _-,") or model
 
 
-def format_bytes(value: int | None) -> str:
-    if value is None:
-        return "-"
-    size = float(value)
-    for unit in ("B", "KB", "MB", "GB", "TB"):
-        if size < 1024:
-            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
-        size /= 1024
-    return f"{size:.1f} PB"
-
-
-def verdict_style(verdict: str) -> tuple[str, str]:
+def verdict_style(verdict: WpVerdict | str) -> tuple[str, str]:
     """Label and style for a write-protection verdict. An unmapped value is never guessed."""
-    return VERDICT_STYLES.get(
-        verdict,
-        (verdict.replace("_", " ").upper(), THEME_TOKENS["value"]),
-    )
+    try:
+        known = verdict if isinstance(verdict, WpVerdict) else WpVerdict(verdict)
+    except ValueError:
+        return str(verdict).replace("_", " ").upper(), THEME_TOKENS["value"]
+    return VERDICT_STYLES[known]
 
 
 def render_devices(devices: list[DeviceInfoDto], output: str = "table") -> None:
@@ -188,10 +179,9 @@ def render_gate(check: WpCheckDto, output: str = "table") -> None:
 
 
 def _gate_card(check: WpCheckDto) -> None:
-    label, style = verdict_style(check.verdict.value)
-    colour = THEME_HEX["red"] if check.verdict is WpVerdict.WRITABLE else THEME_HEX["amber"]
+    label, style = verdict_style(check.verdict)
     console.print("")
-    console.print(f"  [{style}]Write protection:[/] [{colour}]{label}[/{colour}]")
+    console.print(f"  [{style}]Write protection:[/] [{style}]{label}[/{style}]")
     if check.unknown_cause:
         console.print(f"  [{THEME_TOKENS['muted']}]Cause:[/] {escape(check.unknown_cause)}")
     console.print("")

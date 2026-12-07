@@ -3,7 +3,7 @@ import json
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ResourceError
 
-from trace_core.mcp.errors import map_error
+from trace_core.mcp.errors import ToolFailure, map_error
 from trace_core.mcp.server import ServerContext, Span, instrumented
 
 _AUDIT_RESOURCE_LIMIT = 50
@@ -21,7 +21,15 @@ def _resource(ctx: ServerContext, name: str, operation):  # type: ignore[no-unty
         raise ResourceError(f"{mapped['code']}: {mapped['message']} [{span.correlation_id}]") from None
 
 
+def _audit_seq(seq: str) -> int:
+    try:
+        return int(seq)
+    except ValueError:
+        raise ToolFailure("VALIDATION", "seq must be an integer.") from None
+
+
 def register(server: MCPServer, ctx: ServerContext) -> None:
+    from trace_core.mcp.tools.audit import AuditListRequest
     from trace_core.mcp.tools.audit import _get as audit_get
     from trace_core.mcp.tools.audit import _list as audit_list
     from trace_core.mcp.tools.cases import _get as case_get
@@ -38,27 +46,16 @@ def register(server: MCPServer, ctx: ServerContext) -> None:
 
     @server.resource("trace://cases/{number}/audit", name="Case audit events", mime_type="application/json")
     def case_audit(number: str) -> str:
-        return _resource(
-            ctx,
-            f"trace://cases/{number}/audit",
-            lambda: audit_list(
-                ctx,
-                number,
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                "summary",
-                _AUDIT_RESOURCE_LIMIT,
-                _AUDIT_RESOURCE_OFFSET,
-            ),
+        request = AuditListRequest(
+            case_number=number,
+            limit=_AUDIT_RESOURCE_LIMIT,
+            offset=_AUDIT_RESOURCE_OFFSET,
         )
+        return _resource(ctx, f"trace://cases/{number}/audit", lambda: audit_list(ctx, request))
 
     @server.resource("trace://audit/{seq}", name="Audit event", mime_type="application/json")
     def audit_event(seq: str) -> str:
-        return _resource(ctx, f"trace://audit/{seq}", lambda: audit_get(ctx, int(seq)))
+        return _resource(ctx, f"trace://audit/{seq}", lambda: audit_get(ctx, _audit_seq(seq)))
 
     @server.resource("trace://devices/{serial}/history", name="Device history", mime_type="application/json")
     def history(serial: str) -> str:

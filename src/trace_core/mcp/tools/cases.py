@@ -1,7 +1,4 @@
-from typing import Annotated
-
 from mcp.server import MCPServer
-from pydantic import Field
 
 from trace_core.cases.domain import CaseStatus
 from trace_core.cases.dto import CaseCreateDto, CaseFilterDto, CaseUpdateDto
@@ -23,22 +20,31 @@ from trace_core.mcp.schemas import (
     CaseDeleteArgs,
     CaseReviewArgs,
     CaseUpdateArgs,
+    Description,
+    Identifier,
+    Limit,
+    NameText,
+    Notes,
+    Offset,
+    Reason,
+    RequiredReason,
+    Search,
+    ShortText,
+    Tags,
     checked,
 )
 from trace_core.mcp.serialize import to_result
 from trace_core.mcp.server import ServerContext, execute, mcp_tool
 from trace_core.mcp.tools import DESTRUCTIVE, READ_ONLY, WRITE
 
-Limit = Annotated[int, Field(ge=1, le=200)]
-Offset = Annotated[int, Field(ge=0)]
-Identifier = Annotated[str, Field(min_length=1, max_length=200)]
-ShortText = Annotated[str | None, Field(max_length=255)]
-Search = Annotated[str | None, Field(max_length=200)]
-Reason = Annotated[str, Field(max_length=2000)]
-Tags = Annotated[list[str] | None, Field(max_length=50)]
-
 
 def register(server: MCPServer, ctx: ServerContext) -> None:
+    _register_reads(server, ctx)
+    _register_mutations(server, ctx)
+    _register_lifecycle(server, ctx)
+
+
+def _register_reads(server: MCPServer, ctx: ServerContext) -> None:
     @mcp_tool(server, TOOL_CASE_GET, annotations=READ_ONLY, description="Get one case by number or UUID.")
     def trace_case_get(identifier: Identifier) -> dict:
         return execute(ctx, TOOL_CASE_GET, lambda: _get(ctx, identifier))
@@ -59,13 +65,15 @@ def register(server: MCPServer, ctx: ServerContext) -> None:
             lambda: _list(ctx, status, search, include_deleted, deleted_only, recent, limit, offset),
         )
 
+
+def _register_mutations(server: MCPServer, ctx: ServerContext) -> None:
     @mcp_tool(server, TOOL_CASE_CREATE, annotations=WRITE, description="Create a case. Number is optional.")
     def trace_case_create(
-        title: Identifier,
-        lead_examiner: Identifier,
+        title: NameText,
+        lead_examiner: NameText,
         number: ShortText = None,
-        description: Annotated[str | None, Field(max_length=10000)] = None,
-        notes: Annotated[str | None, Field(max_length=50000)] = None,
+        description: Description = None,
+        notes: Notes = None,
         tags: Tags = None,
         confirm: ShortText = None,
     ) -> dict:
@@ -78,10 +86,10 @@ def register(server: MCPServer, ctx: ServerContext) -> None:
     @mcp_tool(server, TOOL_CASE_UPDATE, annotations=WRITE, description="Update mutable fields of an open case.")
     def trace_case_update(
         identifier: Identifier,
-        title: ShortText = None,
-        lead_examiner: ShortText = None,
-        description: Annotated[str | None, Field(max_length=10000)] = None,
-        notes: Annotated[str | None, Field(max_length=50000)] = None,
+        title: NameText | None = None,
+        lead_examiner: NameText | None = None,
+        description: Description = None,
+        notes: Notes = None,
         tags: Tags = None,
         reason: Reason = "",
     ) -> dict:
@@ -95,15 +103,15 @@ def register(server: MCPServer, ctx: ServerContext) -> None:
     def trace_case_review(identifier: Identifier, resume: bool = False, reason: Reason = "") -> dict:
         return execute(ctx, TOOL_CASE_REVIEW, lambda: _review(ctx, identifier, resume, reason))
 
+
+def _register_lifecycle(server: MCPServer, ctx: ServerContext) -> None:
     @mcp_tool(
         server,
         TOOL_CASE_CLOSE,
         annotations=DESTRUCTIVE,
         description="Permanently seal a case. Confirm by repeating the case identifier.",
     )
-    def trace_case_close(
-        identifier: Identifier, reason: Annotated[str, Field(min_length=1, max_length=2000)], confirm: Identifier
-    ) -> dict:
+    def trace_case_close(identifier: Identifier, reason: RequiredReason, confirm: Identifier) -> dict:
         return execute(ctx, TOOL_CASE_CLOSE, lambda: _close(ctx, identifier, reason, confirm))
 
     @mcp_tool(
@@ -189,14 +197,7 @@ def _create(
             "confirm": confirm,
         },
     )
-    dto = CaseCreateDto(
-        title=args.title,
-        lead_examiner=args.lead_examiner,
-        number=args.number,
-        description=args.description,
-        notes=args.notes,
-        tags=args.tags,
-    )
+    dto = CaseCreateDto(**args.model_dump(include=set(CaseCreateDto.model_fields)))
     created = CaseService(ctx.session_manager).create_case(dto)
     return to_result(created.model_dump(mode="json"))
 
@@ -211,7 +212,7 @@ def _update(
     tags: list[str] | None,
     reason: str,
 ) -> dict:
-    checked(
+    args = checked(
         CaseUpdateArgs,
         {
             "identifier": identifier,
@@ -223,13 +224,7 @@ def _update(
             "reason": reason,
         },
     )
-    dto = CaseUpdateDto(
-        title=title,
-        lead_examiner=lead_examiner,
-        description=description,
-        notes=notes,
-        tags=tags,
-    )
+    dto = CaseUpdateDto(**args.model_dump(include=set(CaseUpdateDto.model_fields)))
     updated = CaseService(ctx.session_manager).update_case(identifier, dto, reason=reason)
     return to_result(updated.model_dump(mode="json"))
 

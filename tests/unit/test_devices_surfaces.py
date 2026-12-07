@@ -148,7 +148,9 @@ def test_writable_verdict_style_is_not_the_same_as_read_only() -> None:
     writable = renderers.verdict_style("WRITABLE")
     unknown = renderers.verdict_style("UNKNOWN")
     assert len({read_only[1], writable[1], unknown[1]}) == 3
-    assert writable[1] == renderers.VERDICT_STYLES["WRITABLE"][1]
+    from trace_core.devices.domain import WpVerdict
+
+    assert writable[1] == renderers.VERDICT_STYLES[WpVerdict.WRITABLE][1]
 
 
 def test_an_unmapped_verdict_is_labelled_not_guessed() -> None:

@@ -1,5 +1,7 @@
 """Command palette + key map overlay. Fuzzy engine reused from core completion."""
 
+from typing import Literal, NamedTuple
+
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -13,6 +15,12 @@ from trace_core.tui.forms import _BaseModal
 
 _CONFIRM_HINT = "y/N confirm"
 PALETTE_LIST_SELECTOR = "#palette-list"
+
+
+class _PaletteRow(NamedTuple):
+    kind: Literal["group", "command", "empty"]
+    value: str
+
 
 COMMANDS: list[tuple[str, str, str]] = [
     # (command id, label, hint)
@@ -123,6 +131,10 @@ PALETTE_CSS = """
     .cmd-key { width: auto; min-width: 4; text-align: right; color: $muted; }
     """
 
+PALETTE_TITLE_CSS = """
+    #status-title { width: 1fr; color: $accent; padding-left: 1; }
+    """
+
 
 class PaletteModal(_BaseModal, ModalScreen[str | None]):
     """Fuzzy command search. Enter runs, Esc backs out."""
@@ -152,7 +164,7 @@ class PaletteModal(_BaseModal, ModalScreen[str | None]):
         search.cursor_blink = False
         search.focus()
 
-    def _search_rows(self, query: str, scoped: list[str]) -> list[tuple[str, str]]:
+    def _search_rows(self, query: str, scoped: list[str]) -> list[_PaletteRow]:
         candidates: list[tuple[str, str]] = []
         for command in scoped:
             label, hint = _BY_ID[command]
@@ -160,25 +172,26 @@ class PaletteModal(_BaseModal, ModalScreen[str | None]):
             candidates.append((f"{command} {label} {hint} {key} {group}", command))
         matches = [command for _, command in filter_completions(candidates, query, limit=12)]
         if not matches:
-            return [("head", f'No commands match "{query}"')]
-        rows: list[tuple[str, str]] = [("head", "Results")]
-        rows.extend(("cmd", command) for command in matches)
-        return rows
+            return [_PaletteRow("empty", f'No commands match "{query}"')]
+        return [
+            _PaletteRow("group", "Results"),
+            *(_PaletteRow("command", command) for command in matches),
+        ]
 
-    def _append_rows(self, view: ListView, rows: list[tuple[str, str]]) -> None:
-        for kind, value in rows:
-            if kind == "head":
-                view.append(ListItem(Static(value, classes="group-label"), disabled=True, classes="group-head"))
+    def _append_rows(self, view: ListView, rows: list[_PaletteRow]) -> None:
+        for row in rows:
+            if row.kind != "command":
+                view.append(ListItem(Static(row.value, classes="group-label"), disabled=True, classes="group-head"))
                 continue
-            label = _BY_ID[value][0]
+            label = _BY_ID[row.value][0]
             view.append(
                 ListItem(
                     Horizontal(
                         Static(label, classes="cmd-label"),
-                        Static(shortcut_label(value), classes="cmd-key"),
+                        Static(shortcut_label(row.value), classes="cmd-key"),
                         classes="cmd-columns",
                     ),
-                    id=value,
+                    id=row.value,
                     classes="cmd-row",
                 )
             )
@@ -188,10 +201,12 @@ class PaletteModal(_BaseModal, ModalScreen[str | None]):
         if query:
             rows = self._search_rows(query, [*scoped, "app-status"])
         else:
-            rows = [("head", "In this tab")]
-            rows.extend(("cmd", command) for command in scoped)
-            rows.append(("head", "Settings"))
-            rows.append(("cmd", "app-status"))
+            rows = [
+                _PaletteRow("group", "In this tab"),
+                *(_PaletteRow("command", command) for command in scoped),
+                _PaletteRow("group", "Settings"),
+                _PaletteRow("command", "app-status"),
+            ]
         view = self.query_one(PALETTE_LIST_SELECTOR, ListView)
         await view.clear()
         self._append_rows(view, rows)

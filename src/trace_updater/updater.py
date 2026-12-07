@@ -3,9 +3,11 @@ import json
 import os
 import re
 import shutil
-import time
+from collections.abc import Callable
+from functools import wraps
 from pathlib import Path
 
+from trace_core.core.clock import now_utc
 from trace_core.core.fs import atomic_write_lines, check_contained, ensure_dir, fsync_dir, read_json_record
 from trace_core.updates.errors import UpdateVerificationError
 from trace_core.updates.lock import update_lock
@@ -13,6 +15,15 @@ from trace_core.updates.lock import update_lock
 MAX_PARTIAL_RESUME_BYTES = 100 * 1024 * 1024
 RETENTION_STAGING_DAYS = 7
 RETENTION_BACKUPS = 3
+
+
+def _update_locked[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
+    @wraps(fn)
+    def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+        with update_lock():
+            return fn(*args, **kwargs)
+
+    return wrapper
 
 
 def releases_root(base: str | Path) -> Path:
@@ -67,23 +78,13 @@ def _read_binding(staging_dir: Path, name: str) -> dict | None:
     return read_json_record(_binding_path(staging_dir, name), root=staging_dir)
 
 
+@_update_locked
 def stage_artifact(
     src: Path,
     staging_dir: Path,
     expected_sha256: str | None = None,
     binding: dict | None = None,
 ) -> Path:
-    with update_lock():
-        return _stage_artifact_locked(src, staging_dir, expected_sha256, binding)
-
-
-def _stage_artifact_locked(
-    src: Path,
-    staging_dir: Path,
-    expected_sha256: str | None,
-    binding: dict | None,
-) -> Path:
-
     ensure_dir(staging_dir)
     dst = check_contained(staging_dir / src.name, staging_dir)
     tmp = check_contained(staging_dir / f"{src.name}.partial", staging_dir)
@@ -93,26 +94,48 @@ def _stage_artifact_locked(
     return staged_path
 
 
+def _resume_offset(src: Path, staging_dir: Path, tmp: Path, expected_sha256: str | None, binding: dict | None) -> int:
+    if not tmp.exists():
+        return 0
+    prior = _read_binding(staging_dir, src.name)
+    # Resume only when binding matches; large partials restart to bound disk use.
+    if (
+        prior is None
+        or binding is None
+        or prior.get("transaction_id") != binding.get("transaction_id")
+        or prior.get("release_id") != binding.get("release_id")
+        or prior.get("expected_sha256") != expected_sha256
+        or prior.get("expected_size") != src.stat().st_size
+        or tmp.stat().st_size > MAX_PARTIAL_RESUME_BYTES
+    ):
+        tmp.unlink(missing_ok=True)
+        _binding_path(staging_dir, src.name).unlink(missing_ok=True)
+        return 0
+    return tmp.stat().st_size
+
+
+def _hash_prefix(path: Path, digest: "hashlib._Hash") -> None:
+    with path.open("rb") as existing:
+        for chunk in iter(lambda: existing.read(1 << 20), b""):
+            digest.update(chunk)
+
+
+def _copy_from(src: Path, tmp: Path, offset: int, digest: "hashlib._Hash") -> None:
+    with src.open("rb") as fin:
+        fin.seek(offset)
+        with tmp.open("ab" if offset else "wb") as fout:
+            while True:
+                chunk = fin.read(1 << 20)
+                if not chunk:
+                    break
+                fout.write(chunk)
+                digest.update(chunk)
+
+
 def _stage_copy(
     src: Path, staging_dir: Path, dst: Path, tmp: Path, expected_sha256: str | None, binding: dict | None
 ) -> Path:
-    offset = 0
-    if tmp.exists():
-        prior = _read_binding(staging_dir, src.name)
-        # Resume only when binding matches; large partials restart to bound disk use.
-        if (
-            prior is None
-            or binding is None
-            or prior.get("transaction_id") != binding.get("transaction_id")
-            or prior.get("release_id") != binding.get("release_id")
-            or prior.get("expected_sha256") != expected_sha256
-            or prior.get("expected_size") != src.stat().st_size
-            or tmp.stat().st_size > MAX_PARTIAL_RESUME_BYTES
-        ):
-            tmp.unlink(missing_ok=True)
-            _binding_path(staging_dir, src.name).unlink(missing_ok=True)
-        else:
-            offset = tmp.stat().st_size
+    offset = _resume_offset(src, staging_dir, tmp, expected_sha256, binding)
     if offset == 0 and binding is not None:
         record = {
             **binding,
@@ -123,18 +146,8 @@ def _stage_copy(
         atomic_write_lines(_binding_path(staging_dir, src.name), [json.dumps(record)])
     digest = hashlib.sha256()
     if offset:
-        with tmp.open("rb") as existing:
-            for chunk in iter(lambda: existing.read(1 << 20), b""):
-                digest.update(chunk)
-    with src.open("rb") as fin:
-        fin.seek(offset)
-        with tmp.open("ab" if offset else "wb") as fout:
-            while True:
-                chunk = fin.read(1 << 20)
-                if not chunk:
-                    break
-                fout.write(chunk)
-                digest.update(chunk)
+        _hash_prefix(tmp, digest)
+    _copy_from(src, tmp, offset, digest)
     if digest.hexdigest() != expected_sha256:
         tmp.unlink(missing_ok=True)
         _binding_path(staging_dir, src.name).unlink(missing_ok=True)
@@ -144,6 +157,7 @@ def _stage_copy(
     return dst
 
 
+@_update_locked
 def stage_release(
     src_dir: Path,
     base: str | Path,
@@ -151,18 +165,6 @@ def stage_release(
     expected: list[str] | None = None,
     release_meta: dict | None = None,
     *,
-    reuse_existing: bool = False,
-) -> Path:
-    with update_lock():
-        return _stage_release_locked(src_dir, base, version, expected, release_meta, reuse_existing)
-
-
-def _stage_release_locked(
-    src_dir: Path,
-    base: str | Path,
-    version: str,
-    expected: list[str] | None,
-    release_meta: dict | None,
     reuse_existing: bool = False,
 ) -> Path:
     root = releases_root(base)
@@ -199,7 +201,7 @@ def _stage_release_locked(
 
 def prune_retention(base: str | Path, keep_backups: int = RETENTION_BACKUPS) -> None:
     """Single source for retention. Prunes old staging tx dirs, artifact cache, keeps N backups."""
-    cutoff = time.time() - RETENTION_STAGING_DAYS * 86400
+    cutoff = now_utc().timestamp() - RETENTION_STAGING_DAYS * 86400
     staging = Path(base) / "staging"
     if staging.is_dir():
         for child in staging.iterdir():

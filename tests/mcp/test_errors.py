@@ -1,6 +1,13 @@
 from trace_core.core.errors import ApplicationError, AuthorizationError, ConflictError, NotFoundError
-from trace_core.mcp.errors import map_error
+from trace_core.mcp.errors import ERROR_RULES, map_error
 from trace_core.updates.errors import UpdateInProgressError
+
+
+def test_error_rules_are_ordered_most_specific_first() -> None:
+    types = [exc_type for rule_types, _handler in ERROR_RULES for exc_type in rule_types]
+    for index, earlier in enumerate(types):
+        for later in types[index + 1 :]:
+            assert not issubclass(later, earlier), f"{later.__name__} must precede {earlier.__name__}"
 
 
 def test_error_codes() -> None:

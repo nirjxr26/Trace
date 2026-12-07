@@ -57,7 +57,7 @@ def test_maybe_heal_runs_only_automatic_checks(temp_storage_root: Path, monkeypa
 
     selfheal._maybe_heal()
     assert seen == ["trust dirs", "trust anchor"]
-    assert selfheal._automatic_only is False
+    assert not hasattr(selfheal, "_automatic_only")
 
 
 def test_maybe_heal_skips_while_another_thread_holds_the_lock(temp_storage_root: Path, monkeypatch) -> None:
@@ -68,7 +68,7 @@ def test_maybe_heal_skips_while_another_thread_holds_the_lock(temp_storage_root:
     monkeypatch.setattr(selfheal.time, "monotonic", lambda: selfheal._HEAL_INTERVAL + 1.0)
     calls: list[bool] = []
 
-    def _spy() -> list[selfheal.SelfCheck]:
+    def _spy(**_kwargs: object) -> list[selfheal.SelfCheck]:
         calls.append(True)
         return []
 

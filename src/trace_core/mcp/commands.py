@@ -24,9 +24,15 @@ _HOST_LABELS = {
 def format_host_result(entries: list[str], heading: str, *, color: bool = False) -> str:
     lines = [heading, ""]
     for entry in entries:
-        name, _, status = entry.rpartition(":")
+        name = getattr(entry, "name", None)
+        if name is None:
+            name, _, status = entry.rpartition(":")
+            detail = ""
+        else:
+            status = getattr(entry, "status", "")
+            detail = getattr(entry, "detail", "")
         label = _HOST_LABELS.get(name, name)
-        text = status.upper()
+        text = status.upper() if not detail else f"{status.upper()} ({detail})"
         if color and status == "ok":
             text = f"\033[32m{text}\033[0m"
         elif color and status == "removed":

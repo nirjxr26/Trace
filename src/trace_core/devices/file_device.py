@@ -25,10 +25,11 @@ from trace_core.devices.domain import (
     DeviceKind,
     GateCheck,
     ObservedSerial,
+    ProbeCheck,
+    ProbeResult,
     ProtectionCheck,
     ProtectionEvidence,
     UnknownCause,
-    WpVerdict,
     verdict_for,
 )
 from trace_core.devices.synthetic import absent_serial, synthetic_serial
@@ -41,15 +42,15 @@ WRITABLE = "writable"
 UNKNOWN_PROTECTION = "unknown_protection"
 PERMISSION_DENIED = "permission_denied"
 PARENT_DISAGREEMENT = "parent_disagreement"
-MISSING = "disappeared"
+MISSING = UnknownCause.DEVICE_DISAPPEARED.value
 
-_CHECK_OPEN = "open_exclusive"
-_CHECK_PARENT = "parent_writable"
-_CHECK_EXISTENCE = "exists"
+_CHECK_OPEN = ProbeCheck.OPEN_EXCLUSIVE
+_CHECK_PARENT = ProbeCheck.PARENT_WRITABLE
+_CHECK_EXISTENCE = ProbeCheck.EXISTS
 
 _OPEN_OK = "ok"
-_PARENT_WRITABLE = "True"
-_PARENT_READ_ONLY = "False"
+_PARENT_WRITABLE = ProbeResult.TRUE
+_PARENT_READ_ONLY = ProbeResult.FALSE
 _VANISHED = "device vanished during the probe"
 
 
@@ -138,7 +139,14 @@ class FileDevice:
 
     def verify(self, device: DeviceInfo) -> GateCheck:
         evidence = self._evidence(device)
-        return GateCheck(verdict=_verdict_for(evidence), evidence=evidence, checked_at=now_utc())
+        verdict, _ = verdict_for(
+            evidence.checks,
+            read_only_check=_CHECK_PARENT,
+            read_only_result=_PARENT_READ_ONLY,
+            writable_result=_PARENT_WRITABLE,
+            cause=evidence.unknown_cause,
+        )
+        return GateCheck(verdict=verdict, evidence=evidence, checked_at=now_utc())
 
     def _path(self, device: DeviceInfo) -> Path:
         """Resolve a node inside the root, deferring to the shared device containment check.
@@ -198,13 +206,3 @@ class FileDevice:
         if self._profile.cause is not None:
             return self._profile.cause
         return None if present else UnknownCause.DEVICE_DISAPPEARED
-
-
-def _verdict_for(evidence: ProtectionEvidence) -> WpVerdict:
-    return verdict_for(
-        evidence.checks,
-        read_only_check=_CHECK_PARENT,
-        read_only_result=_PARENT_READ_ONLY,
-        writable_result=_PARENT_WRITABLE,
-        cause=evidence.unknown_cause,
-    )[0]

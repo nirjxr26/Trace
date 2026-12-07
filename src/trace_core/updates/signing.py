@@ -12,14 +12,18 @@ def canonical_manifest_bytes(manifest: ReleaseManifest) -> bytes:
     return canonical_json(data)
 
 
-def _strict_hex_key(text: str, key_id: str) -> bytes:
+def _hex_key(text: str, message: str) -> bytes:
     parts = text.strip().split()
     if len(parts) != 1:
-        raise UpdateVerificationError(f"malformed release key {key_id!r}")
+        raise UpdateVerificationError(message)
     try:
         return bytes.fromhex(parts[0])
     except ValueError as e:
-        raise UpdateVerificationError(f"malformed release key {key_id!r}") from e
+        raise UpdateVerificationError(message) from e
+
+
+def _strict_hex_key(text: str, key_id: str) -> bytes:
+    return _hex_key(text, f"malformed release key {key_id!r}")
 
 
 def load_release_pubkey(key_id: str) -> bytes:
@@ -69,14 +73,7 @@ def verify_artifact_signature(data: bytes, signature: str | None, key_id: str | 
 
 
 def verify_artifact_signature_file(path: Path, signature: str | None, key_id: str | None) -> None:
-    """Single source for file-backed artifact verification.
-
-    Ed25519 signs whole messages, so the message must be in memory: the size cap IS the
-    memory bound, not a streaming window. The previous cap of 10 GiB meant the happy path
-    could be OOM-killed, while a docstring two files over claimed it "never holds full
-    bytes in RAM". A release artifact is a wheel plus an sdist, so the cap is set to a
-    size no legitimate release approaches.
-    """
+    """Single source for file-backed artifact verification."""
     from trace_core.updates.manifest import MAX_ARTIFACT_BYTES
 
     if path.stat().st_size > MAX_ARTIFACT_BYTES:
@@ -85,13 +82,7 @@ def verify_artifact_signature_file(path: Path, signature: str | None, key_id: st
 
 
 def import_release_pubkey(raw_pub_hex: str) -> str:
-    parts = raw_pub_hex.strip().split()
-    if len(parts) != 1:
-        raise UpdateVerificationError("malformed release key import")
-    try:
-        raw_pub = bytes.fromhex(parts[0])
-    except ValueError as e:
-        raise UpdateVerificationError("malformed release key import") from e
+    raw_pub = _hex_key(raw_pub_hex, "malformed release key import")
     if len(raw_pub) != 32:
         raise UpdateVerificationError("invalid ed25519 public key length")
     key_id = key_id_for_pubkey(raw_pub)

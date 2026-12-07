@@ -1,7 +1,12 @@
 from trace_core.core.ui.theme import THEME_HEX
 from trace_core.tui.design.tokens import PANEL_PADDING
 
-MODAL_CSS_PREFIX = f"$muted: {THEME_HEX['muted']};\n$elevated: {THEME_HEX['surface_elevated']};\n$form-bg: {THEME_HEX['form_bg']};\n$active-bg: {THEME_HEX['surface_active']};\n"
+MODAL_CSS_PREFIX = (
+    f"$muted: {THEME_HEX['muted']};\n"
+    f"$elevated: {THEME_HEX['surface_elevated']};\n"
+    f"$form-bg: {THEME_HEX['form_bg']};\n"
+    f"$active-bg: {THEME_HEX['surface_active']};\n"
+)
 
 APP_CSS = """
 Screen { background: $background; width: 100%; height: 100%; }
@@ -42,14 +47,15 @@ VerticalScroll { scrollbar-size: 1 1; }
 .modal-box-elevated { background: $surface-elevated; }
 .modal-input { border: round $panel; height: 1; background: transparent; }
 .modal-input:focus { border: round $panel; background: transparent; background-tint: transparent; }
-.modal-button { border: none; background: $panel; background-tint: transparent; color: $text; min-width: 16; height: 3; text-align: center; content-align: center middle; margin: 0 2; }
+.modal-button, .confirm-button { border: none; background: $panel; background-tint: transparent; color: $text; height: 3; text-align: center; content-align: center middle; text-style: bold; }
+.modal-button { min-width: 16; margin: 0 2; }
 Button.modal-button:hover, Button.modal-button:focus { background: $panel; background-tint: transparent; color: $accent; }
 .modal-actions { align: center middle; height: 3; margin-top: 1; }
 .modal-field-row { height: 2; align: center middle; }
 .modal-field-label { width: 25; color: $text; }
 .confirm-prompt { width: 1fr; height: 1; text-align: left; color: $text; text-style: bold; margin-bottom: 0; }
 .confirm-input { width: 1fr; height: 1; border: none; background: transparent; padding: 0 1; }
-.confirm-button { border: none; background: $panel; background-tint: transparent; color: $text; width: 16; min-width: 16; height: 3; text-align: center; content-align: center middle; margin: 0 1; text-style: bold; }
+.confirm-button { width: 16; min-width: 16; margin: 0 1; }
 Button.confirm-button:hover, Button.confirm-button:focus { border: none; background: $panel; background-tint: transparent; color: $accent; text-style: bold; }
 
 DataTable { background: transparent; border: none; }

@@ -7,7 +7,7 @@ from typing import cast
 
 import pytest
 
-from trace_core.imaging.stream import copy_raw, verify_raw
+from trace_core.imaging.stream import copy_raw, verify_raw_with_pieces
 
 pytestmark = pytest.mark.unit
 
@@ -65,19 +65,19 @@ def test_verify_raw_accepts_matching_copy(size: int) -> None:
     destination = BytesIO()
     count, digest = copy_raw(BytesIO(data), destination, size)
 
-    assert verify_raw(BytesIO(destination.getvalue()), count, digest)
+    assert verify_raw_with_pieces(BytesIO(destination.getvalue()), count, digest)[0]
 
 
 @pytest.mark.parametrize("data", [b"ab", b"abcd", b"abd"])
 def test_verify_raw_rejects_wrong_length_or_digest(data: bytes) -> None:
-    assert not verify_raw(BytesIO(data), 3, hashlib.sha256(b"abc").hexdigest())
+    assert not verify_raw_with_pieces(BytesIO(data), 3, hashlib.sha256(b"abc").hexdigest())[0]
 
 
 def test_verify_raw_rejects_negative_length() -> None:
     source = BytesIO()
     digest = hashlib.sha256(b"").hexdigest()
-    with pytest.raises(ValueError, match="must not be negative"):
-        verify_raw(source, -1, digest)
+    with pytest.raises(ValueError, match="must be positive"):
+        verify_raw_with_pieces(source, -1, digest)
 
 
 def test_verify_raw_propagates_read_failure() -> None:
@@ -88,7 +88,7 @@ def test_verify_raw_propagates_read_failure() -> None:
     source = BrokenReader()
     digest = hashlib.sha256(b"abc").hexdigest()
     with pytest.raises(OSError, match="read failed"):
-        verify_raw(source, 3, digest)
+        verify_raw_with_pieces(source, 3, digest)
 
 
 def test_incomplete_source_read_is_not_eof() -> None:
@@ -110,7 +110,7 @@ def test_incomplete_image_read_never_verifies_empty_image() -> None:
     source = IncompleteReader()
     digest = hashlib.sha256(b"").hexdigest()
     with pytest.raises(BlockingIOError, match="Image read did not complete"):
-        verify_raw(source, 0, digest)
+        verify_raw_with_pieces(source, 0, digest)
 
 
 def test_file_copy_flush_and_fresh_readback(tmp_path: Path) -> None:
@@ -125,7 +125,7 @@ def test_file_copy_flush_and_fresh_readback(tmp_path: Path) -> None:
         os.fsync(writer.fileno())
 
     with image.open("rb") as reader:
-        assert verify_raw(reader, count, digest)
+        assert verify_raw_with_pieces(reader, count, digest)[0]
     assert image.read_bytes() == data
 
 

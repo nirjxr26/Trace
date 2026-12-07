@@ -15,6 +15,7 @@ from trace_core.updates.manifest import ReleaseManifest
 from trace_core.updates.stages import SILENT, ProgressCallback, Stage, StageStatus
 
 if TYPE_CHECKING:
+    from trace_core.core.database.health import DbSnapshot
     from trace_core.core.database.session import DatabaseSessionManager
 
 HEALTH_PASSED: Final[str] = "passed"
@@ -145,8 +146,12 @@ class UpdateLifecycle:
                 parts.append(("backup_waiver", manifest.backup_waiver, "schema check unavailable; see logs"))
         return parts
 
+    @staticmethod
+    def _join_override_parts(parts: list[tuple[str, str, str]]) -> str | None:
+        return "; ".join(text for _, _, text in parts) or None
+
     def _override_note(self, current: str, manifest: ReleaseManifest, allow_minimum_bypass: bool) -> str | None:
-        return "; ".join(text for _, _, text in self._override_parts(current, manifest, allow_minimum_bypass)) or None
+        return self._join_override_parts(self._override_parts(current, manifest, allow_minimum_bypass))
 
     def _ledger_override(
         self,
@@ -185,7 +190,7 @@ class UpdateLifecycle:
         self,
         base: Path,
         manifest: ReleaseManifest,
-        snap: object,
+        snap: "DbSnapshot",
         schema_after: int | None = None,
         staged: Path | None = None,
     ) -> str:
@@ -194,9 +199,7 @@ class UpdateLifecycle:
         from trace_core.updates.migration import current_schema_version
         from trace_updater import updater as updater_mod
 
-        healthy = bool(getattr(snap, "healthy", False))
-        pending = getattr(snap, "pending", [])
-        if not healthy or pending:
+        if not snap.healthy or snap.pending:
             return HEALTH_FAILED
         target = updater_mod.releases_root(base) / manifest.version
         if not target.is_dir() or not any(target.iterdir()):
@@ -214,7 +217,6 @@ class UpdateLifecycle:
         return HEALTH_PASSED
 
     def _verify_activation(self, base: Path, manifest: ReleaseManifest) -> None:
-        from trace_core.updates.errors import UpdateError
         from trace_updater import updater as updater_mod
 
         if updater_mod.read_active(base) != manifest.version:
@@ -233,7 +235,7 @@ class UpdateLifecycle:
     ) -> UpdateResultDto:
         from trace_core.core.clock import now_utc
         from trace_core.updates.checker import get_installed_version, pointer_version
-        from trace_core.updates.errors import UpdateError, UpdateNotAvailableError, UpdatePolicyBlockedError
+        from trace_core.updates.errors import UpdateNotAvailableError, UpdatePolicyBlockedError
         from trace_core.updates.policy import is_update_available
 
         progress = progress or SILENT
@@ -255,7 +257,7 @@ class UpdateLifecycle:
         )
 
         pre_parts = self._override_parts(current, manifest, allow_minimum_bypass)
-        pre_note = "; ".join(text for _, _, text in pre_parts) or None
+        pre_note = self._join_override_parts(pre_parts)
         self._ledger_override(current, manifest, pre_parts)
         with update_lock(), update_migration_owner(self.transaction_id):
             begin_update_migration(self.transaction_id)
@@ -399,10 +401,11 @@ class UpdateLifecycle:
                 case _:
                     raise UpdateError("unknown forensic-operation state; failing closed")
 
-            ok, reason = is_installable(current, manifest, channel, forensic_active, allow_minimum_bypass)
+            verdict = is_installable(current, manifest, channel, forensic_active, allow_minimum_bypass)
+            reason = verdict.reason
             if override_note is None:
-                override_note = self._override_note(current, manifest, allow_minimum_bypass) if ok else None
-            if not ok:
+                override_note = self._override_note(current, manifest, allow_minimum_bypass) if verdict.ok else None
+            if not verdict.ok:
                 from trace_core.updates.errors import UpdatePolicyBlockedError
 
                 self.transition(UpdateState.FAILED)
@@ -427,7 +430,7 @@ class UpdateLifecycle:
             # back a perfectly healthy update. A verdict computed from a substituted value
             # is not a verdict, so call it for its DB-failure side effect and discard the
             # number — the post-migration `schema_after` is the one the health check reads.
-            current_schema_version(self.session_manager)
+            _ = current_schema_version(self.session_manager)
             staging_dir = base / "staging" / self.transaction_id
             self.transition(UpdateState.DOWNLOADING)
             staged = self._download_stage(manifest, artifact_path, staging_dir)

@@ -21,6 +21,7 @@ _BACKUPS = "backups"
 # app last: if anything above fails, the `trace` command is still there to fix it with.
 _ALWAYS = (_RELEASES, _BACKUPS, _INSTALL, _APP)
 _PURGE_ONLY = ("storage", "trust")
+_PURGE_ORDER = (*_ALWAYS[:-1], *_PURGE_ONLY, _ALWAYS[-1])
 
 
 def _shim_paths() -> list[Path]:
@@ -42,7 +43,7 @@ def _clear_readonly_and_retry(
     exc: BaseException,
 ) -> None:
     if not isinstance(exc, PermissionError):
-        raise exc
+        raise
     _make_writable(path)
     func(path)
 
@@ -132,7 +133,7 @@ def _report_failures(failures: list[Path]) -> None:
 
 def run_uninstall(purge_data: bool) -> int:
     console.print("Uninstalling Trace\n")
-    targets = (*_ALWAYS[:-1], *_PURGE_ONLY, _ALWAYS[-1]) if purge_data else _ALWAYS
+    targets = _PURGE_ORDER if purge_data else _ALWAYS
     failures = _remove_targets(targets)
     shim_ok = _remove_shims() if not failures else False
     if failures:
@@ -147,9 +148,8 @@ def run_uninstall(purge_data: bool) -> int:
     if failures:
         _report_failures(failures)
         return EXIT_ERROR
-    if not failures and shim_ok:
+    if shim_ok:
         console.print(f"{CLOSING_INDENT}Trace has been removed.")
-        console.print("")
     console.print("")
     return EXIT_SUCCESS
 

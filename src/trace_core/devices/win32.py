@@ -24,20 +24,14 @@ from typing import Any, Final, Literal, cast
 from trace_core.core.clock import now_utc
 from trace_core.devices._subprocess import (
     EACCES_DETAIL,
-    SMARTCTL_TYPES,
     HelperFailure,
     clean_text,
-    decode_json,
-    deep_text,
+    enrich_fingerprint,
     non_negative_int,
     run_capped,
-    smartctl_readiness,
-    smartctl_succeeded,
 )
 from trace_core.devices.domain import (
     CHECK_BOOT_DISK,
-    RESULT_FALSE,
-    RESULT_TRUE,
     DeviceAccessDeniedError,
     DeviceFingerprint,
     DeviceGoneError,
@@ -47,6 +41,8 @@ from trace_core.devices.domain import (
     DeviceKind,
     GateCheck,
     ObservedSerial,
+    ProbeCheck,
+    ProbeResult,
     ProtectionCheck,
     ProtectionEvidence,
     UnknownCause,
@@ -57,8 +53,8 @@ from trace_core.devices.synthetic import absent_serial, is_synthetic_serial
 ADAPTER_VERSION: Final[str] = "win32-v1"
 PHYSICAL_DRIVE: Final[str] = r"\\.\PhysicalDrive"
 
-CHECK_EXISTENCE: Final[str] = "exists"
-CHECK_IS_WRITABLE: Final[str] = "ioctl_is_writable"
+CHECK_EXISTENCE: Final[ProbeCheck] = ProbeCheck.EXISTS
+CHECK_IS_WRITABLE: Final[ProbeCheck] = ProbeCheck.IOCTL_IS_WRITABLE
 
 GENERIC_READ: Final[int] = 0x80000000
 # A read-only handle still has to share with writers. Requesting only FILE_SHARE_READ made
@@ -159,8 +155,8 @@ class Win32Device:
         verdict, cause = verdict_for(
             checks,
             read_only_check=CHECK_IS_WRITABLE,
-            read_only_result=RESULT_FALSE,
-            writable_result=RESULT_TRUE,
+            read_only_result=ProbeResult.FALSE,
+            writable_result=ProbeResult.TRUE,
             cause=cause,
         )
         evidence = ProtectionEvidence(
@@ -251,19 +247,8 @@ class Win32Device:
             _close(handle)
 
     def _enrich(self, index: int, interface: DeviceInterface) -> tuple[UnknownCause | None, str | None]:
-        device_type = SMARTCTL_TYPES.get(interface)
-        if device_type is None:
-            return None, None
-        try:
-            if (cause := smartctl_readiness()) is not None:
-                return cause, None
-            raw = run_capped(["smartctl", "-d", device_type, "-j", "-i", self._node(index)])
-            document = decode_json(raw, tool="smartctl")
-        except HelperFailure as failure:
-            return failure.cause, None
-        if not isinstance(document, dict) or not smartctl_succeeded(document):
-            return UnknownCause.SMARTCTL_MALFORMED, None
-        return None, deep_text(document, "wwn")
+        cause, _, wwn = enrich_fingerprint(self._node(index), interface)
+        return cause, wwn
 
     def _probe(self, index: int | None) -> tuple[tuple[ProtectionCheck, ...], UnknownCause | None]:
         if index is None:
@@ -396,9 +381,9 @@ def _boot_disk_check(index: int) -> ProtectionCheck:
     mapping = _system_volume_numbers()
     hosts = sorted(letter for letter, number in mapping.items() if number == index)
     if hosts:
-        return ProtectionCheck(name=CHECK_BOOT_DISK, result=RESULT_TRUE, detail=f"hosts {', '.join(hosts)}")
+        return ProtectionCheck(name=CHECK_BOOT_DISK, result=ProbeResult.TRUE, detail=f"hosts {', '.join(hosts)}")
     if mapping and all(number is not None for number in mapping.values()):
-        return ProtectionCheck(name=CHECK_BOOT_DISK, result=RESULT_FALSE)
+        return ProtectionCheck(name=CHECK_BOOT_DISK, result=ProbeResult.FALSE)
     return ProtectionCheck(name=CHECK_BOOT_DISK, result="unknown", detail="could not map the running system's volumes")
 
 

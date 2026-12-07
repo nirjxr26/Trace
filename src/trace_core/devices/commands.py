@@ -1,21 +1,32 @@
 """Typer CLI commands for device enumeration, inspection and write-protection checks."""
 
+from typing import Any
+
 import typer
 
 from trace_core.core.cli.error_handler import capture_cli_errors
 from trace_core.core.cli.exit_codes import EXIT_SUCCESS
-from trace_core.core.cli.output import OUTPUT_HELP
+from trace_core.core.cli.output import OUTPUT_HELP, parse_output_format
 from trace_core.core.ui.renderers import confirm_typed_number, console, render_success, sanitize_terminal
+from trace_core.devices.domain import WpVerdict
 from trace_core.devices.helpers import (
     OVERRIDE_TOKEN,
     do_check,
+    do_export,
     do_history,
     do_inspect,
     do_link,
     do_list,
+    do_node_case_numbers,
     do_unlink,
 )
 from trace_core.devices.renderers import render_devices, render_gate, render_history, render_inspection
+
+
+def require_override_confirmation(acknowledged: bool, assume_yes: bool) -> bool:
+    if not acknowledged or assume_yes:
+        return True
+    return confirm_override()
 
 
 def confirm_override() -> bool:
@@ -36,6 +47,16 @@ device_app = typer.Typer(
 )
 
 
+def _physical_option() -> Any:
+    return typer.Option(
+        False,
+        "--physical",
+        "--allow-real-hardware",
+        "--real",
+        help="Required before touching a physical device; never implied by the adapter",
+    )
+
+
 @device_app.command("list")
 def list_devices(
     kind: str = typer.Option("all", "--kind", "-k", help="Filter by kind: all, file, or os"),
@@ -49,19 +70,11 @@ def list_devices(
 @device_app.command("inspect")
 def inspect_device(
     node: str = typer.Argument(..., help="Device node, name, or short id (pd0) exactly as `device list` shows"),
-    allow_real_hardware: bool = typer.Option(
-        False,
-        "--physical",
-        "--allow-real-hardware",
-        "--real",
-        help="Required before touching a physical device; never implied by the adapter",
-    ),
+    allow_real_hardware: bool = _physical_option(),
     output: str = typer.Option("table", "--output", "-o", help=OUTPUT_HELP),
 ) -> None:
     """Capture a device identity and record it in the signed ledger."""
     with capture_cli_errors("Device Inspection Failed"):
-        from trace_core.devices.helpers import do_node_case_numbers
-
         render_inspection(
             do_inspect(None, node, allow_real_hardware=allow_real_hardware),
             output=output,
@@ -72,13 +85,7 @@ def inspect_device(
 @device_app.command("check")
 def check_device(
     node: str = typer.Argument(..., help="Device node, name, or short id (pd0) exactly as `device list` shows"),
-    allow_real_hardware: bool = typer.Option(
-        False,
-        "--physical",
-        "--allow-real-hardware",
-        "--real",
-        help="Required before touching a physical device; never implied by the adapter",
-    ),
+    allow_real_hardware: bool = _physical_option(),
     acknowledge_unverified_source: bool = typer.Option(
         False,
         "--acknowledge-unverified-source",
@@ -91,9 +98,8 @@ def check_device(
 ) -> None:
     """Verify write protection. Aborts with exit 10 when writable, 9 when unknown."""
     with capture_cli_errors("Write-Protection Check Failed"):
-        if acknowledge_unverified_source and not assume_yes:
-            if not confirm_override():
-                raise typer.Exit(EXIT_SUCCESS)
+        if not require_override_confirmation(acknowledge_unverified_source, assume_yes):
+            raise typer.Exit(EXIT_SUCCESS)
         check = do_check(
             None,
             node,
@@ -102,8 +108,8 @@ def check_device(
             override_reason=reason,
         )
         render_gate(check, output=output)
-        if output.lower() != "json":
-            if check.verdict.value == "UNKNOWN":
+        if parse_output_format(["--output", output]) != "json":
+            if check.verdict is WpVerdict.UNKNOWN:
                 console.print(
                     "[yellow]Source is UNKNOWN - protection could not be confirmed. "
                     "Accepted unverified; the override is in the ledger.[/yellow]"
@@ -131,16 +137,7 @@ def device_export(
 ) -> None:
     """Write stored device observations to a JSONL file."""
     with capture_cli_errors("Device Export Failed"):
-        from trace_core.core.database.session import db_manager
-        from trace_core.devices.exporter import export_observations
-
-        with db_manager.session() as session:
-            path = export_observations(
-                session,
-                out,
-                case_number=case_number or None,
-                serial=serial or None,
-            )
+        path = do_export(out, case_number=case_number or None, serial=serial or None)
         render_success(f"Wrote device observations to {path}.")
 
 

@@ -40,9 +40,9 @@ def resolve_manifest_target(explicit: str | Path | None) -> str:
 
 def resolve_channel(explicit: str | None) -> str:
     """Single source for channel default. Explicit wins, else configured channel."""
-    if explicit:
-        return explicit
-    return settings.update_channel
+    from trace_core.updates.domain import UpdateChannel
+
+    return UpdateChannel.validate(explicit or settings.update_channel)
 
 
 def load_manifest_auto(explicit: str | Path | None, channel: str = "stable") -> tuple[ReleaseManifest, str]:
@@ -71,7 +71,7 @@ def ensure_artifact_path(
     from trace_core.updates.errors import UpdateError, UpdateVerificationError
     from trace_core.updates.policy import select_artifact
     from trace_core.updates.sources import split_manifest_url, stream_artifact_to_file
-    from trace_core.updates.verifier import verify_artifact, verify_artifact_content
+    from trace_core.updates.verifier import verify_artifact_content, verify_named_artifact
 
     if explicit:
         return Path(explicit)
@@ -91,7 +91,7 @@ def ensure_artifact_path(
             # Single verification path. This used to pre-check size and hash and then
             # call verify_artifact, which re-stats the size and re-hashes — two full
             # reads of an artifact that can be gigabytes, checking the same bytes twice.
-            verify_artifact(dest, artifact)
+            verify_named_artifact(dest, artifact)
             return dest
         except (OSError, UpdateVerificationError):
             pass
@@ -103,19 +103,22 @@ def ensure_artifact_path(
     return dest
 
 
-def check_for_update(manifest_path: str | Path, channel: str = "stable", forensic_active: bool = False) -> dict:
-    manifest, _ = load_manifest_auto(manifest_path, channel)
+def _payload_for(manifest: ReleaseManifest, channel: str, forensic_active: bool = False) -> dict[str, Any]:
     current = get_installed_version()
     available = is_update_available(current, manifest)
-    installable, reason = is_installable(current, manifest, channel, forensic_active)
-    return {
-        "current": current,
-        "version_problem": pointer_version()[1],
-        "manifest": manifest,
-        "available": available,
-        "installable": installable if available else False,
-        "block_reason": reason if available and not installable else None,
-    }
+    verdict = is_installable(current, manifest, channel, forensic_active)
+    return _check_payload(
+        current,
+        manifest,
+        available=available,
+        installable=verdict.ok,
+        block_reason=verdict.reason,
+    )
+
+
+def check_for_update(manifest_path: str | Path, channel: str = "stable", forensic_active: bool = False) -> dict:
+    manifest, _ = load_manifest_auto(manifest_path, channel)
+    return _payload_for(manifest, channel, forensic_active)
 
 
 def pointer_version() -> tuple[str | None, str | None]:
@@ -155,14 +158,27 @@ def get_installed_version() -> str:
     return version if version is not None else settings.version
 
 
-def _cached_check_http(key: str, channel: str, cached: dict[str, Any] | None) -> dict[str, Any]:
+def _write_http_cache(norm_key: str, channel: str, etag: str | None, data: bytes, payload: dict[str, Any]) -> None:
     import hashlib
 
+    from trace_core.updates import cache as check_cache
+
+    check_cache.write_check_cache(
+        {
+            "manifest_path": norm_key,
+            "channel": channel,
+            "etag": etag,
+            "manifest_sha256": hashlib.sha256(data).hexdigest(),
+            "payload": payload,
+        }
+    )
+
+
+def _cached_check_http(key: str, channel: str, cached: dict[str, Any] | None) -> dict[str, Any]:
     from trace_core.updates import cache as check_cache
     from trace_core.updates.manifest import load_manifest_bytes
     from trace_core.updates.sources import (
         HttpManifestSource,
-        _NotModified,
         has_json_suffix,
         normalize_manifest_url,
         split_manifest_url,
@@ -174,33 +190,17 @@ def _cached_check_http(key: str, channel: str, cached: dict[str, Any] | None) ->
         chan = channel
     norm_cached_key = normalize_manifest_url(cached.get("manifest_path", "")) if cached else None
     etag = cached.get("etag") if cached and norm_cached_key == norm_key else None
-    try:
-        data, new_etag = HttpManifestSource(base).fetch_with_etag(chan, etag)
-    except _NotModified:
-        if cached:
+    source = HttpManifestSource(base)
+    fetched = source.fetch_conditional(chan, etag)
+    if fetched is None:
+        if cached is None:
+            fetched = source.fetch_with_etag(chan)
+        else:
             check_cache.write_check_cache({**cached})
             return cached["payload"]
-        raise
-    manifest = load_manifest_bytes(data)
-    current = get_installed_version()
-    available = is_update_available(current, manifest)
-    installable, reason = is_installable(current, manifest, channel, False)
-    payload = _check_payload(
-        current,
-        manifest,
-        available=available,
-        installable=installable,
-        block_reason=reason,
-    )
-    check_cache.write_check_cache(
-        {
-            "manifest_path": norm_key,
-            "channel": channel,
-            "etag": new_etag,
-            "manifest_sha256": hashlib.sha256(data).hexdigest(),
-            "payload": payload,
-        }
-    )
+    data, new_etag = fetched
+    payload = _payload_for(load_manifest_bytes(data), channel)
+    _write_http_cache(norm_key, channel, new_etag, data, payload)
     return payload
 
 
@@ -226,16 +226,6 @@ def _check_payload(
     }
 
 
-def _payload_from_check(res: dict[str, Any]) -> dict[str, Any]:
-    return _check_payload(
-        res["current"],
-        res["manifest"],
-        available=res["available"],
-        installable=res["installable"],
-        block_reason=res["block_reason"],
-    )
-
-
 def cached_check(target: str | Path, channel: str = "stable") -> dict[str, Any]:
     from trace_core.updates import cache as check_cache
     from trace_core.updates import selfheal
@@ -252,8 +242,7 @@ def cached_check(target: str | Path, channel: str = "stable") -> dict[str, Any]:
     identity = check_cache.manifest_identity(key)
     if cached and identity is not None and check_cache.cache_valid_for(cached, key, channel, identity):
         return cached["payload"]
-    res = check_for_update(target, channel)
-    payload = _payload_from_check(res)
+    payload = check_for_update(target, channel)
     if identity is not None:
         check_cache.write_check_cache(
             {"manifest_path": key, "channel": channel, "manifest_identity": identity, "payload": payload}

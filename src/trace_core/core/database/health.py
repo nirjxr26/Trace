@@ -1,6 +1,11 @@
 """Single source for DB health snapshots shared by CLI status and TUI database tab."""
 
 from dataclasses import dataclass, field
+from datetime import datetime
+from typing import NamedTuple
+
+from trace_core.core.database.session import DatabaseSessionManager
+from trace_core.core.logging import get_logger
 
 # PostgreSQL undefined_table / undefined_column; SQLite's own spelling.
 _UNDEFINED_RELATION_SQLSTATE = {"42P01", "42703"}
@@ -26,6 +31,17 @@ def is_missing_relation_error(exc: BaseException) -> bool:
     return any(marker in text for text in candidates for marker in _MISSING_RELATION_MESSAGES)
 
 
+class AppliedMigration(NamedTuple):
+    version: int
+    name: str
+    applied_at: datetime | None
+
+
+class PendingMigration(NamedTuple):
+    version: int
+    name: str
+
+
 @dataclass
 class DbSnapshot:
     """Raw DB health data. Callers own rendering (CLI table vs TUI cards)."""
@@ -34,11 +50,11 @@ class DbSnapshot:
     message: str
     masked_url: str
     tables: list[str] = field(default_factory=list)
-    applied: list[dict] = field(default_factory=list)
-    pending: list[tuple] = field(default_factory=list)
+    applied: list[AppliedMigration] = field(default_factory=list)
+    pending: list[PendingMigration] = field(default_factory=list)
 
 
-def fetch_db_snapshot(mgr=None):  # type: ignore[no-untyped-def]
+def fetch_db_snapshot(mgr: DatabaseSessionManager | None = None) -> DbSnapshot:
     """Check connection + tables + migrations. Never raises on connection failure."""
     from trace_core.core.database.migrations import (
         get_applied_migrations,
@@ -52,14 +68,22 @@ def fetch_db_snapshot(mgr=None):  # type: ignore[no-untyped-def]
     try:
         healthy, message = manager.check_connection()
         tables = get_table_names(manager.engine) if healthy else []
-        applied = get_applied_migrations(manager.engine) if healthy else []
-        pending = get_pending_migrations(manager.engine) if healthy else []
+        applied = (
+            [
+                AppliedMigration(m["version"], m["name"], m.get("applied_at"))
+                for m in get_applied_migrations(manager.engine)
+            ]
+            if healthy
+            else []
+        )
+        pending = [PendingMigration(*row) for row in get_pending_migrations(manager.engine)] if healthy else []
     except Exception as exc:
-        healthy, message = False, str(exc)
+        get_logger().warning("database health snapshot failed", error=str(exc))
+        healthy, message = False, "Database health check failed. Check the database service and TRACE_DATABASE_URL."
         tables, applied, pending = [], [], []
     # Display the database actually checked: injected managers (TUI, tests)
     # point elsewhere, and the global URL would mislead.
-    url = getattr(manager, "_url", None) or settings.database_url
+    url = getattr(manager, "url", None) or settings.database_url
     masked = sanitized_db_url(url)
     if not healthy:
         return DbSnapshot(healthy=False, message=message, masked_url=masked)
@@ -73,15 +97,15 @@ def fetch_db_snapshot(mgr=None):  # type: ignore[no-untyped-def]
     )
 
 
-def migration_entries(applied: list[dict], pending: list[tuple]) -> list[tuple]:
+def migration_entries(applied: list[AppliedMigration], pending: list[PendingMigration]) -> list[tuple]:
     """Sorted (version, name, status, applied_at) rows shared by CLI and TUI tables."""
-    applied_by_ver = {m["version"]: m for m in applied}
-    pending_by_ver = dict(pending)
+    applied_by_ver = {m.version: m for m in applied}
+    pending_by_ver = {m.version: m.name for m in pending}
     entries = []
     for version in sorted(set(applied_by_ver) | set(pending_by_ver)):
         if version in applied_by_ver:
             m = applied_by_ver[version]
-            entries.append((version, m["name"], "Applied", m.get("applied_at")))
+            entries.append((version, m.name, "Applied", m.applied_at))
         else:
             entries.append((version, pending_by_ver[version], "Pending", None))
     return entries

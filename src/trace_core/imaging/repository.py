@@ -18,7 +18,7 @@ from trace_core.imaging.domain import (
 )
 from trace_core.imaging.models import ImagingOperationModel
 
-_TERMINAL_STATES = tuple(state.value for state in ImagingState if state in INACTIVE_STATES)
+_TERMINAL_STATES = frozenset(INACTIVE_STATES)
 _FAILURE_STATES = FAILURE_STATES
 
 
@@ -30,16 +30,65 @@ class SqlAlchemyImagingRepository:
     def __init__(self, session: Session) -> None:
         self.session = session
 
-    def has_blocking_operation(self, case_id: UUID) -> bool:
-        statement = select(ImagingOperationModel.id).where(
-            ImagingOperationModel.case_id == case_id,
-            ImagingOperationModel.state.not_in(_TERMINAL_STATES),
+    def _claim(
+        self,
+        operation_id: UUID,
+        target: ImagingState,
+        *,
+        expected_bytes: int | None = None,
+        copied_bytes: int | None = None,
+        readback_bytes: int | None = None,
+        acquisition_sha256: str | None = None,
+        readback_sha256: str | None = None,
+    ) -> ImagingOperationModel | None:
+        model = self.session.get(ImagingOperationModel, operation_id)
+        if model is None:
+            return None
+        return self._require(
+            model,
+            target,
+            expected_bytes=expected_bytes,
+            copied_bytes=copied_bytes,
+            readback_bytes=readback_bytes,
+            acquisition_sha256=acquisition_sha256,
+            readback_sha256=readback_sha256,
         )
+
+    @staticmethod
+    def _require(
+        model: ImagingOperationModel,
+        target: ImagingState,
+        *,
+        expected_bytes: int | None = None,
+        copied_bytes: int | None = None,
+        readback_bytes: int | None = None,
+        acquisition_sha256: str | None = None,
+        readback_sha256: str | None = None,
+    ) -> ImagingOperationModel:
+        require_transition(
+            ImagingState(model.state),
+            target,
+            expected_bytes=expected_bytes,
+            copied_bytes=copied_bytes,
+            readback_bytes=readback_bytes,
+            acquisition_sha256=acquisition_sha256,
+            readback_sha256=readback_sha256,
+        )
+        return model
+
+    def _has_blocking(self, case_id: UUID | None = None) -> bool:
+        statement = select(ImagingOperationModel.id).where(
+            ImagingOperationModel.state.not_in([state.value for state in _TERMINAL_STATES])
+        )
+        if case_id is not None:
+            statement = statement.where(ImagingOperationModel.case_id == case_id)
         return self.session.scalar(statement.limit(1)) is not None
 
+    def has_blocking_operation(self, case_id: UUID) -> bool:
+        return self._has_blocking(case_id)
+
     def has_any_blocking_operation(self) -> bool:
-        statement = select(ImagingOperationModel.id).where(ImagingOperationModel.state.not_in(_TERMINAL_STATES))
-        return self.session.scalar(statement.limit(1)) is not None
+        return self._has_blocking()
 
     def create(self, case_id: UUID, case_number: str, actor: str) -> ImagingOperation:
         model = ImagingOperationModel(case_id=case_id, case_number=case_number, created_by=actor)
@@ -51,22 +100,20 @@ class SqlAlchemyImagingRepository:
         model = self.session.get(ImagingOperationModel, operation_id)
         return _to_dto(model) if model is not None else None
 
-    def list_for_case(self, case_number: str) -> list[ImagingOperation]:
-        statement = (
-            select(ImagingOperationModel)
-            .where(ImagingOperationModel.case_number == case_number)
-            .order_by(ImagingOperationModel.created_at.desc(), ImagingOperationModel.id.asc())
-            .limit(100)
+    def _list(self, *, case_number: str | None = None, limit: int = 100) -> list[ImagingOperation]:
+        statement = select(ImagingOperationModel)
+        if case_number is not None:
+            statement = statement.where(ImagingOperationModel.case_number == case_number)
+        statement = statement.order_by(ImagingOperationModel.created_at.desc(), ImagingOperationModel.id.asc()).limit(
+            limit
         )
         return [_to_dto(model) for model in self.session.scalars(statement)]
 
+    def list_for_case(self, case_number: str) -> list[ImagingOperation]:
+        return self._list(case_number=case_number)
+
     def list_recent(self, limit: int = 100) -> list[ImagingOperation]:
-        statement = (
-            select(ImagingOperationModel)
-            .order_by(ImagingOperationModel.created_at.desc(), ImagingOperationModel.id.asc())
-            .limit(limit)
-        )
-        return [_to_dto(model) for model in self.session.scalars(statement)]
+        return self._list(limit=limit)
 
     def claim_for_acquisition(
         self,
@@ -78,10 +125,9 @@ class SqlAlchemyImagingRepository:
         started_at: datetime,
         blocker_mode: BlockerMode,
     ) -> ImagingOperation | None:
-        model = self.session.get(ImagingOperationModel, operation_id)
+        model = self._claim(operation_id, ImagingState.ACQUIRING)
         if model is None:
             return None
-        require_transition(ImagingState(model.state), ImagingState.ACQUIRING)
         model.blocker_mode = blocker_mode.value
         model.source_node = source.node
         model.source_kind = source.kind.value
@@ -101,10 +147,9 @@ class SqlAlchemyImagingRepository:
         return _to_dto(model)
 
     def resume_claim(self, operation_id: UUID, started_at: datetime) -> ImagingOperation | None:
-        model = self.session.get(ImagingOperationModel, operation_id)
+        model = self._claim(operation_id, ImagingState.ACQUIRING)
         if model is None:
             return None
-        require_transition(ImagingState(model.state), ImagingState.ACQUIRING)
         model.state = ImagingState.ACQUIRING.value
         model.failure_category = None
         model.started_at = started_at
@@ -113,10 +158,9 @@ class SqlAlchemyImagingRepository:
         return _to_dto(model)
 
     def mark_verifying(self, operation_id: UUID, copied_bytes: int, acquisition_sha256: str) -> ImagingOperation | None:
-        model = self.session.get(ImagingOperationModel, operation_id)
+        model = self._claim(operation_id, ImagingState.VERIFYING)
         if model is None:
             return None
-        require_transition(ImagingState(model.state), ImagingState.VERIFYING)
         model.copied_bytes = copied_bytes
         model.acquisition_sha256 = acquisition_sha256
         model.updated_at = now_utc()
@@ -134,8 +178,8 @@ class SqlAlchemyImagingRepository:
         model = self.session.get(ImagingOperationModel, operation_id)
         if model is None:
             return None
-        require_transition(
-            ImagingState(model.state),
+        self._require(
+            model,
             ImagingState.BYTE_VERIFIED,
             expected_bytes=model.expected_bytes,
             copied_bytes=model.copied_bytes,
@@ -159,10 +203,9 @@ class SqlAlchemyImagingRepository:
     ) -> ImagingOperation | None:
         if target not in _FAILURE_STATES:
             raise ImagingTransitionError("Only an interrupted, failed, or quarantined state can record a failure.")
-        model = self.session.get(ImagingOperationModel, operation_id)
+        model = self._claim(operation_id, target)
         if model is None:
             return None
-        require_transition(ImagingState(model.state), target)
         model.failure_category = failure.value
         model.finished_at = finished_at
         model.updated_at = finished_at
@@ -171,20 +214,13 @@ class SqlAlchemyImagingRepository:
         return _to_dto(model)
 
     def abandon(self, operation_id: UUID) -> ImagingOperation | None:
-        model = self.session.get(ImagingOperationModel, operation_id)
+        model = self._claim(operation_id, ImagingState.FAILED)
         if model is None:
             return None
         current = ImagingState(model.state)
-        if current is ImagingState.PREPARING:
-            failure = None
-        elif current in {ImagingState.ACQUIRING, ImagingState.VERIFYING, ImagingState.INTERRUPTED}:
-            failure = ImagingFailure.INTERRUPTED
-        else:
-            raise ImagingTransitionError("Only an unresolved operation can be abandoned.")
-        require_transition(current, ImagingState.FAILED)
+        failure = None if current is ImagingState.PREPARING else ImagingFailure.INTERRUPTED
         finished_at = now_utc()
-        if failure is not None:
-            model.failure_category = failure.value
+        model.failure_category = None if failure is None else failure.value
         model.state = ImagingState.FAILED.value
         model.finished_at = finished_at
         model.updated_at = finished_at

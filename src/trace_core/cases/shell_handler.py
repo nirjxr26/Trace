@@ -7,6 +7,7 @@ from trace_core.cases.domain import is_archived_filter, parse_status_value
 from trace_core.cases.dto import (
     CaseCreateDto,
     CaseFilterDto,
+    CaseResponseDto,
     CaseUpdateDto,
     parse_tags,
 )
@@ -71,6 +72,26 @@ STATUS_CHOICES = [
 
 FORMAT_CHOICES = [("table", "Formatted table view"), ("json", "Raw JSON export")]
 
+_ACTION_METHODS = {
+    "create": "_interactive_create_case",
+    "list": "_interactive_list_cases",
+    "cases": "_interactive_list_cases",
+    "show": "_interactive_show_case",
+    "edit": "_interactive_edit_case",
+    "review": "_interactive_review_case",
+    "close": "_interactive_close_case",
+    "delete": "_interactive_delete_case",
+    "restore": "_interactive_restore_case",
+    "imaging": "_interactive_list_imaging",
+    "imaging-reserve": "_interactive_reserve_imaging",
+    "imaging-acquire": "_interactive_acquire_imaging",
+    "imaging-abandon": "_interactive_abandon_imaging",
+    "select": "_select_case",
+    "use": "_select_case",
+    "deselect": "_deselect_case",
+    "unuse": "_deselect_case",
+}
+
 _CASE_VALUE_FLAGS = (
     "--status",
     "-s",
@@ -111,13 +132,8 @@ def _clear_active_if_matches(ctx: ShellContext, case_id: Any) -> None:
 
 
 def _parse_list_options(sub_args: list[str]) -> tuple[CaseFilterDto, str]:
-    from trace_core.cases.domain import STATUS_FILTER_KEYWORDS
-    from trace_core.core.errors import ValidationError
-
     raw_status = extract_flag_value(sub_args, "--status", "-s")
     status = parse_status_value(raw_status)
-    if raw_status and raw_status.upper() not in STATUS_FILTER_KEYWORDS and status is None:
-        raise ValidationError(f"Status '{raw_status}' is not valid. Valid: OPEN, UNDER_REVIEW, CLOSED, ARCHIVED, ALL.")
     search = extract_flag_value(sub_args, "--search", "-q")
     output = parse_output_format(sub_args)
     include_deleted = has_flag(sub_args, "--all", "-a") or is_archived_filter(raw_status)
@@ -236,7 +252,10 @@ class CaseShellCommandHandler(BaseShellHandler):
                 return complete_search_terms(ctx.service)
             if flag == "--tags":
                 return complete_tags(ctx.service)
-        except Exception:
+        except Exception as exc:
+            import structlog
+
+            structlog.get_logger().debug("case flag completion failed", flag=flag, error=str(exc))
             return []
         return None
 
@@ -295,8 +314,10 @@ class CaseShellCommandHandler(BaseShellHandler):
                 for c in cases[:15]:
                     if not any(c.number == cand[0] for cand in candidates):
                         candidates.append((c.number, c.title[:30]))
-            except Exception:
-                pass
+            except Exception as exc:
+                import structlog
+
+                structlog.get_logger().debug("case candidate fallback failed", error=str(exc))
         return candidates
 
     def _get_candidate_case_numbers(self, ctx: ShellContext) -> list[tuple[str, str]]:
@@ -311,61 +332,27 @@ class CaseShellCommandHandler(BaseShellHandler):
                 ranked = complete_from_cases(ctx.service, active_number=active, limit=20)
                 # complete_from_cases already ranked + cached + preview; just return
                 return self._prepend_active(ranked, ctx)[:20]
-            except Exception:
-                pass
+            except Exception as exc:
+                import structlog
+
+                structlog.get_logger().debug("cached case completions failed", error=str(exc))
         return self._fallback_candidates(ctx)
 
     def execute(self, action: str, args: list[str], ctx: ShellContext) -> bool:
         service: CaseService = ctx.service or CaseService()
 
         act = action.lower()
-        if act == "create":
-            self._interactive_create_case(service, ctx)
+        method = _ACTION_METHODS.get(act)
+        if method is not None:
+            getattr(self, method)(service, args, ctx)
             return True
-        if act in ("list", "cases"):
-            self._interactive_list_cases(service, args, ctx)
-            return True
-        if act == "show":
-            self._interactive_show_case(service, args, ctx)
-            return True
-        if act == "edit":
-            self._interactive_edit_case(service, args, ctx)
-            return True
-        if act == "review":
-            self._interactive_review_case(service, args, ctx)
-            return True
-        if act == "close":
-            self._interactive_close_case(service, args, ctx)
-            return True
-        if act == "delete":
-            self._interactive_delete_case(service, args, ctx)
-            return True
-        if act == "restore":
-            self._interactive_restore_case(service, args, ctx)
-            return True
-        if act == "imaging":
-            self._interactive_list_imaging(service, args, ctx)
-            return True
-        if act == "imaging-reserve":
-            self._interactive_reserve_imaging(service, args, ctx)
-            return True
-        if act == "imaging-acquire":
-            self._interactive_acquire_imaging(service, args, ctx)
-            return True
-        if act == "imaging-abandon":
-            self._interactive_abandon_imaging(service, args)
-            return True
-        if act in ("select", "use"):
-            self._select_case(service, args, ctx)
-            return True
-        if act in ("deselect", "unuse"):
-            ctx.active_case = None
-            console.print("[dim]Active case context cleared.[/dim]")
-            return True
-
         return self.unknown_action(
             act, f"Action '{act}' is not valid for case commands. Type 'help' for available actions."
         )
+
+    def _deselect_case(self, service: CaseService, sub_args: list[str], ctx: ShellContext) -> None:
+        ctx.active_case = None
+        console.print("[dim]Active case context cleared.[/dim]")
 
     def _interactive_list_imaging(self, service: CaseService, sub_args: list[str], ctx: ShellContext) -> None:
         from trace_core.imaging.service import ImagingService
@@ -438,7 +425,7 @@ class CaseShellCommandHandler(BaseShellHandler):
             console.print(f"  Image     {operation.image_relpath}")
             console.print(f"  Manifest  {operation.manifest_relpath}")
 
-    def _interactive_abandon_imaging(self, service: CaseService, sub_args: list[str]) -> None:
+    def _interactive_abandon_imaging(self, service: CaseService, sub_args: list[str], _ctx: ShellContext) -> None:
         from uuid import UUID
 
         from trace_core.core.errors import ValidationError
@@ -478,7 +465,7 @@ class CaseShellCommandHandler(BaseShellHandler):
             ident = Prompt.ask(f"\n[{THEME_TOKENS['section_title']}]{prompt_text}[/{THEME_TOKENS['section_title']}]")
         return ident.strip()
 
-    def _interactive_create_case(self, service: CaseService, ctx: ShellContext) -> None:
+    def _interactive_create_case(self, service: CaseService, _sub_args: list[str], ctx: ShellContext) -> None:
         render_wizard_header("New Case", "fields marked * are required")
 
         title = prompt_required("* Title", "Case title cannot be empty.")
@@ -491,8 +478,10 @@ class CaseShellCommandHandler(BaseShellHandler):
             existing = sorted({t for c in service.list_cases() for t in c.tags})[:10]
             if existing:
                 console.print(f"  [dim]Existing tags: {escape(', '.join(existing))}[/dim]")
-        except Exception:
-            pass
+        except Exception as exc:
+            import structlog
+
+            structlog.get_logger().debug("existing tag autosuggest failed", error=str(exc))
         tags_raw = prompt_optional("Tags", hint="comma-separated, optional")
 
         tags = parse_tags(tags_raw) or []
@@ -537,42 +526,59 @@ class CaseShellCommandHandler(BaseShellHandler):
             case, events = fetch_case_with_history(service, ident)
             render_case(case, output_format, events, do_case_device_rows(service.session_manager, case.number))
 
+    def _collect_edit_values(self, case: CaseResponseDto) -> tuple[dict[str, Any], str]:
+        console.print(
+            f"\n[{THEME_TOKENS['section_title']}]Editing Case '{case.number}'[/{THEME_TOKENS['section_title']}] [{THEME_TOKENS['muted']}](press Enter to keep current value):[/{THEME_TOKENS['muted']}]\n"
+        )
+        new_title = Prompt.ask(f"  [{THEME_TOKENS['label']}]Title[/{THEME_TOKENS['label']}]", default=case.title)
+        new_examiner = Prompt.ask(
+            f"  [{THEME_TOKENS['label']}]Lead Examiner[/{THEME_TOKENS['label']}]", default=case.lead_examiner
+        )
+        new_desc = Prompt.ask(
+            f"  [{THEME_TOKENS['label']}]Description[/{THEME_TOKENS['label']}]", default=case.description or ""
+        )
+        new_notes = Prompt.ask(
+            f"  [{THEME_TOKENS['label']}]Investigation Notes[/{THEME_TOKENS['label']}]", default=case.notes or ""
+        )
+        new_tags = Prompt.ask(
+            f"  [{THEME_TOKENS['label']}]Tags (comma-separated)[/{THEME_TOKENS['label']}]",
+            default=", ".join(case.tags) if case.tags else "",
+        )
+        reason = prompt_optional("Reason", hint="why, optional")
+
+        # Clear rules: required fields keep current on blank; optionals clear to "".
+        # (The service treats None and "" as the same empty and stores None,
+        # so the preview normalizes identically to stay in agreement with it.)
+        values = {
+            "title": new_title.strip() or case.title,
+            "lead_examiner": new_examiner.strip() or case.lead_examiner,
+            "description": new_desc.strip(),
+            "notes": new_notes.strip(),
+            "tags": parse_tags(new_tags) or [],
+        }
+        return values, reason
+
+    def _confirm_edit_changes(self, before: dict[str, Any], after: dict[str, Any]) -> bool | None:
+        from trace_core.audit.renderers import format_change_value
+        from trace_core.cases.domain import changed_fields
+
+        changed = changed_fields(before, after)
+        if not changed:
+            console.print("\n[dim]No changes detected.[/dim]\n")
+            return None
+        console.print(f"\n[{THEME_TOKENS['accent']}]Changes:[/{THEME_TOKENS['accent']}]")
+        for k in changed:
+            console.print(f'  {k}: "{format_change_value(before[k])}" → "{format_change_value(after[k])}"')
+        return prompt_confirm("Apply these changes?")
+
     def _interactive_edit_case(self, service: CaseService, sub_args: list[str], ctx: ShellContext) -> None:
         ident = self._resolve_or_prompt_identifier(sub_args, ctx, "to edit")
 
         with capture_cli_errors("Update Case", exit_on_error=False):
             case = service.get_case(ident)
-            console.print(
-                f"\n[{THEME_TOKENS['section_title']}]Editing Case '{case.number}'[/{THEME_TOKENS['section_title']}] [{THEME_TOKENS['muted']}](press Enter to keep current value):[/{THEME_TOKENS['muted']}]\n"
-            )
-            new_title = Prompt.ask(f"  [{THEME_TOKENS['label']}]Title[/{THEME_TOKENS['label']}]", default=case.title)
-            new_examiner = Prompt.ask(
-                f"  [{THEME_TOKENS['label']}]Lead Examiner[/{THEME_TOKENS['label']}]", default=case.lead_examiner
-            )
-            new_desc = Prompt.ask(
-                f"  [{THEME_TOKENS['label']}]Description[/{THEME_TOKENS['label']}]", default=case.description or ""
-            )
-            new_notes = Prompt.ask(
-                f"  [{THEME_TOKENS['label']}]Investigation Notes[/{THEME_TOKENS['label']}]", default=case.notes or ""
-            )
-            new_tags = Prompt.ask(
-                f"  [{THEME_TOKENS['label']}]Tags (comma-separated)[/{THEME_TOKENS['label']}]",
-                default=", ".join(case.tags) if case.tags else "",
-            )
-            reason = prompt_optional("Reason", hint="why, optional")
+            after_vals, reason = self._collect_edit_values(case)
 
-            # Clear rules: required fields keep current on blank; optionals clear to "".
-            # (The service treats None and "" as the same empty and stores None,
-            # so the preview normalizes identically to stay in agreement with it.)
-            new_title = new_title.strip() or case.title
-            new_examiner = new_examiner.strip() or case.lead_examiner
-            cleared_desc = new_desc.strip()
-            cleared_notes = new_notes.strip()
-            tag_list = parse_tags(new_tags) or []
-
-            # 5W1H diff preview before confirm
-            from trace_core.audit.renderers import format_change_value
-            from trace_core.cases.domain import changed_fields, normalise_optional, tracked_snapshot
+            from trace_core.cases.domain import normalise_optional, tracked_snapshot
 
             before = tracked_snapshot(case)
             # Same empty-normalization as the service (None == ""), so legacy ""
@@ -582,30 +588,25 @@ class CaseShellCommandHandler(BaseShellHandler):
                 "description": normalise_optional(before["description"]),
                 "notes": normalise_optional(before["notes"]),
             }
-            after_vals = {
-                "title": new_title,
-                "lead_examiner": new_examiner,
-                "description": normalise_optional(cleared_desc),
-                "notes": normalise_optional(cleared_notes),
-                "tags": tag_list,
+            preview = {
+                **after_vals,
+                "description": normalise_optional(after_vals["description"]),
+                "notes": normalise_optional(after_vals["notes"]),
             }
-            changed = changed_fields(before, after_vals)
-            if not changed:
-                console.print("\n[dim]No changes detected.[/dim]\n")
+
+            decision = self._confirm_edit_changes(before, preview)
+            if decision is None:
                 return
-            console.print(f"\n[{THEME_TOKENS['accent']}]Changes:[/{THEME_TOKENS['accent']}]")
-            for k in changed:
-                console.print(f'  {k}: "{format_change_value(before[k])}" → "{format_change_value(after_vals[k])}"')
-            if not prompt_confirm("Apply these changes?"):
+            if not decision:
                 print_cancelled("Edit")
                 return
 
             dto = CaseUpdateDto(
-                title=new_title,
-                lead_examiner=new_examiner,
-                description=cleared_desc,
-                notes=cleared_notes,
-                tags=tag_list,
+                title=after_vals["title"],
+                lead_examiner=after_vals["lead_examiner"],
+                description=after_vals["description"],
+                notes=after_vals["notes"],
+                tags=after_vals["tags"],
             )
             updated = service.update_case(ident, dto, reason=reason)
             _sync_active_case(ctx, updated)

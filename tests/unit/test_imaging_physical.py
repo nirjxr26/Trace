@@ -1,6 +1,7 @@
 import hashlib
 import json
 from pathlib import Path
+from typing import cast
 
 import pytest
 from textual.binding import Binding
@@ -28,6 +29,7 @@ from trace_core.devices.domain import (
     ProtectionEvidence,
     WpVerdict,
 )
+from trace_core.devices.service import DeviceService
 from trace_core.imaging.domain import (
     BlockerMode,
     ImagingDestinationError,
@@ -143,7 +145,7 @@ def test_physical_requires_explicit_opt_in(tmp_path: Path, temp_storage: Path) -
     number = _case(manager)
     source = synthetic.write_disk(tmp_path / "disk.dd", size=2048)
     devices = FakeDeviceService(str(source), source.stat().st_size)
-    service = ImagingService(manager, device_service=devices)
+    service = ImagingService(manager, device_service=cast(DeviceService, devices))
     operation = service.reserve(number)
 
     with pytest.raises(AuthorizationError):
@@ -158,7 +160,7 @@ def test_physical_acquire_produces_byte_verified_image(tmp_path: Path, temp_stor
     number = _case(manager)
     source = synthetic.write_disk(tmp_path / "disk.dd", size=4096)
     devices = FakeDeviceService(str(source), source.stat().st_size)
-    service = ImagingService(manager, device_service=devices)
+    service = ImagingService(manager, device_service=cast(DeviceService, devices))
     operation = service.reserve(number)
 
     completed = service.acquire(operation.id, str(source), allow_real_hardware=True)
@@ -182,7 +184,7 @@ def test_interrupted_physical_acquisition_resumes(tmp_path: Path, temp_storage: 
     number = _case(manager)
     source = synthetic.write_disk(tmp_path / "disk.dd", size=1024 * 1024 + 1024)
     devices = FakeDeviceService(str(source), source.stat().st_size)
-    service = ImagingService(manager, device_service=devices)
+    service = ImagingService(manager, device_service=cast(DeviceService, devices))
     operation = service.reserve(number)
     position = {"done": 0}
 
@@ -217,7 +219,7 @@ def test_acquiring_state_recovers_after_verification_mark_failure(
     number = _case(manager)
     source = synthetic.write_disk(tmp_path / "disk.dd", size=4096)
     devices = FakeDeviceService(str(source), source.stat().st_size)
-    service = ImagingService(manager, device_service=devices)
+    service = ImagingService(manager, device_service=cast(DeviceService, devices))
     operation = service.reserve(number)
     original = ImagingService._mark_verifying
     attempts = {"count": 0}
@@ -307,7 +309,7 @@ def test_verification_detects_image_corruption(tmp_path: Path, temp_storage: Pat
     number = _case(manager)
     source = synthetic.write_disk(tmp_path / "disk.dd", size=2048)
     devices = FakeDeviceService(str(source), source.stat().st_size)
-    service = ImagingService(manager, device_service=devices)
+    service = ImagingService(manager, device_service=cast(DeviceService, devices))
     operation = service.reserve(number)
     completed = service.acquire(operation.id, str(source), allow_real_hardware=True)
 
@@ -328,7 +330,7 @@ def test_cli_verify_reports_a_corrupted_image(
     number = _case(manager)
     source = synthetic.write_disk(tmp_path / "disk.dd", size=2048)
     devices = FakeDeviceService(str(source), source.stat().st_size)
-    service = ImagingService(manager, device_service=devices)
+    service = ImagingService(manager, device_service=cast(DeviceService, devices))
     operation = service.acquire(service.reserve(number).id, str(source), allow_real_hardware=True)
     monkeypatch.setattr("trace_core.core.service.db_manager", manager)
     image = _image_path(temp_storage, operation)
@@ -346,7 +348,7 @@ def test_tui_advertises_physical_acquire_binding() -> None:
     keys = {str(binding.key) for binding in ImagingView.BINDINGS if isinstance(binding, Binding)}
     assert "p" in keys
     assert "v" in keys
-    assert "Ctrl+P Commands" in TAB_HINTS["imaging"]
+    assert ("Ctrl+P", "Commands") in TAB_HINTS["imaging"]
 
 
 def test_manifest_carries_raw_format_and_piecewise_hashes(tmp_path: Path, temp_storage: Path) -> None:

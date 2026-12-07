@@ -1397,12 +1397,12 @@ def test_manifest_rejects_unsafe_artifact_filename() -> None:
 def test_non_https_manifest_url_is_policy_blocked() -> None:
     """H-11: a security refusal must not render as "check your network and retry"."""
     from trace_core.updates.errors import UpdateNetworkError, UpdatePolicyBlockedError
-    from trace_core.updates.sources import _validate_manifest_url
+    from trace_core.updates.sources import _validate_https_url
 
     with pytest.raises(UpdatePolicyBlockedError):
-        _validate_manifest_url("http://example.invalid/stable.json")
+        _validate_https_url("http://example.invalid/stable.json")
     assert not issubclass(UpdatePolicyBlockedError, UpdateNetworkError)
-    _validate_manifest_url("https://example.invalid/stable.json")
+    _validate_https_url("https://example.invalid/stable.json")
 
 
 def test_unknown_channel_is_policy_blocked_not_verification_failure() -> None:

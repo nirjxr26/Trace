@@ -9,7 +9,7 @@ import uuid
 from typing import Literal, Protocol, cast
 from uuid import UUID
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
 from trace_core.core.canonical import canonical_json
@@ -175,20 +175,33 @@ class SqlAlchemyDeviceRepository(
         return [_to_link(row) for row in self.session.scalars(stmt).all()]
 
     def links_for_node(self, node: str) -> list[CaseDeviceLink]:
+        if not node:
+            return []
         stmt = select(CaseDeviceModel).where(CaseDeviceModel.node == node).order_by(CaseDeviceModel.case_number)
         return [_to_link(row) for row in self.session.scalars(stmt).all()]
 
     def observed_devices(self) -> dict[str, ObservedDevice]:
-        stmt = select(
+        ranked = select(
             DeviceFingerprintModel.node,
             DeviceFingerprintModel.serial,
             DeviceFingerprintModel.model,
             DeviceFingerprintModel.capacity_bytes,
-        ).order_by(DeviceFingerprintModel.inspected_at.desc())
-        seen: dict[str, ObservedDevice] = {}
-        for node, serial, model, capacity_bytes in self.session.execute(stmt).all():
-            seen.setdefault(node, ObservedDevice(serial, model, capacity_bytes))
-        return seen
+            func.row_number()
+            .over(
+                partition_by=DeviceFingerprintModel.node,
+                order_by=(DeviceFingerprintModel.inspected_at.desc(), DeviceFingerprintModel.id.asc()),
+            )
+            .label("rank"),
+        ).subquery()
+        stmt = (
+            select(ranked.c.node, ranked.c.serial, ranked.c.model, ranked.c.capacity_bytes)
+            .where(ranked.c.rank == 1)
+            .order_by(ranked.c.node)
+        )
+        return {
+            node: ObservedDevice(serial, model, capacity_bytes)
+            for node, serial, model, capacity_bytes in self.session.execute(stmt).all()
+        }
 
     def add_link(self, link: CaseDeviceLink) -> None:
         self.session.add(

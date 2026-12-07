@@ -168,7 +168,8 @@ def test_installed_code_migration_uses_fresh_process(monkeypatch):
     applied = apply_migrations_with_installed_code("sqlite:////tmp/trace-e2e.db")
     assert applied == ["026_imaging_operations", "027_imaging_acquisition"]
     assert seen["argv"][0] == sys.executable
-    assert "apply_migrations" in seen["argv"][2]
+    assert seen["argv"][1] == "-m"
+    assert seen["argv"][2] == "trace_core.updates._migration_child"
     assert seen["kwargs"]["env"]["TRACE_DATABASE_URL"] == "sqlite:////tmp/trace-e2e.db"
 
 

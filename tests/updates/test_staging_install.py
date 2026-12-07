@@ -73,7 +73,7 @@ def test_staged_record_from_another_schema_is_not_verified(tmp_path, signed_rele
     from trace_core.core.fs import atomic_write_lines
 
     atomic_write_lines(target, [json.dumps(record, indent=2)])
-    assert staging_mod.read_staged_record(staging) is None
+    assert staging_mod.read_staged_record(staging).record is None
     assert staging_mod.is_verified_stage(staging, art_path) is False
 
 

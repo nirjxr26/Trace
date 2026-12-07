@@ -1,8 +1,9 @@
 """Device identity, classification and write-protection value objects. No I/O.
 
-Representation is frozen Pydantic throughout [D25]: these types land in signed,
-hash-committed audit payloads, and a frozen dataclass does not serialise
-identically to the canonical-JSON signing path.
+Representation is frozen Pydantic for every value object [D25]: these types land in
+signed, hash-committed audit payloads, and a frozen dataclass does not serialise
+identically to the canonical-JSON signing path. `ObservedDevice` is the one exception: a
+read-only NamedTuple projection of three stored columns, never a payload type.
 
 [ObservedSerial] is the structural half of [D13]. A serial is hardware-supplied
 data and bridges lie, so it is a distinct type rather than a bare ``str``. No
@@ -13,9 +14,9 @@ Ed25519 signature.
 
 from datetime import datetime
 from enum import StrEnum
-from typing import Literal, NamedTuple
+from typing import Annotated, Literal, NamedTuple
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from trace_core.core.domain import InvariantViolationError, require_utc, strip_controls
 from trace_core.core.errors import ApplicationError
@@ -23,6 +24,9 @@ from trace_core.core.errors import ApplicationError
 MAX_DEVICE_STRING = 512
 MAX_NODE_LENGTH = 4096
 MAX_CASE_NUMBER = 64
+MAX_ENUM_VALUE = 32
+
+Platform = Literal["linux", "windows", "fake"]
 
 
 class ObservedDevice(NamedTuple):
@@ -120,6 +124,9 @@ def _utc(value: datetime) -> datetime:
     return stamped
 
 
+UtcDatetime = Annotated[datetime, AfterValidator(_utc)]
+
+
 class _DeviceModel(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -193,10 +200,10 @@ class ProtectionCheck(_DeviceModel):
 class ProtectionEvidence(_DeviceModel):
     """The proof behind a verdict."""
 
-    platform: Literal["linux", "windows", "fake"]
+    platform: Platform
     checks: tuple[ProtectionCheck, ...]
     adapter_version: str
-    checked_at: datetime
+    checked_at: UtcDatetime
     unknown_cause: UnknownCause | None = None
 
     @field_validator("adapter_version")
@@ -204,23 +211,13 @@ class ProtectionEvidence(_DeviceModel):
     def validate_adapter_version(cls, v: str) -> str:
         return _bounded(v)
 
-    @field_validator("checked_at")
-    @classmethod
-    def validate_checked_at(cls, v: datetime) -> datetime:
-        return _utc(v)
-
 
 class DeviceInspection(_DeviceModel):
     """Identity half: what was observed."""
 
     device: DeviceInfo
     fingerprint: DeviceFingerprint
-    inspected_at: datetime
-
-    @field_validator("inspected_at")
-    @classmethod
-    def validate_inspected_at(cls, v: datetime) -> datetime:
-        return _utc(v)
+    inspected_at: UtcDatetime
 
 
 class StoredObservation(_DeviceModel):
@@ -236,16 +233,11 @@ class StoredObservation(_DeviceModel):
 
     node: str
     fingerprint: DeviceFingerprint
-    inspected_at: datetime
+    inspected_at: UtcDatetime
     inspected_by: str
     verdict: WpVerdict | None = None
     unknown_cause: UnknownCause | None = None
     evidence: ProtectionEvidence | None = None
-
-    @field_validator("inspected_at")
-    @classmethod
-    def validate_inspected_at(cls, v: datetime) -> datetime:
-        return _utc(v)
 
 
 class CaseDeviceLink(_DeviceModel):
@@ -287,12 +279,7 @@ class GateCheck(_DeviceModel):
 
     verdict: WpVerdict
     evidence: ProtectionEvidence
-    checked_at: datetime
-
-    @field_validator("checked_at")
-    @classmethod
-    def validate_checked_at(cls, v: datetime) -> datetime:
-        return _utc(v)
+    checked_at: UtcDatetime
 
     @model_validator(mode="after")
     def require_cause_when_unknown(self) -> "GateCheck":
@@ -333,9 +320,22 @@ class BootDiskRefusalError(DeviceError):
         self.evidence = evidence
 
 
-RESULT_TRUE = "True"
-RESULT_FALSE = "False"
-CHECK_BOOT_DISK = "boot_disk"
+class ProbeResult(StrEnum):
+    TRUE = "True"
+    FALSE = "False"
+
+
+class ProbeCheck(StrEnum):
+    EXISTS = "exists"
+    OPEN_EXCLUSIVE = "open_exclusive"
+    SYSFS_RO = "sysfs_ro"
+    BLKROGET = "blkroget"
+    IOCTL_IS_WRITABLE = "ioctl_is_writable"
+    PARENT_WRITABLE = "parent_writable"
+    BOOT_DISK = "boot_disk"
+
+
+CHECK_BOOT_DISK = ProbeCheck.BOOT_DISK
 
 
 def verdict_for(
@@ -355,7 +355,7 @@ def verdict_for(
 
     Scoping by name is what makes the rule safe. An adapter emits several rows, and a
     value-only scan reads whichever row happens to carry the string: the Windows
-    existence row is hard-coded to `RESULT_TRUE`, so an unscoped scan matched it, made
+    existence row is hard-coded to `ProbeResult.TRUE`, so an unscoped scan matched it, made
     `READ_ONLY` unreachable, and reported every device `WRITABLE` into a signed,
     append-only ledger row that can never be corrected.
 

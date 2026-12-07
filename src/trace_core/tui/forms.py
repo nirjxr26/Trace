@@ -5,19 +5,21 @@ reachable on short terminals.
 """
 
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.events import Key
 from textual.screen import ModalScreen
-from textual.timer import Timer
 from textual.widgets import Button, Input, Label, ListView, Static
 
 from trace_core.tui.design.css import MODAL_CSS_PREFIX
 from trace_core.tui.design.widgets import FlatButton, ModalFrame
 from trace_core.tui.theme import SELECT_PREFIX
+from trace_core.tui.widgets import SearchDebounce
 
 ESCAPES: list[Binding | tuple[str, str] | tuple[str, str, str]] = [("escape", "dismiss_cancel", "Back")]
 CASE_PICK_LIST_SELECTOR = "#case-pick-list"
@@ -34,15 +36,24 @@ class _BaseModal(ModalScreen):
         self.dismiss(None)
 
 
-FIELD_LABELS: dict[str, str] = {
-    "title": "Title *",
-    "examiner": "Lead examiner *",
-    "number": "Number (blank = auto)",
-    "tags": "Tags (comma-separated)",
-    "reason": "Reason (why)",
-    "description": "Description",
-    "notes": "Notes",
-}
+@dataclass(frozen=True)
+class _Field:
+    key: str
+    label: str
+    create: bool = True
+    edit: bool = True
+    required: bool = False
+
+
+CASE_FIELDS: tuple[_Field, ...] = (
+    _Field("title", "Title *", required=True),
+    _Field("examiner", "Lead examiner *", required=True),
+    _Field("number", "Number (blank = auto)", edit=False),
+    _Field("tags", "Tags (comma-separated)"),
+    _Field("reason", "Reason (why)", create=False),
+    _Field("description", "Description"),
+    _Field("notes", "Notes"),
+)
 
 
 class CaseForm(_BaseModal):
@@ -63,23 +74,6 @@ class CaseForm(_BaseModal):
     """
     )
 
-    CREATE_FIELDS: tuple[tuple[str, str], ...] = (
-        ("title", FIELD_LABELS["title"]),
-        ("examiner", FIELD_LABELS["examiner"]),
-        ("number", FIELD_LABELS["number"]),
-        ("tags", FIELD_LABELS["tags"]),
-        ("description", FIELD_LABELS["description"]),
-        ("notes", FIELD_LABELS["notes"]),
-    )
-    EDIT_FIELDS: tuple[tuple[str, str], ...] = (
-        ("title", FIELD_LABELS["title"]),
-        ("examiner", FIELD_LABELS["examiner"]),
-        ("tags", FIELD_LABELS["tags"]),
-        ("reason", FIELD_LABELS["reason"]),
-        ("description", FIELD_LABELS["description"]),
-        ("notes", FIELD_LABELS["notes"]),
-    )
-
     def __init__(
         self, heading: str = "New case", initial: dict[str, str] | None = None, for_create: bool = True
     ) -> None:
@@ -87,16 +81,21 @@ class CaseForm(_BaseModal):
         self._heading = heading
         self._initial = initial or {}
         self._for_create = for_create
-        self._fields = self.CREATE_FIELDS if for_create else self.EDIT_FIELDS
+        self._fields = tuple(field for field in CASE_FIELDS if (field.create if for_create else field.edit))
 
     def compose(self) -> ComposeResult:
         with ModalFrame(widget_id="case-form"):
             yield Label("CREATE CASE" if self._for_create else "EDIT CASE", id="case-heading")
             with VerticalScroll(id="case-fields"):
-                for key, label in self._fields:
+                for field in self._fields:
+                    label = field.label
                     with Horizontal(classes="modal-field-row"):
                         yield Static(f"{label:<23}:", classes="modal-field-label")
-                        yield Input(value=self._initial.get(key, ""), id=f"field-{key}", classes="modal-input")
+                        yield Input(
+                            value=self._initial.get(field.key, ""),
+                            id=f"field-{field.key}",
+                            classes="modal-input",
+                        )
             with Horizontal(id="case-buttons"):
                 yield FlatButton("Save", id="save", classes="modal-button")
                 yield FlatButton("Cancel", id="cancel", classes="modal-button")
@@ -108,7 +107,7 @@ class CaseForm(_BaseModal):
     def _next_field(self, event: Input.Submitted) -> None:
         """Enter moves to the next field; on the last field it saves."""
         event.stop()
-        keys = [key for key, _ in self._fields]
+        keys = [field.key for field in self._fields]
         try:
             current = (event.input.id or "").removeprefix("field-")
             nxt = keys[keys.index(current) + 1]
@@ -121,10 +120,9 @@ class CaseForm(_BaseModal):
 
     @on(Button.Pressed, "#save")
     def _save(self) -> None:
-        values = {key: self.query_one(f"#field-{key}", Input).value.strip() for key, _ in self._fields}
-        values.setdefault("number", "")
-        values.setdefault("reason", "")
-        if not values["title"] or not values["examiner"]:
+        values = {field.key: "" for field in CASE_FIELDS}
+        values.update({field.key: self.query_one(f"#field-{field.key}", Input).value.strip() for field in self._fields})
+        if any(field.required and not values[field.key] for field in self._fields):
             self.app.notify("Title and examiner are required.", severity="error")
             return
         self.dismiss(values)
@@ -182,8 +180,7 @@ class TextInputModal(_BaseModal):
     #text-box Input:focus { border: none; background: transparent; background-tint: transparent; }
     #text-box Input.second { margin-top: 1; }
     .text-buttons { height: 3; align: center middle; margin-top: 1; }
-    #text-box Button { border: none; background: $panel; background-tint: transparent; color: $text; width: 18; min-width: 18; height: 3; text-align: center; content-align: center middle; text-style: bold; }
-    #text-box Button:hover, #text-box Button:focus { border: none; background: $panel; background-tint: transparent; color: $accent; }
+    #text-box Button { width: 18; min-width: 18; }
     #text-box .modal-button { margin: 0 1; }
     """
     )
@@ -457,7 +454,7 @@ class CasePicker(_BaseModal):
         self._title = title
         self._rows: list[tuple[str, str]] = []
         self._pending = ""
-        self._search_timer: Timer | None = None
+        self._search = SearchDebounce(self)
 
     def compose(self) -> ComposeResult:
         with ModalFrame(widget_id="case-pick-box"):
@@ -493,18 +490,13 @@ class CasePicker(_BaseModal):
     @on(Input.Changed, "#case-pick-filter")
     def _filtered(self, event: Input.Changed) -> None:
         self._pending = event.value
-        if self._search_timer is not None:
-            self._search_timer.stop()
-        self._search_timer = self.set_timer(0.25, self._apply_pending)
+        self._search.schedule(self._apply_pending)
 
     def _apply_pending(self) -> None:
         self._rebuild(self._pending)
 
     def _flush_pending(self) -> None:
-        if self._search_timer is not None:
-            self._search_timer.stop()
-            self._search_timer = None
-            self._rebuild(self._pending)
+        self._search.flush()
 
     @on(Input.Submitted, "#case-pick-filter")
     def _submitted(self, event: Input.Submitted) -> None:
@@ -518,7 +510,7 @@ class CasePicker(_BaseModal):
         if event.list_view.index is not None and 0 <= event.list_view.index < len(self._rows):
             self.dismiss(self._rows[event.list_view.index][0])
 
-    def on_key(self, event) -> None:  # type: ignore[no-untyped-def]
+    def on_key(self, event: Key) -> None:
         """Hand the first Down to the list, then let the list own the arrow keys.
 
         Stopping every "down" swallowed the event before ListView could move its cursor,

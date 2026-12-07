@@ -6,7 +6,9 @@ import shutil
 import subprocess
 import sys
 import threading
+from dataclasses import dataclass
 from pathlib import Path
+from typing import TypedDict
 
 import structlog
 
@@ -21,10 +23,11 @@ from trace_core.updates.errors import (
 
 _PG_RESTORE_TIMEOUT_SECONDS = 600
 _PG_BACKUP_TIMEOUT_SECONDS = 300
+_MIGRATION_TIMEOUT_SECONDS = 600
+_MAX_BACKUP_STAMP_ATTEMPTS = 100
 _BACKUP_FAILED = "database backup failed"
 BACKUP_PATH_REFUSED = "backup path refused; cannot restore"
 
-_CREDENTIAL_URL_RE = re.compile(r"(://)[^@\s/]+@")
 _CREDENTIAL_KV_RE = re.compile(r"(?i)\b(password|passwd|pwd|token|secret|api[_-]?key)\s*[=:]\s*\S+")
 _SQL_RE = re.compile(
     r"(?is)\b(?:SELECT|INSERT|UPDATE|DELETE|CREATE|DROP|ALTER|TRUNCATE|REPLACE|VACUUM|PRAGMA|WITH|GRANT|REVOKE)\b[^;]*;?"
@@ -33,7 +36,9 @@ _PATH_RE = re.compile(r"(?:[A-Za-z]:[\\/]|/)[^\s\"'<>|,;]+")
 
 
 def _redact_migration_output(text: str) -> str:
-    text = _CREDENTIAL_URL_RE.sub(r"\1<credentials>@", text)
+    from trace_core.updates.redaction import redact_url_credentials
+
+    text = redact_url_credentials(text, "<credentials>@")
     text = _CREDENTIAL_KV_RE.sub(r"\1=<redacted>", text)
     text = _SQL_RE.sub("<sql>", text)
     return _PATH_RE.sub("<path>", text)
@@ -52,25 +57,10 @@ def _ambient_tx() -> str | None:
     return getattr(_local, "tx", None)
 
 
-def update_migration_owner(transaction_id: str):  # type: ignore[no-untyped-def]
-    from contextlib import contextmanager
+def update_migration_owner(transaction_id: str) -> contextlib.AbstractContextManager[None]:
+    from trace_core.updates.lock import thread_local_scope
 
-    @contextmanager
-    def _owner():  # type: ignore[no-untyped-def]
-        previous = getattr(_local, "tx", None)
-        _local.tx = transaction_id
-        try:
-            yield
-        finally:
-            if previous is None:
-                try:
-                    del _local.tx
-                except AttributeError:
-                    pass
-            else:
-                _local.tx = previous
-
-    return _owner()
+    return thread_local_scope(_local, "tx", transaction_id)
 
 
 def is_owner(transaction_id: str) -> bool:
@@ -133,30 +123,21 @@ def current_schema_version(manager: DatabaseSessionManager) -> int:
 
 
 def apply_migrations_with_installed_code(database_url: str | None = None) -> list[str]:
-    code = (
-        "import json\n"
-        "from trace_core.core.database.migrations import apply_migrations, verify_migration_checksums\n"
-        "from trace_core.core.database.session import db_manager\n"
-        "applied = apply_migrations(db_manager.engine)\n"
-        "verify_migration_checksums(db_manager.engine)\n"
-        "print('TRACE_APPLIED=' + json.dumps(applied))\n"
-    )
     from trace_core.core.settings import settings
+    from trace_core.updates._migration_child import APPLIED_PREFIX
 
     env = os.environ.copy()
     env["TRACE_DATABASE_URL"] = database_url or settings.database_url
     env["TRACE_STORAGE_ROOT"] = str(settings.storage_root)
     result = subprocess.run(
-        [sys.executable, "-c", code],
+        [sys.executable, "-m", "trace_core.updates._migration_child"],
         capture_output=True,
         text=True,
         env=env,
-        timeout=600,
+        timeout=_MIGRATION_TIMEOUT_SECONDS,
         check=False,
     )
     if result.returncode != 0:
-        from trace_core.core.settings import settings
-
         if settings.debug:
             structlog.get_logger().debug(
                 "database migration subprocess failed",
@@ -165,8 +146,8 @@ def apply_migrations_with_installed_code(database_url: str | None = None) -> lis
             )
         raise UpdateError("database migration failed; run with TRACE_DEBUG=1 for technical details")
     for line in result.stdout.splitlines():
-        if line.startswith("TRACE_APPLIED="):
-            return json.loads(line.split("=", 1)[1])
+        if line.startswith(APPLIED_PREFIX):
+            return json.loads(line[len(APPLIED_PREFIX) :])
     raise UpdateError("database migration reported no applied-migration result")
 
 
@@ -266,22 +247,26 @@ def _checkpoint_sqlite(live: Path) -> None:
         conn.close()
 
 
+def _reset_session_manager(manager: DatabaseSessionManager) -> None:
+    engine, manager._engine = manager._engine, None
+    manager._session_factory = None
+    if engine is not None:
+        engine.dispose()
+
+
 def _restore_sqlite(src: Path, live: Path, manager: DatabaseSessionManager) -> None:
     """Replace a SQLite database from a backup, keeping the current file if anything fails.
 
     Restores to a sibling first and verifies it, then swaps. A copy that fails partway leaves
     the live database untouched instead of half-overwritten.
     """
-    if manager._engine is not None:
-        manager._engine.dispose()
+    _reset_session_manager(manager)
     if live.exists():
         _checkpoint_sqlite(live)
     staged = live.with_name(live.name + ".restore")
     try:
         shutil.copy2(src, staged)
         if sqlite3_usable(staged):
-            if manager._engine is not None:
-                manager._engine.dispose()
             os.replace(staged, live)
         else:
             raise RecoveryError("the restored database could not be opened; the current one was left in place")
@@ -293,13 +278,11 @@ def _restore_sqlite(src: Path, live: Path, manager: DatabaseSessionManager) -> N
         staged.unlink(missing_ok=True)
     for sidecar in sqlite_sidecars(live):
         sidecar.unlink(missing_ok=True)
-    manager._engine = None
-    manager._session_factory = None
+    _reset_session_manager(manager)
 
 
-def restore_backup(backup_path: str | Path, manager: DatabaseSessionManager) -> None:
+def _confined_existing_backup(backup_path: str | Path) -> Path:
     src = _confine_backup_path(backup_path)
-    url = manager._url
     if not src.is_file() or src.stat().st_size == 0:
         raise RecoveryError("backup missing or empty; cannot restore")
     # Re-resolve after existence check to close symlink-swap TOCTOU.
@@ -309,36 +292,40 @@ def restore_backup(backup_path: str | Path, manager: DatabaseSessionManager) -> 
         os.close(fd)
     except OSError as e:
         raise RecoveryError(BACKUP_PATH_REFUSED) from e
+    return src
+
+
+def _restore_postgres(src: Path, url: str) -> None:
+    clean_url, password = _pg_parts(url)
+    try:
+        env = _pg_env(password)
+        with src.open("rb") as handle:
+            subprocess.run(
+                ["psql", "-v", "ON_ERROR_STOP=1", clean_url, "-f", "-"],
+                stdin=handle,
+                stderr=subprocess.DEVNULL,
+                timeout=_PG_RESTORE_TIMEOUT_SECONDS,
+                check=True,
+                env=env,
+            )
+    except (OSError, subprocess.SubprocessError) as e:
+        raise RecoveryError("database restore failed") from e
+
+
+def restore_backup(backup_path: str | Path, manager: DatabaseSessionManager) -> None:
+    src = _confined_existing_backup(backup_path)
+    url = manager._url
     live = sqlite_file_path(url)
     if live is not None:
         _restore_sqlite(src, live, manager)
         return
     if url.startswith("postgresql"):
-        clean_url, password = _pg_parts(url)
-        try:
-            env = _pg_env(password)
-            with src.open("rb") as handle:
-                subprocess.run(
-                    ["psql", "-v", "ON_ERROR_STOP=1", clean_url, "-f", "-"],
-                    stdin=handle,
-                    stderr=subprocess.DEVNULL,
-                    timeout=_PG_RESTORE_TIMEOUT_SECONDS,
-                    check=True,
-                    env=env,
-                )
-        except (OSError, subprocess.SubprocessError) as e:
-            raise RecoveryError("database restore failed") from e
+        _restore_postgres(src, url)
         return
     raise RecoveryError(f"restore unsupported for {url.split(':', 1)[0]}")
 
 
-def rollback_release(
-    base: str | Path,
-    manager: DatabaseSessionManager,
-    backup_path: str | Path | None,
-    *,
-    target: str | None = None,
-) -> str:
+def _rollback_target(base: str | Path, target: str | None) -> str:
     from trace_core.updates.verifier import is_safe_filename
     from trace_updater import updater as updater_mod
 
@@ -347,6 +334,17 @@ def rollback_release(
         raise RecoveryError("no previous release to restore")
     if not isinstance(previous, str) or not is_safe_filename(previous):
         raise RecoveryError("previous release name is not safe to restore; manual inspection required")
+    return previous
+
+
+def _ensure_rollback_schema(
+    base: str | Path,
+    manager: DatabaseSessionManager,
+    previous: str,
+    backup_path: str | Path | None,
+) -> None:
+    from trace_updater import updater as updater_mod
+
     meta = updater_mod.read_release_meta(base, previous)
     if meta is None:
         raise RecoveryError(f"previous release {previous} carries no compatibility metadata")
@@ -357,6 +355,9 @@ def rollback_release(
         restore_backup(backup_path, manager)
         if current_schema_version(manager) < schema_min:
             raise RecoveryError(f"previous release {previous} still incompatible after restore")
+
+
+def _restore_previous_code(base: str | Path, previous: str) -> None:
     # Code before pointer: reinstalling the retained wheel first means a pip
     # failure leaves the (failed) pointer untouched for RECOVERY_REQUIRED,
     # never a flipped pointer over stale code.
@@ -366,9 +367,27 @@ def rollback_release(
         pip_backend.restore_release(base, previous)
     except UpdateError as e:
         raise RecoveryError(f"previous release {previous} found but its code could not be reinstalled: {e}") from e
+
+
+def _activate_previous(base: str | Path, previous: str) -> None:
+    from trace_updater import updater as updater_mod
+
     failed = updater_mod.read_active(base)
     updater_mod.activate(base, previous)
     _advance_previous(base, previous, failed)
+
+
+def rollback_release(
+    base: str | Path,
+    manager: DatabaseSessionManager,
+    backup_path: str | Path | None,
+    *,
+    target: str | None = None,
+) -> str:
+    previous = _rollback_target(base, target)
+    _ensure_rollback_schema(base, manager, previous, backup_path)
+    _restore_previous_code(base, previous)
+    _activate_previous(base, previous)
     return previous
 
 
@@ -399,7 +418,7 @@ def _unique_stamp(dest: Path) -> str:
     base = now_utc().strftime("%Y%m%dT%H%M%SZ")
     if not any(dest.glob(f"trace-backup-{base}*")):
         return base
-    for n in range(2, 100):
+    for n in range(2, _MAX_BACKUP_STAMP_ATTEMPTS):
         candidate = f"{base}-{n}"
         if not any(dest.glob(f"trace-backup-{candidate}*")):
             return candidate
@@ -444,6 +463,25 @@ def backup_database(manager: DatabaseSessionManager, dest_dir: str | Path) -> Pa
     raise UpdateError(f"backup unsupported for {url.split(':', 1)[0]}")
 
 
+class MigrationResult(TypedDict):
+    applied: list[str]
+    schema: int
+    backup: str | None
+    backup_waived: str | None
+
+
+@dataclass(frozen=True)
+class MigrationRequest:
+    manager: DatabaseSessionManager
+    transaction_id: str
+    schema_min: int | None = None
+    schema_target: int | None = None
+    backup_required: bool = False
+    backup_dir: str | Path | None = None
+    backup_waiver: str | None = None
+    use_installed_code: bool = False
+
+
 def run_updater_migration(
     manager: DatabaseSessionManager,
     transaction_id: str,
@@ -453,9 +491,19 @@ def run_updater_migration(
     backup_dir: str | Path | None = None,
     backup_waiver: str | None = None,
     use_installed_code: bool = False,
-) -> dict:
+) -> MigrationResult:
     from trace_core.updates.lock import update_lock
 
+    request = MigrationRequest(
+        manager,
+        transaction_id,
+        schema_min=schema_min,
+        schema_target=schema_target,
+        backup_required=backup_required,
+        backup_dir=backup_dir,
+        backup_waiver=backup_waiver,
+        use_installed_code=use_installed_code,
+    )
     with update_lock():
         state, active = marker_state()
         if state == "unreadable":
@@ -473,16 +521,7 @@ def run_updater_migration(
             begin_update_migration(transaction_id)
         try:
             with update_migration_owner(transaction_id):
-                return _run_updater_migration_locked(
-                    manager,
-                    transaction_id,
-                    schema_min=schema_min,
-                    schema_target=schema_target,
-                    backup_required=backup_required,
-                    backup_dir=backup_dir,
-                    backup_waiver=backup_waiver,
-                    use_installed_code=use_installed_code,
-                )
+                return _run_updater_migration_locked(request)
         finally:
             # A caller-owned marker is released by whoever reached a terminal state.
             if not caller_owns:
@@ -490,18 +529,12 @@ def run_updater_migration(
                     finish_update_migration(transaction_id)
 
 
-def _migration_backup(
-    manager: DatabaseSessionManager,
-    backup_required: bool,
-    would_advance: bool,
-    backup_dir: str | Path | None,
-    backup_waiver: str | None,
-) -> Path | None:
-    if not (backup_required or (would_advance and backup_waiver is None)):
+def _migration_backup(request: MigrationRequest, would_advance: bool) -> Path | None:
+    if not (request.backup_required or (would_advance and request.backup_waiver is None)):
         return None
-    if backup_dir is None:
+    if request.backup_dir is None:
         raise UpdateError("backup required but no backup directory given")
-    return backup_database(manager, backup_dir)
+    return backup_database(request.manager, request.backup_dir)
 
 
 def _apply_migrations(manager: DatabaseSessionManager, use_installed_code: bool) -> list[str]:
@@ -514,36 +547,28 @@ def _apply_migrations(manager: DatabaseSessionManager, use_installed_code: bool)
     return applied
 
 
-def _run_updater_migration_locked(
-    manager: DatabaseSessionManager,
-    transaction_id: str,
-    schema_min: int | None = None,
-    schema_target: int | None = None,
-    backup_required: bool = False,
-    backup_dir: str | Path | None = None,
-    backup_waiver: str | None = None,
-    use_installed_code: bool = False,
-) -> dict:
+def _run_updater_migration_locked(request: MigrationRequest) -> MigrationResult:
+    manager = request.manager
     backup_path: Path | None = None
-    mutated = False
+    migrations_started = False
     try:
         current = current_schema_version(manager)
-        would_advance = schema_target is not None and schema_target > current
-        backup_path = _migration_backup(manager, backup_required, would_advance, backup_dir, backup_waiver)
-        verify_compatibility(manager, schema_min, schema_target)
-        mutated = True
-        applied = _apply_migrations(manager, use_installed_code)
+        would_advance = request.schema_target is not None and request.schema_target > current
+        backup_path = _migration_backup(request, would_advance)
+        verify_compatibility(manager, request.schema_min, request.schema_target)
+        migrations_started = True
+        applied = _apply_migrations(manager, request.use_installed_code)
         after = current_schema_version(manager)
-        if schema_target is not None and after < schema_target:
-            raise MigrationCompatibilityError(f"schema {after} below target {schema_target}")
-        result = {
+        if request.schema_target is not None and after < request.schema_target:
+            raise MigrationCompatibilityError(f"schema {after} below target {request.schema_target}")
+        result: MigrationResult = {
             "applied": applied,
             "schema": after,
             "backup": str(backup_path) if backup_path else None,
-            "backup_waived": backup_waiver if (would_advance and backup_path is None) else None,
+            "backup_waived": request.backup_waiver if (would_advance and backup_path is None) else None,
         }
     except Exception:
-        if backup_path is not None and not mutated:
+        if backup_path is not None and not migrations_started:
             with contextlib.suppress(OSError):
                 Path(backup_path).unlink()
             backup_path = None

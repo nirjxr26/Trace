@@ -1,19 +1,27 @@
 import pytest
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
-from trace_core.mcp.schemas import AuditExportArgs, CaseListArgs, DeviceLinksArgs, UninstallArgs
+from trace_core.mcp.schemas import (
+    AuditExportArgs,
+    BundleFilename,
+    CaseCreateArgs,
+    DeviceLinksArgs,
+    Limit,
+    UninstallArgs,
+)
 
 
-def test_case_list_bounds() -> None:
+def test_limit_bounds() -> None:
+    adapter = TypeAdapter(Limit)
     with pytest.raises(ValidationError):
-        CaseListArgs(limit=0)
+        adapter.validate_python(0)
     with pytest.raises(ValidationError):
-        CaseListArgs(limit=201)
+        adapter.validate_python(201)
 
 
 def test_extra_fields_forbidden() -> None:
     with pytest.raises(ValidationError):
-        CaseListArgs.model_validate({"actor": "admin"})
+        CaseCreateArgs.model_validate({"title": "x", "lead_examiner": "y", "actor": "admin"})
 
 
 def test_device_links_requires_exactly_one_target() -> None:
@@ -21,6 +29,14 @@ def test_device_links_requires_exactly_one_target() -> None:
         DeviceLinksArgs()
     with pytest.raises(ValidationError):
         DeviceLinksArgs(case_number="2026-CR-0001", node="/dev/sda")
+
+
+def test_bundle_filename_bounds() -> None:
+    adapter = TypeAdapter(BundleFilename)
+    with pytest.raises(ValidationError):
+        adapter.validate_python("")
+    with pytest.raises(ValidationError):
+        adapter.validate_python("x" * 129)
 
 
 def test_bundle_filename_rejects_traversal() -> None:

@@ -1,8 +1,10 @@
 import pathlib
 from pathlib import Path
+from typing import cast
 
 import pytest
 
+from trace_core.core.database.session import DatabaseSessionManager
 from trace_core.updates import bootstrap, selfheal
 
 
@@ -92,7 +94,7 @@ def _patch_drift(monkeypatch) -> list[int]:
 def test_a_recorded_migration_whose_verifier_fails_is_reapplied(monkeypatch) -> None:
     applied = _patch_drift(monkeypatch)
 
-    assert selfheal.heal_schema_drift() is True
+    assert selfheal.heal_schema_drift(cast(DatabaseSessionManager, _StubManager())) is True
     assert applied == [18]
 
 
@@ -103,7 +105,7 @@ def test_a_migration_whose_repair_does_not_take_is_rolled_back(monkeypatch) -> N
     monkeypatch.setattr(migrations_mod, "MIGRATION_VERIFIERS", {18: lambda conn: False})
 
     with pytest.raises(RuntimeError, match="failed re-verification"):
-        selfheal.heal_schema_drift()
+        selfheal.heal_schema_drift(cast(DatabaseSessionManager, _StubManager()))
 
 
 def test_a_verified_migration_is_left_alone(monkeypatch) -> None:
@@ -112,7 +114,7 @@ def test_a_verified_migration_is_left_alone(monkeypatch) -> None:
 
     monkeypatch.setattr(migrations_mod, "MIGRATION_VERIFIERS", {18: lambda conn: True})
 
-    assert selfheal.heal_schema_drift() is False
+    assert selfheal.heal_schema_drift(cast(DatabaseSessionManager, _StubManager())) is False
     assert applied == []
 
 
@@ -209,7 +211,7 @@ def test_self_heal_failures_reach_the_log(tmp_path, monkeypatch, caplog) -> None
     monkeypatch.setattr(
         selfheal,
         "run_self_heal",
-        lambda: [selfheal.SelfCheck("state files", False, "could not read x - left in place")],
+        lambda **_kwargs: [selfheal.SelfCheck("state files", False, "could not read x - left in place")],
     )
     monkeypatch.setattr(selfheal, "heal_schema_drift", lambda: False)
     selfheal._maybe_heal()

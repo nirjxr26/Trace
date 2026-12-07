@@ -1,9 +1,13 @@
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from trace_core.core.fs import JsonFileVerdict, classify_json_file, ensure_dir
 from trace_core.core.logging import get_logger
+
+if TYPE_CHECKING:
+    from trace_core.core.database.session import DatabaseSessionManager
 
 TRUST_ANCHOR_NAME = "trust anchor"
 STATE_FILES_NAME = "state files"
@@ -116,7 +120,7 @@ def check_artifact_tmp() -> SelfCheck:
     return _guard("artifact tmp", run)
 
 
-def heal_schema_drift() -> bool:
+def heal_schema_drift(manager: "DatabaseSessionManager") -> bool:
     """Re-apply an already-recorded migration whose verifier now fails.
 
     Every migration body is written idempotently (IF NOT EXISTS / ensure_column /
@@ -125,23 +129,22 @@ def heal_schema_drift() -> bool:
     write happens.
     """
     from trace_core.core.database.migrations import MIGRATION_VERIFIERS, MIGRATIONS, apply_migrations
-    from trace_core.core.database.session import db_manager
 
     healed: list[str] = []
-    with db_manager.engine.connect() as conn:
+    with manager.engine.connect() as conn:
         for version, name, action in MIGRATIONS:
             verifier = MIGRATION_VERIFIERS.get(version)
             if verifier is None or not _recorded(conn, version):
                 continue
             if verifier(conn):
                 continue
-            with db_manager.engine.begin() as fix:
+            with manager.engine.begin() as fix:
                 action(fix)
                 if not verifier(fix):
                     raise RuntimeError(f"Migration {name} failed re-verification; rolled back, not repaired.")
             healed.append(name)
     if healed:
-        apply_migrations(db_manager.engine)
+        apply_migrations(manager.engine)
     return bool(healed)
 
 
@@ -161,11 +164,10 @@ EXPLICIT_CHECKS = CHECKS + (check_state_json, check_artifact_tmp)
 
 _LAST_HEAL = 0.0
 _HEAL_INTERVAL = 300.0
-_automatic_only = False
 
 
 def _maybe_heal() -> None:
-    global _LAST_HEAL, _automatic_only
+    global _LAST_HEAL
     from trace_core.updates.lock import try_update_lock
 
     now = time.monotonic()
@@ -175,18 +177,14 @@ def _maybe_heal() -> None:
         if not held:
             return
         _LAST_HEAL = now
-        _automatic_only = True
-        try:
-            log = get_logger()
-            for result in run_self_heal():
-                if not result.ok:
-                    log.warning("self-heal check failed", check=result.name, detail=result.detail)
-        finally:
-            _automatic_only = False
+        log = get_logger()
+        for result in run_self_heal(automatic=True):
+            if not result.ok:
+                log.warning("self-heal check failed", check=result.name, detail=result.detail)
 
 
-def run_self_heal() -> list[SelfCheck]:
-    checks = CHECKS if _automatic_only else EXPLICIT_CHECKS
+def run_self_heal(*, automatic: bool = False) -> list[SelfCheck]:
+    checks = CHECKS if automatic else EXPLICIT_CHECKS
     return [check() for check in checks]
 
 

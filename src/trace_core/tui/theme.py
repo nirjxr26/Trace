@@ -1,6 +1,7 @@
 """Textual theme mapped from the forensic workstation tokens. Single source: core/ui/theme."""
 
 from collections.abc import Sequence
+from typing import Any
 
 from rich.text import Text
 from textual.theme import Theme
@@ -22,10 +23,10 @@ TRACE_THEME = Theme(
     panel=THEME_HEX["border_card"],
     dark=True,
     variables={
-        "muted": THEME_TOKENS["muted"],
-        "tag": THEME_TOKENS["tag"],
-        "surface-active": THEME_TOKENS["surface_active"],
-        "surface-elevated": THEME_TOKENS["surface_elevated"],
+        "muted": THEME_HEX["muted"],
+        "tag": THEME_HEX["tag"],
+        "surface-active": THEME_HEX["surface_active"],
+        "surface-elevated": THEME_HEX["surface_elevated"],
         "palette-active": THEME_HEX["surface_active"],
         "palette-bar": THEME_HEX["blue"],
         "violet": THEME_HEX["violet"],
@@ -35,19 +36,24 @@ TRACE_THEME = Theme(
 )
 
 
-def status_label(status, is_deleted: bool = False) -> str:  # type: ignore[no-untyped-def]
-    """Single source for the status label, including the review abbreviation."""
-    return get_status_style_and_label(status, is_deleted)[0]
-
-
-def status_style(status, is_deleted: bool = False) -> str:  # type: ignore[no-untyped-def]
-    """Single source for the status colour."""
-    return get_status_style_and_label(status, is_deleted)[1]
-
-
-def status_text(status, is_deleted: bool = False):  # type: ignore[no-untyped-def]
-    """Single source for TUI status rendering. Delegates to the terminal's resolver."""
+def _status_parts(status: Any, is_deleted: bool = False) -> tuple[str, str]:
     label, style, _border = get_status_style_and_label(status, is_deleted)
+    return label, style
+
+
+def status_label(status: Any, is_deleted: bool = False) -> str:
+    """Single source for the status label, including the review abbreviation."""
+    return _status_parts(status, is_deleted)[0]
+
+
+def status_style(status: Any, is_deleted: bool = False) -> str:
+    """Single source for the status colour."""
+    return _status_parts(status, is_deleted)[1]
+
+
+def status_text(status: Any, is_deleted: bool = False) -> Text:
+    """Single source for TUI status rendering. Delegates to the terminal's resolver."""
+    label, style = _status_parts(status, is_deleted)
     return Text(label, style=style)
 
 
@@ -66,7 +72,15 @@ def dot_line(ok: bool, label: str):  # type: ignore[no-untyped-def]
     return body
 
 
-def integrity_line(verified: bool | None, checked: int = 0, *, sampled: int | None = None):  # type: ignore[no-untyped-def]
+def _record_word(count: int) -> str:
+    return f"{count} newest record{'' if count == 1 else 's'}"
+
+
+def _integrity_scope(checked: int, sampled: int | None) -> str:
+    return f" of {sampled}" if sampled is not None and sampled > checked else ""
+
+
+def integrity_line(verified: bool | None, checked: int = 0, *, sampled: int | None = None) -> Text:
     """Single source for Cases/Audit integrity summary. Hashes live in Integrity tab only.
 
     `verified=None` means the check could not run at all. It must not render as Verified:
@@ -82,8 +96,7 @@ def integrity_line(verified: bool | None, checked: int = 0, *, sampled: int | No
         return dot_line(False, "Mismatch")
     if checked == 0:
         return dot_line(True, "No records to verify")
-    scope = f" of {sampled}" if sampled is not None and sampled > checked else ""
-    return dot_line(True, f"{checked} newest record{'' if checked == 1 else 's'}{scope} checked · all matched")
+    return dot_line(True, f"{_record_word(checked)}{_integrity_scope(checked, sampled)} checked · all matched")
 
 
 def detail_placeholder(has_rows: bool, empty_message: str) -> Text:

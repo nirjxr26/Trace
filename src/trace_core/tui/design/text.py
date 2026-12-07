@@ -8,8 +8,12 @@ NO_SELECTION_CASE = "Select a case first."
 NO_SELECTION_DEVICE = "Select a device first."
 
 
+def format_enum_label(value: str) -> str:
+    return value.replace("_", " ").title()
+
+
 def state_label(state: str) -> str:
-    return state.replace("_", " ").title()
+    return format_enum_label(state)
 
 
 def section_head(body: Text, title: str) -> None:

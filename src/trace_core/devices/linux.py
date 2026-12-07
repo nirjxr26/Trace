@@ -18,24 +18,21 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal
 
+import structlog
+
 from trace_core.core.clock import now_utc
 from trace_core.devices._subprocess import (
     EACCES_DETAIL,
-    SMARTCTL_TYPES,
+    SYSFS_BLOCK,
     HelperFailure,
     clean_text,
-    decode_json,
-    deep_text,
+    enrich_fingerprint,
     lsblk_json,
     non_negative_int,
     read_sysfs_ro,
-    run_capped,
-    smartctl_readiness,
-    smartctl_succeeded,
 )
 from trace_core.devices.domain import (
-    RESULT_FALSE,
-    RESULT_TRUE,
+    DeviceEnumerationError,
     DeviceFingerprint,
     DeviceGoneError,
     DeviceInfo,
@@ -44,6 +41,8 @@ from trace_core.devices.domain import (
     DeviceKind,
     GateCheck,
     ObservedSerial,
+    ProbeCheck,
+    ProbeResult,
     ProtectionCheck,
     ProtectionEvidence,
     UnknownCause,
@@ -53,13 +52,12 @@ from trace_core.devices.synthetic import absent_serial, is_synthetic_serial
 
 ADAPTER_VERSION: Final[str] = "linux-v1"
 DEV_ROOT: Final[str] = "/dev"
-SYSFS_BLOCK: Final[str] = "/sys/block"
 BLKROGET: Final[int] = 0x0000125E
 
-CHECK_EXISTENCE: Final[str] = "exists"
-CHECK_OPEN_EXCLUSIVE: Final[str] = "open_exclusive"
-CHECK_SYSFS_RO: Final[str] = "sysfs_ro"
-CHECK_BLKROGET: Final[str] = "blkroget"
+CHECK_EXISTENCE: Final[ProbeCheck] = ProbeCheck.EXISTS
+CHECK_OPEN_EXCLUSIVE: Final[ProbeCheck] = ProbeCheck.OPEN_EXCLUSIVE
+CHECK_SYSFS_RO: Final[ProbeCheck] = ProbeCheck.SYSFS_RO
+CHECK_BLKROGET: Final[ProbeCheck] = ProbeCheck.BLKROGET
 
 TRANSPORTS: Final[dict[str, DeviceInterface]] = {
     "usb": DeviceInterface.USB,
@@ -78,6 +76,22 @@ class _Native:
     wwn: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ProbeOutcome:
+    """One probe answer: a boolean, the OS error that prevented it, or neither when unsupported."""
+
+    value: bool | None = None
+    error: OSError | None = None
+
+    @property
+    def errno(self) -> int | None:
+        return None if self.error is None else self.error.errno
+
+    @property
+    def unsupported(self) -> bool:
+        return self.value is None and self.error is None
+
+
 class LinuxDevice:
     """Enumerate, inspect and gate Linux block devices. One object serves all three ports."""
 
@@ -91,7 +105,12 @@ class LinuxDevice:
         # Cleared first so a failed enumeration cannot leave a previous run's rows behind
         # for `inspect` to read as current evidence.
         self._rows = {}
-        document = lsblk_json()
+        try:
+            document = lsblk_json()
+        except HelperFailure as failure:
+            raise DeviceEnumerationError(
+                f"Could not list devices: {failure.detail}. This is not the same as finding none."
+            ) from failure
         self._rows = rows = _rows_by_name(document)
         return [info for info in (self._info(row) for _, row in sorted(rows.items())) if info is not None]
 
@@ -133,8 +152,8 @@ class LinuxDevice:
         verdict, cause = verdict_for(
             checks,
             read_only_check=CHECK_SYSFS_RO,
-            read_only_result=RESULT_TRUE,
-            writable_result=RESULT_FALSE,
+            read_only_result=ProbeResult.TRUE,
+            writable_result=ProbeResult.FALSE,
             cause=cause,
         )
         evidence = ProtectionEvidence(
@@ -162,7 +181,12 @@ class LinuxDevice:
             return cached
         try:
             document = lsblk_json()
-        except HelperFailure:
+        except HelperFailure as failure:
+            structlog.get_logger().warning(
+                "lsblk refresh failed during inspection",
+                cause=failure.cause.value,
+                detail=failure.detail,
+            )
             return {}
         self._rows = rows = _rows_by_name(document)
         return rows.get(name, {})
@@ -200,20 +224,7 @@ class LinuxDevice:
         )
 
     def _enrich(self, name: str, interface: DeviceInterface) -> tuple[UnknownCause | None, str | None, str | None]:
-        device_type = SMARTCTL_TYPES.get(interface)
-        if device_type is None:
-            return None, None, None
-        node = f"{self._dev_root}/{name}"
-        try:
-            if (cause := smartctl_readiness()) is not None:
-                return cause, None, None
-            raw = run_capped(["smartctl", "-d", device_type, "-j", "-i", node])
-            document = decode_json(raw, tool="smartctl")
-        except HelperFailure as failure:
-            return failure.cause, None, None
-        if not isinstance(document, dict) or not smartctl_succeeded(document):
-            return UnknownCause.SMARTCTL_MALFORMED, None, None
-        return None, deep_text(document, "firmware_version"), deep_text(document, "wwn")
+        return enrich_fingerprint(f"{self._dev_root}/{name}", interface)
 
     def _probe(self, name: str) -> tuple[tuple[ProtectionCheck, ...], UnknownCause | None]:
         present = self._exists(name)
@@ -228,7 +239,7 @@ class LinuxDevice:
         checks.append(_ioctl_check(ioctl))
         return tuple(checks), _probe_cause(sysfs_ro, ioctl, exclusive)
 
-    def _exclusive_open(self, path: Path) -> bool | OSError:
+    def _exclusive_open(self, path: Path) -> ProbeOutcome:
         """Whether an exclusive open was refused, and why not when it was.
 
         `O_EXCL` on a block device does NOT measure write protection. open(2): with
@@ -243,16 +254,16 @@ class LinuxDevice:
         writable and forced an unnecessary override on the examiner's own disks.
         """
         if sys.platform != "linux":
-            return OSError(errno.ENOSYS, "exclusive open is Linux-only")
+            return ProbeOutcome(error=OSError(errno.ENOSYS, "exclusive open is Linux-only"))
         try:
             os.close(os.open(path, os.O_RDONLY | os.O_EXCL))
         except PermissionError:
-            return True
+            return ProbeOutcome(value=True)
         except OSError as exc:
-            return exc
-        return False
+            return ProbeOutcome(error=exc)
+        return ProbeOutcome(value=False)
 
-    def _blkroget(self, path: Path) -> bool | OSError | None:
+    def _blkroget(self, path: Path) -> ProbeOutcome:
         """The kernel's own write-protection answer, via BLKROGET.
 
         The previous call was `fcntl.ioctl(fd, BLKROGET, 1)`. BLKROGET is `_IO(0x12, 94)`
@@ -266,60 +277,58 @@ class LinuxDevice:
         memory this process owns.
         """
         if sys.platform != "linux":
-            return None
+            return ProbeOutcome()
         try:
             import fcntl
         except ImportError:
-            return None
+            return ProbeOutcome()
         try:
             fd = os.open(path, os.O_RDONLY | os.O_EXCL)
         except OSError as exc:
-            return exc
+            return ProbeOutcome(error=exc)
         try:
             buffer = bytearray(ctypes.c_int())
             fcntl.ioctl(fd, BLKROGET, buffer, True)
         except OSError as exc:
-            return exc
+            return ProbeOutcome(error=exc)
         finally:
             os.close(fd)
-        return ctypes.c_int.from_buffer(buffer).value == 1
+        return ProbeOutcome(value=ctypes.c_int.from_buffer(buffer).value == 1)
 
 
-def _error_cause(ioctl: bool | OSError | None, exclusive: bool | OSError) -> UnknownCause | None:
+def _error_cause(ioctl: ProbeOutcome, exclusive: ProbeOutcome) -> UnknownCause | None:
     """First errno that names a specific cause, else a generic IOCTL_FAILURE."""
-    for outcome in (ioctl, exclusive):
-        if isinstance(outcome, OSError) and outcome.errno == errno.EACCES:
-            return UnknownCause.EACCES
-    for outcome in (ioctl, exclusive):
-        # A device yanked between the existence check and the open arrives as ENOENT.
-        # Folding that into IOCTL_FAILURE recorded "we could not tell" for a device that
-        # was gone, and the two need different operator responses: re-attach, or escalate.
-        if isinstance(outcome, OSError) and outcome.errno == errno.ENOENT:
-            return UnknownCause.DEVICE_DISAPPEARED
-    for outcome in (ioctl, exclusive):
-        if isinstance(outcome, OSError) and outcome.errno != errno.ENOSYS:
-            return UnknownCause.IOCTL_FAILURE
+    codes = [outcome.errno for outcome in (ioctl, exclusive) if outcome.errno is not None]
+    if errno.EACCES in codes:
+        return UnknownCause.EACCES
+    # A device yanked between the existence check and the open arrives as ENOENT.
+    # Folding that into IOCTL_FAILURE recorded "we could not tell" for a device that
+    # was gone, and the two need different operator responses: re-attach, or escalate.
+    if errno.ENOENT in codes:
+        return UnknownCause.DEVICE_DISAPPEARED
+    if any(code != errno.ENOSYS for code in codes):
+        return UnknownCause.IOCTL_FAILURE
     return None
 
 
-def _probe_cause(sysfs_ro: bool | None, ioctl: bool | OSError | None, exclusive: bool | OSError) -> UnknownCause | None:
+def _probe_cause(sysfs_ro: bool | None, ioctl: ProbeOutcome, exclusive: ProbeOutcome) -> UnknownCause | None:
     cause = _error_cause(ioctl, exclusive)
     if cause is not None:
         return cause
     if sysfs_ro is None:
         return UnknownCause.SYSFS_DISAGREEMENT
-    if ioctl is None:
+    if ioctl.unsupported:
         return UnknownCause.IOCTL_FAILURE
-    if isinstance(ioctl, bool) and ioctl is not sysfs_ro:
+    if ioctl.value is not None and ioctl.value is not sysfs_ro:
         return UnknownCause.SYSFS_DISAGREEMENT
     return None
 
 
-def _exclusive_check(exclusive: bool | OSError) -> ProtectionCheck:
-    if isinstance(exclusive, bool):
-        return ProtectionCheck(name=CHECK_OPEN_EXCLUSIVE, result="denied" if exclusive else "opened")
-    # PermissionError is an OSError with errno EACCES, and `_exclusive_open` converts it
-    # to True before it can be returned, so the isinstance branch below was unreachable.
+def _exclusive_check(exclusive: ProbeOutcome) -> ProtectionCheck:
+    if exclusive.error is None:
+        if exclusive.value is None:
+            return ProtectionCheck(name=CHECK_OPEN_EXCLUSIVE, result="unsupported")
+        return ProtectionCheck(name=CHECK_OPEN_EXCLUSIVE, result="denied" if exclusive.value else "opened")
     if exclusive.errno == errno.EACCES:
         return ProtectionCheck(
             name=CHECK_OPEN_EXCLUSIVE,
@@ -335,22 +344,22 @@ def _exclusive_check(exclusive: bool | OSError) -> ProtectionCheck:
     if exclusive.errno == errno.ENOSYS:
         return ProtectionCheck(name=CHECK_OPEN_EXCLUSIVE, result="unsupported")
     return ProtectionCheck(
-        name=CHECK_OPEN_EXCLUSIVE, result=UnknownCause.IOCTL_FAILURE.value, detail=exclusive.strerror
+        name=CHECK_OPEN_EXCLUSIVE, result=UnknownCause.IOCTL_FAILURE.value, detail=exclusive.error.strerror
     )
 
 
-def _ioctl_check(ioctl: bool | OSError | None) -> ProtectionCheck:
-    if isinstance(ioctl, bool):
-        return ProtectionCheck(name=CHECK_BLKROGET, result=str(ioctl))
-    if isinstance(ioctl, PermissionError):
+def _ioctl_check(ioctl: ProbeOutcome) -> ProtectionCheck:
+    if ioctl.error is None:
+        if ioctl.value is None:
+            return ProtectionCheck(name=CHECK_BLKROGET, result="unsupported")
+        return ProtectionCheck(name=CHECK_BLKROGET, result=str(ioctl.value))
+    if ioctl.errno == errno.EACCES:
         return ProtectionCheck(
             name=CHECK_BLKROGET,
             result=UnknownCause.EACCES.value,
             detail=EACCES_DETAIL,
         )
-    if isinstance(ioctl, OSError):
-        return ProtectionCheck(name=CHECK_BLKROGET, result=UnknownCause.IOCTL_FAILURE.value, detail=ioctl.strerror)
-    return ProtectionCheck(name=CHECK_BLKROGET, result="unsupported")
+    return ProtectionCheck(name=CHECK_BLKROGET, result=UnknownCause.IOCTL_FAILURE.value, detail=ioctl.error.strerror)
 
 
 def _tri_state(value: bool | None) -> str:
@@ -391,7 +400,7 @@ def _sysfs_value(name: str, key: str) -> str | None:
     return clean_text(_read(f"{SYSFS_BLOCK}/{name}/{key}"))
 
 
-def _read(path: str) -> str | None:
+def _read(path: str | Path) -> str | None:
     """A sysfs attribute as text, or None when it cannot be read.
 
     `UnicodeDecodeError` is a ValueError, not an OSError, so a device declaring a

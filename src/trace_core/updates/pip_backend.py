@@ -8,13 +8,14 @@ installs on first update; that is intended for release machines.
 """
 
 import os
-import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 from trace_core.updates.errors import UpdateError
 from trace_core.updates.manifest import ReleaseManifest
+from trace_core.updates.redaction import redact_url_credentials
 
 _PIP_TIMEOUT_SECONDS = 300
 _PROOF_TIMEOUT_SECONDS = 120
@@ -40,15 +41,12 @@ def _pip_env() -> dict[str, str]:
     return {k: v for k, v in os.environ.items() if k not in _PIP_ENV_DENYLIST}
 
 
-_CREDENTIAL_URL_RE = re.compile(r"://[^@]+@")
-
-
 def _redact(text: str) -> str:
     """Strip inline URL credentials before the text reaches a console or the history table.
 
     Applied before truncation so a sliced-off password cannot survive as a fragment.
     """
-    return _CREDENTIAL_URL_RE.sub("://", text)
+    return redact_url_credentials(text)
 
 
 def venv_python() -> Path | None:
@@ -64,25 +62,38 @@ def pip_layout_for(artifact_path: str | Path) -> bool:
     return Path(artifact_path).suffix == ".whl" and venv_python() is not None
 
 
-def _run_quiet(cmd: list[str], timeout: int):  # type: ignore[no-untyped-def]
-    """Run and capture, returning None when the process never starts.
+@dataclass(frozen=True)
+class _QuietRun:
+    returncode: int | None
+    stdout: str
+    stderr: str
 
-    Callers own exit-code semantics (raise vs None); startup failure is shared.
-    """
+    @property
+    def started(self) -> bool:
+        return self.returncode is not None
+
+    @property
+    def ok(self) -> bool:
+        return self.returncode == 0
+
+
+def _run_quiet(cmd: list[str], timeout: int) -> _QuietRun:
+    """Run and capture. An unstartable process is an explicit outcome, not None."""
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False, env=_pip_env())
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False, env=_pip_env())
     except (OSError, subprocess.SubprocessError):
-        return None
+        return _QuietRun(None, "", "")
+    return _QuietRun(proc.returncode, proc.stdout or "", proc.stderr or "")
 
 
 def pip_install_wheel(python: Path, wheel: Path) -> None:
     """Install a verified wheel into its venv. Code-only: deps ride fresh installs."""
-    proc = _run_quiet([str(python), "-m", "pip", "install", "--no-deps", str(wheel)], _PIP_TIMEOUT_SECONDS)
-    if proc is None:
+    run = _run_quiet([str(python), "-m", "pip", "install", "--no-deps", str(wheel)], _PIP_TIMEOUT_SECONDS)
+    if not run.started:
         raise UpdateError(f"pip install failed to start for {wheel.name}")
-    if proc.returncode != 0:
-        tail = _redact(proc.stderr or proc.stdout or "").strip()[-2000:]
-        raise UpdateError(f"pip install failed (exit {proc.returncode}): {tail}")
+    if not run.ok:
+        tail = _redact(run.stderr or run.stdout).strip()[-2000:]
+        raise UpdateError(f"pip install failed (exit {run.returncode}): {tail}")
 
 
 def pip_installed_version(python: Path | None = None) -> str | None:
@@ -95,10 +106,10 @@ def pip_installed_version(python: Path | None = None) -> str | None:
     target = python or venv_python()
     if target is None:
         return None
-    proc = _run_quiet([str(target), "-I", "-c", _VERSION_PROBE], _PROOF_TIMEOUT_SECONDS)
-    if proc is None or proc.returncode != 0:
+    run = _run_quiet([str(target), "-I", "-c", _VERSION_PROBE], _PROOF_TIMEOUT_SECONDS)
+    if not run.ok:
         return None
-    for token in proc.stdout.strip().split():
+    for token in run.stdout.strip().split():
         if token.startswith("TRACE_VERSION="):
             return token.partition("=")[2] or None
     return None

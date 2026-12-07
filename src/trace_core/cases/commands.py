@@ -1,11 +1,12 @@
 """Typer CLI commands for Case operations."""
 
+from dataclasses import dataclass
 from uuid import UUID
 
 import typer
 from rich.prompt import Confirm, Prompt
 
-from trace_core.cases.domain import STATUS_FILTER_KEYWORDS, CaseStatus, is_archived_filter, parse_status_value
+from trace_core.cases.domain import CaseStatus, is_archived_filter, parse_status_value
 from trace_core.cases.dto import (
     CaseCreateDto,
     CaseFilterDto,
@@ -26,6 +27,7 @@ from trace_core.core.ui.renderers import (
     render_output,
     render_success,
 )
+from trace_core.imaging.service import ImagingService
 
 case_app = typer.Typer(name="case", help="Create, list, show, edit, review, and close forensic cases.")
 _VERIFIED_OPERATION_HELP = "Byte-verified imaging operation UUID"
@@ -42,13 +44,30 @@ def _confirm_or_exit(prompt: str, action: str) -> None:
         raise typer.Exit(EXIT_SUCCESS)
 
 
+def _confirm_typed_or_exit(identifier: str, action: str) -> None:
+    from trace_core.core.ui.renderers import confirm_typed_number
+
+    if not confirm_typed_number(identifier, action):
+        raise typer.Exit(EXIT_SUCCESS)
+
+
+@dataclass(frozen=True)
+class _AcquireOptions:
+    source: str
+    fixture_root: str | None = None
+    physical: bool = False
+    software_write_block: bool = False
+    hardware_write_block: bool = False
+    no_write_blocker: bool = False
+
+
 @case_app.command("imaging")
 def list_imaging(
     identifier: str = typer.Argument(..., help="Case number or UUID"),
     output: str = typer.Option("table", "--output", "-o", help=OUTPUT_HELP),
 ) -> None:
     with capture_cli_errors("Imaging Status Failed"):
-        from trace_core.imaging.service import ImagingService
+        from trace_core.imaging.domain import ImagingState
 
         output_format = parse_output_format(["--output", output])
         operations = ImagingService().list_for_case(identifier)
@@ -71,7 +90,7 @@ def list_imaging(
                 empty_message="No imaging operations recorded.",
             ),
         )
-        if output_format != "json" and any(operation.state.value == "PREPARING" for operation in operations):
+        if output_format != "json" and any(operation.state is ImagingState.PREPARING for operation in operations):
             console.print("[dim]PREPARING is a reservation, not a completed image.[/dim]")
 
 
@@ -83,7 +102,6 @@ def abandon_imaging(
     with capture_cli_errors("Imaging Abandon Failed"):
         if not force:
             _confirm_or_exit("Abandon this imaging operation?", "Abandon")
-        from trace_core.imaging.service import ImagingService
 
         ImagingService().abandon(operation_id)
         render_success("Imaging operation abandoned.")
@@ -97,18 +115,54 @@ def reserve_imaging(
     with capture_cli_errors("Imaging Reservation Failed"):
         if not force:
             _confirm_or_exit("Reserve an imaging operation for this case?", "Reservation")
-        from trace_core.imaging.service import ImagingService
 
         operation = ImagingService().reserve(identifier)
         render_success(f"Imaging reservation {operation.id} created.")
         console.print("[dim]Reservation only; no image acquired. Acquire with `trace case imaging-acquire`.[/dim]")
 
 
+def _acquire_operation(operation_id: UUID, options: _AcquireOptions, force: bool) -> None:
+    with capture_cli_errors("Imaging Acquisition Failed"):
+        if not force:
+            _confirm_or_exit(f"Acquire {options.source}?", "Acquisition")
+        if options.no_write_blocker:
+            console.print("[bold red]NO WRITE BLOCKER · NOT EVIDENTIARY[/bold red]")
+        import time
+
+        from trace_core.devices.renderers import format_bytes
+
+        last = [0.0]
+
+        def _progress(done: int, total: int) -> None:
+            now = time.monotonic()
+            if now - last[0] < 0.25:
+                return
+            last[0] = now
+            console.print(f"  [dim]{format_bytes(done)} / {format_bytes(total)}[/dim]")
+
+        operation = ImagingService().acquire(
+            operation_id,
+            options.source,
+            fixture_root=options.fixture_root,
+            allow_real_hardware=options.physical,
+            allow_software_write_block=options.software_write_block,
+            attest_hardware_write_block=options.hardware_write_block,
+            no_write_blocker=options.no_write_blocker,
+            progress=_progress,
+        )
+        render_success(f"Image byte-verified for operation {operation.id}.")
+        console.print(f"  Blocker     {operation.blocker_mode.value}")
+        console.print(f"  SHA-256   {operation.acquisition_sha256}")
+        console.print(f"  Bytes     {operation.copied_bytes}")
+        console.print(f"  Image     {operation.image_relpath}")
+        console.print(f"  Manifest  {operation.manifest_relpath}")
+
+
 @case_app.command("imaging-acquire")
 def acquire_imaging(
     operation_id: UUID = typer.Argument(..., help="Unresolved imaging reservation UUID"),
     source: str = typer.Option(..., "--source", "-s", help="Fixture file or physical device node to image"),
-    fixture_root: str = typer.Option(
+    fixture_root: str | None = typer.Option(
         None, "--fixture-root", help="Directory holding the fixture source (default: the source's directory)"
     ),
     physical: bool = typer.Option(
@@ -131,41 +185,18 @@ def acquire_imaging(
     ),
     force: bool = typer.Option(False, "--yes", "-y", help=SKIP_CONFIRM_HELP),
 ) -> None:
-    with capture_cli_errors("Imaging Acquisition Failed"):
-        if not force:
-            _confirm_or_exit(f"Acquire {source}?", "Acquisition")
-        if no_write_blocker:
-            console.print("[bold red]NO WRITE BLOCKER · NOT EVIDENTIARY[/bold red]")
-        import time
-
-        from trace_core.devices.renderers import format_bytes
-        from trace_core.imaging.service import ImagingService
-
-        last = [0.0]
-
-        def _progress(done: int, total: int) -> None:
-            now = time.monotonic()
-            if now - last[0] < 0.25:
-                return
-            last[0] = now
-            console.print(f"  [dim]{format_bytes(done)} / {format_bytes(total)}[/dim]")
-
-        operation = ImagingService().acquire(
-            operation_id,
-            source,
+    _acquire_operation(
+        operation_id,
+        _AcquireOptions(
+            source=source,
             fixture_root=fixture_root,
-            allow_real_hardware=physical,
-            allow_software_write_block=software_write_block,
-            attest_hardware_write_block=hardware_write_block,
+            physical=physical,
+            software_write_block=software_write_block,
+            hardware_write_block=hardware_write_block,
             no_write_blocker=no_write_blocker,
-            progress=_progress,
-        )
-        render_success(f"Image byte-verified for operation {operation.id}.")
-        console.print(f"  Blocker     {operation.blocker_mode.value}")
-        console.print(f"  SHA-256   {operation.acquisition_sha256}")
-        console.print(f"  Bytes     {operation.copied_bytes}")
-        console.print(f"  Image     {operation.image_relpath}")
-        console.print(f"  Manifest  {operation.manifest_relpath}")
+        ),
+        force,
+    )
 
 
 @case_app.command("imaging-verify")
@@ -173,8 +204,6 @@ def verify_imaging(
     operation_id: UUID = typer.Argument(..., help=_VERIFIED_OPERATION_HELP),
 ) -> None:
     with capture_cli_errors("Image Verification Failed"):
-        from trace_core.imaging.service import ImagingService
-
         if ImagingService().verify_image(operation_id):
             render_success(f"Image for operation {operation_id} still matches its SHA-256 manifest.")
         else:
@@ -188,7 +217,6 @@ def seal_imaging(
 ) -> None:
     with capture_cli_errors("Image Sealing Failed"):
         from trace_core.audit.helpers import prompt_passphrase
-        from trace_core.imaging.service import ImagingService
 
         encryption = ImagingService().seal_image(operation_id, prompt_passphrase(confirm=True))
         render_success(f"Image sealed for operation {operation_id}.")
@@ -204,7 +232,6 @@ def unseal_imaging(
 ) -> None:
     with capture_cli_errors("Image Unsealing Failed"):
         from trace_core.audit.helpers import prompt_passphrase
-        from trace_core.imaging.service import ImagingService
 
         path = ImagingService().open_sealed_image(operation_id, prompt_passphrase(), out)
         render_success(f"Image unsealed and verified: {path}.")
@@ -212,14 +239,14 @@ def unseal_imaging(
 
 @case_app.command("create")
 def create_case(
-    title: str = typer.Option(None, "--title", "-t", help="Descriptive title of the case"),
-    examiner: str = typer.Option(None, "--examiner", "-e", help="Lead investigator/examiner name"),
-    number: str = typer.Option(
+    title: str | None = typer.Option(None, "--title", "-t", help="Descriptive title of the case"),
+    examiner: str | None = typer.Option(None, "--examiner", "-e", help="Lead investigator/examiner name"),
+    number: str | None = typer.Option(
         None, "--number", "-n", help="Case number YYYY-CODE-XXXX (leave empty to auto-generate)"
     ),
-    description: str = typer.Option(None, "--desc", "-d", help="Detailed case description"),
-    notes: str = typer.Option(None, "--notes", help="Preliminary investigation notes"),
-    tags: str = typer.Option(None, "--tags", help="Comma-separated tags (e.g. 'usb,laptop')"),
+    description: str | None = typer.Option(None, "--desc", "-d", help="Detailed case description"),
+    notes: str | None = typer.Option(None, "--notes", help="Preliminary investigation notes"),
+    tags: str | None = typer.Option(None, "--tags", help="Comma-separated tags (e.g. 'usb,laptop')"),
 ) -> None:
     """Create a new forensic case."""
     with capture_cli_errors(
@@ -248,13 +275,13 @@ def create_case(
 
 @case_app.command("list")
 def list_cases(
-    status: str = typer.Option(
+    status: str | None = typer.Option(
         None,
         "--status",
         "-s",
         help="Filter by status: OPEN, UNDER_REVIEW, CLOSED, ARCHIVED, or ALL",
     ),
-    search: str = typer.Option(
+    search: str | None = typer.Option(
         None,
         "--search",
         "-q",
@@ -273,12 +300,6 @@ def list_cases(
         case_status: CaseStatus | None = parse_status_value(status)
         include_deleted = all_cases or is_archived_filter(status)
         deleted_only = is_archived_filter(status) and not all_cases
-        if status and status.upper() not in STATUS_FILTER_KEYWORDS and case_status is None:
-            render_error_card(
-                "Invalid Status",
-                f"Status '{status}' is not valid. Valid: OPEN, UNDER_REVIEW, CLOSED, ARCHIVED, ALL.",
-            )
-            raise typer.Exit(EXIT_ERROR)
 
         filter_dto = CaseFilterDto(
             status=case_status,
@@ -311,11 +332,11 @@ def show_case(
 @case_app.command("edit")
 def edit_case(
     identifier: str = typer.Argument(..., help="Case number or UUID to edit"),
-    title: str = typer.Option(None, "--title", "-t", help="New title"),
-    examiner: str = typer.Option(None, "--examiner", "-e", help="New lead examiner"),
-    description: str = typer.Option(None, "--desc", "-d", help="Updated description"),
-    notes: str = typer.Option(None, "--notes", help="Updated investigation notes"),
-    tags: str = typer.Option(None, "--tags", help="Comma-separated tags to overwrite"),
+    title: str | None = typer.Option(None, "--title", "-t", help="New title"),
+    examiner: str | None = typer.Option(None, "--examiner", "-e", help="New lead examiner"),
+    description: str | None = typer.Option(None, "--desc", "-d", help="Updated description"),
+    notes: str | None = typer.Option(None, "--notes", help="Updated investigation notes"),
+    tags: str | None = typer.Option(None, "--tags", help="Comma-separated tags to overwrite"),
     reason: str = typer.Option("", "--reason", "-r", help="Reason for the edit (why)"),
 ) -> None:
     """Update mutable metadata of a case."""
@@ -372,10 +393,7 @@ def close_case(
         "Case Closure Failed", default_remediation="Type the exact case number to confirm, and pass --reason."
     ):
         if not force:
-            from trace_core.core.ui.renderers import confirm_typed_number
-
-            if not confirm_typed_number(identifier, "close"):
-                raise typer.Exit(EXIT_SUCCESS)
+            _confirm_typed_or_exit(identifier, "close")
 
         from trace_core.audit.anchor import describe_anchor
 
@@ -406,10 +424,7 @@ def delete_case(
     ):
         if not force:
             if purge:
-                from trace_core.core.ui.renderers import confirm_typed_number
-
-                if not confirm_typed_number(identifier, "purge"):
-                    raise typer.Exit(EXIT_SUCCESS)
+                _confirm_typed_or_exit(identifier, "purge")
             else:
                 _confirm_or_exit(f"Are you sure you want to archive case '{identifier}'?", "Archive")
 

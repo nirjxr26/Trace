@@ -1,6 +1,8 @@
 import asyncio
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import PurePath
 from time import monotonic
 from uuid import UUID
 
@@ -19,12 +21,13 @@ from trace_core.core.ui.theme import THEME_HEX, THEME_TOKENS
 from trace_core.devices.renderers import format_bytes
 from trace_core.imaging.domain import ImagingInterruptedError, ImagingOperation, ImagingSourceKind, ImagingState
 from trace_core.imaging.service import ImagingService
-from trace_core.tui.actions import run_guarded
-from trace_core.tui.design.text import kv_row, section_head, state_label
+from trace_core.imaging.vault import ALGORITHM, ITERATIONS
+from trace_core.tui.actions import notify_error, run_guarded
+from trace_core.tui.design.text import format_enum_label, kv_row, section_head, state_label
 from trace_core.tui.design.tokens import LABEL_LG, STAGE_TONES
-from trace_core.tui.design.widgets import ListDetailPane, ModalFrame, SegmentedProgress
+from trace_core.tui.design.widgets import ListDetailConfig, ListDetailPane, ModalFrame, SegmentedProgress
 from trace_core.tui.forms import CasePicker, TextInputModal, YesNoModal, _BaseModal
-from trace_core.tui.palette import PALETTE_CSS
+from trace_core.tui.palette import PALETTE_CSS, PALETTE_TITLE_CSS
 from trace_core.tui.theme import SELECT_PREFIX, detail_placeholder
 from trace_core.tui.widgets import TablePane
 
@@ -37,12 +40,7 @@ BYTE_VERIFIED_REQUIRED = "Select a byte-verified image first."
 
 
 class _InspectModal(_BaseModal):
-    CSS = (
-        PALETTE_CSS
-        + """
-    #status-title { width: 1fr; color: $accent; padding-left: 1; }
-    """
-    )
+    CSS = PALETTE_CSS + PALETTE_TITLE_CSS
 
     def _head(self, title: str) -> ComposeResult:
         with Vertical(id="palette-box"):
@@ -263,6 +261,7 @@ class ImagingView(TablePane[ImagingOperation]):
         self._closing = False
         self._preview = False
         self._advanced = False
+        self._manifest_error_id: UUID | None = None
         self._dossier_manifest: dict[str, object] = {}
 
     @property
@@ -271,15 +270,19 @@ class ImagingView(TablePane[ImagingOperation]):
 
     def compose(self) -> ComposeResult:
         yield ListDetailPane(
-            top_id="imaging-top",
-            left_id="imaging-left",
-            right_id="imaging-right",
-            detail_id=DETAIL_ID,
-            detail_text="Select an operation…",
-            search_id="imaging-search",
-            search_placeholder="Search case, node, serial...",
-            header_id=HEADER_ID,
-            table_factory=lambda: DataTable(id=TABLE_ID, cursor_type="row", show_header=False, classes="pane-table"),
+            ListDetailConfig(
+                top_id="imaging-top",
+                left_id="imaging-left",
+                right_id="imaging-right",
+                detail_id=DETAIL_ID,
+                detail_text="Select an operation…",
+                search_id="imaging-search",
+                search_placeholder="Search case, node, serial...",
+                header_id=HEADER_ID,
+                table_factory=lambda: DataTable(
+                    id=TABLE_ID, cursor_type="row", show_header=False, classes="pane-table"
+                ),
+            )
         )
 
     def on_unmount(self) -> None:
@@ -290,20 +293,15 @@ class ImagingView(TablePane[ImagingOperation]):
         self.workers.cancel_group(self, "imaging-actions")
         super().on_unmount()
 
-    def _safe_refresh(self) -> None:
+    def _if_live(self, action: Callable[[], None]) -> None:
         if not self._closing and self.is_mounted:
-            self.refresh_data()
-
-    def _safe_render(self) -> None:
-        if not self._closing and self.is_mounted:
-            self.render_detail()
+            action()
 
     def set_case(self, case_number: str) -> None:
         self._case_number = case_number
         self._preview = False
         self._progress = None
-        self._items = []
-        self._keys = []
+        self.clear_rows()
         self.refresh_data()
 
     def focus_default(self) -> None:
@@ -318,7 +316,7 @@ class ImagingView(TablePane[ImagingOperation]):
                 self._service.list_for_case(self._case_number) if self._case_number else self._service.list_recent()
             )
         except Exception as exc:
-            self.app.notify(str(exc), severity="error")
+            notify_error(self.app, exc)
             return
         query = self.query_one("#imaging-search", Input).value.strip().lower()
         if query:
@@ -358,7 +356,7 @@ class ImagingView(TablePane[ImagingOperation]):
             self._append_full_dossier(body, sample, manifest, None, self._advanced)
         else:
             assert operation is not None
-            manifest = self._manifest_for_render(operation, False)
+            manifest = self._manifest_for_render(operation)
             self._append_full_dossier(body, operation, manifest, self._progress, self._advanced)
         self._dossier_manifest = manifest
         body.append(
@@ -425,7 +423,7 @@ class ImagingView(TablePane[ImagingOperation]):
             "manifest_version": "trace-imaging-manifest-v1",
             "format": "RAW",
             "byte_integrity": "verified",
-            "tool_version": "0.6.3",
+            "tool_version": "0.6.4",
             "expected_bytes": 8_000_000_000,
             "copied_bytes": 7_812_345_678,
             "acquisition_sha256": digest,
@@ -683,7 +681,7 @@ class ImagingView(TablePane[ImagingOperation]):
             or operation.state in (ImagingState.FAILED, ImagingState.QUARANTINED, ImagingState.INTERRUPTED)
         ):
             reason = (
-                operation.failure_category.value.replace("_", " ").title()
+                format_enum_label(operation.failure_category.value)
                 if operation.failure_category
                 else "Acquisition limit reached"
             )
@@ -734,9 +732,9 @@ class ImagingView(TablePane[ImagingOperation]):
     ) -> None:
         section_head(body, "EVIDENCE ARTIFACTS")
         rows = (
-            (image_path.rsplit("/", 1)[-1], "Available" if image_path else "Not available"),
-            (manifest_path.rsplit("/", 1)[-1], "Available" if manifest_path else "Not available"),
-            (sealed.rsplit("/", 1)[-1], "Sealed" if sealed else "Not present"),
+            (PurePath(image_path).name, "Available" if image_path else "Not available"),
+            (PurePath(manifest_path).name, "Available" if manifest_path else "Not available"),
+            (PurePath(sealed).name, "Sealed" if sealed else "Not present"),
         )
         for name, status in rows:
             if not primary or status != "Not present":
@@ -787,7 +785,7 @@ class ImagingView(TablePane[ImagingOperation]):
         kv_row(body, "Unacquired bytes", f"{expected - copied:,} bytes", LABEL_LG)
         kv_row(body, "Zero-filled bytes", f"{zero_filled:,} bytes", LABEL_LG)
         reason = (
-            operation.failure_category.value.replace("_", " ").title()
+            format_enum_label(operation.failure_category.value)
             if operation.failure_category
             else ("Acquisition limit reached" if copied < expected else "")
         )
@@ -797,9 +795,10 @@ class ImagingView(TablePane[ImagingOperation]):
         section_head(body, "Manifest & encryption")
         kv_row(body, "Manifest version", str(manifest.get("manifest_version", "")), LABEL_LG)
         kv_row(body, "Manifest created", str(manifest.get("created_at", "")), LABEL_LG)
-        kv_row(body, "Cipher", "AES-256-GCM" if encryption else "", LABEL_LG)
-        kv_row(body, "Key derivation", "PBKDF2-HMAC-SHA256" if encryption else "", LABEL_LG)
-        kv_row(body, "Iterations", "600,000" if encryption else "", LABEL_LG)
+        cipher, _, kdf = ALGORITHM.partition("/")
+        kv_row(body, "Cipher", cipher if encryption else "", LABEL_LG)
+        kv_row(body, "Key derivation", kdf if encryption else "", LABEL_LG)
+        kv_row(body, "Iterations", f"{ITERATIONS:,}" if encryption else "", LABEL_LG)
         kv_row(
             body,
             "Sealed size",
@@ -828,13 +827,16 @@ class ImagingView(TablePane[ImagingOperation]):
         kv_row(body, "Evidence class", str(manifest.get("evidence_class") or "UNCLASSIFIED"), LABEL_LG)
         kv_row(body, "Audit references", "Acquisition events in Audit tab", LABEL_LG)
 
-    def _manifest_for_render(self, operation: ImagingOperation, sample: bool) -> dict[str, object]:
-        if sample:
-            return self._sample_manifest()
+    def _manifest_for_render(self, operation: ImagingOperation) -> dict[str, object]:
         try:
-            return self._service.manifest_for(operation.id)
-        except Exception:
+            manifest = self._service.manifest_for(operation.id)
+        except Exception as exc:
+            if self._manifest_error_id != operation.id:
+                self._manifest_error_id = operation.id
+                self.app.notify(f"Manifest unavailable: {exc}", severity="error")
             return {}
+        self._manifest_error_id = None
+        return manifest
 
     def action_change_case(self) -> None:
         def _load(term: str) -> list[tuple[str, str]]:
@@ -1064,27 +1066,30 @@ class ImagingView(TablePane[ImagingOperation]):
                 self._cancel = None
                 self._clear_progress(token)
                 self._active_token = None
-            self._safe_refresh()
+            self._if_live(self.refresh_data)
+
+    def _token_allows(self, token: object | None) -> bool:
+        return token is None or token is self._active_token
 
     def _update_progress(self, done: int, total: int, token: object | None = None) -> None:
-        if token is not None and token is not self._active_token:
+        if not self._token_allows(token):
             return
         self._progress = (done, total)
         if token is not None:
             modal = self._active_modal(token)
             if modal is not None:
                 modal.update_progress(done, total)
-        self._safe_render()
+        self._if_live(self.render_detail)
 
     def _clear_progress(self, token: object | None = None) -> None:
-        if token is not None and token is not self._active_token:
+        if not self._token_allows(token):
             return
         self._progress = None
         modal = self._progress_modal
         if modal is not None and modal.is_mounted:
             modal.dismiss(None)
         self._progress_modal = None
-        self._safe_render()
+        self._if_live(self.render_detail)
 
     def action_verify(self) -> None:
         operation = self._selected_operation()
@@ -1099,7 +1104,7 @@ class ImagingView(TablePane[ImagingOperation]):
         try:
             matches = await asyncio.to_thread(self._service.verify_image, operation_id)
         except Exception as exc:
-            self.app.notify(str(exc), severity="error")
+            notify_error(self.app, exc)
         else:
             if matches:
                 self.app.notify("Image matches its manifest.")
@@ -1127,10 +1132,10 @@ class ImagingView(TablePane[ImagingOperation]):
         try:
             await asyncio.to_thread(self._service.seal_image, operation_id, passphrase)
         except Exception as exc:
-            self.app.notify(str(exc), severity="error")
+            notify_error(self.app, exc)
         else:
             self.app.notify("Image sealed.")
-        self._safe_refresh()
+        self._if_live(self.refresh_data)
 
     def action_unseal(self) -> None:
         operation = self._selected_operation()
@@ -1164,7 +1169,7 @@ class ImagingView(TablePane[ImagingOperation]):
         try:
             path = await asyncio.to_thread(self._service.open_sealed_image, operation_id, passphrase, out)
         except Exception as exc:
-            self.app.notify(str(exc), severity="error")
+            notify_error(self.app, exc)
         else:
             self.app.notify(f"Image unsealed and verified: {path}.")
 

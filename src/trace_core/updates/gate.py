@@ -32,7 +32,10 @@ class ForensicOperationGate:
             return GateDecision.ALLOWED
         try:
             result = self._probe(context)
-        except Exception:
+        except Exception as exc:
+            from trace_core.core.logging import get_logger
+
+            get_logger().debug("forensic operation probe failed", error=str(exc))
             return GateDecision.UNKNOWN
         if result is True:
             return GateDecision.ACTIVE_OPERATION

@@ -158,19 +158,6 @@ def render_case_audit_header(case_number: str, title: str, status: str, events: 
     console.print("")
 
 
-# Past-tense phrases for the CASE ACTIVITY line. Kept beside the renderer rather than in
-# `audit/domain.py` because `ACTION_TITLES` there feeds the per-event detail header, which
-# reads as a noun phrase ("Case details updated"); this one is the opening of a sentence.
-_ACTIVITY_PHRASES: Final[dict[str, str]] = {
-    "CASE_CREATED": "Created case",
-    "CASE_UPDATED": "Updated case",
-    "CASE_CLOSED": "Closed case",
-    "CASE_ARCHIVED": "Archived case",
-    "CASE_RESTORED": "Restored case",
-    "CASE_PURGED": "Purged case",
-}
-
-
 def _activity_phrase(action: Any) -> str:
     """Past-tense phrase for the CASE ACTIVITY line: `Updated case`, not `Updated`.
 
@@ -179,8 +166,11 @@ def _activity_phrase(action: Any) -> str:
     the subject word is restored. Unknown actions fall back to the bare label rather than
     inventing a phrase for an action this build has never seen.
     """
-    value = getattr(action, "value", action)
-    return _ACTIVITY_PHRASES.get(str(value), short_action_label(action))
+    value = str(getattr(action, "value", action))
+    labels = _ACTION_LABELS.get(value)
+    if labels is not None and labels[2]:
+        return labels[2]
+    return short_action_label(action)
 
 
 def _activity_summary(e: AuditEventDto, details: dict | None, term_w: int) -> str:
@@ -295,34 +285,33 @@ def render_audit_timeline(events: list[AuditEventDto], devices: dict[int, Device
 
 def action_title(action: str) -> str:
     """Human title for an audit action enum. Single source for detail headers."""
-    from trace_core.audit.domain import ACTION_TITLES
+    labels = _ACTION_LABELS.get(action)
+    return labels[0] if labels is not None else action.replace("_", " ").title()
 
-    return ACTION_TITLES.get(action, action.replace("_", " ").title())
 
-
-_SHORT_LABELS: Final[dict[str, str]] = {
-    "CASE_CREATED": "Case Created",
-    "CASE_UPDATED": "Case Updated",
-    "CASE_CLOSED": "Case Closed",
-    "CASE_ARCHIVED": "Case Archived",
-    "CASE_RESTORED": "Case Restored",
-    "CASE_PURGED": "Case Purged",
-    "DEVICE_INSPECTED": "Device Inspected",
-    "DEVICE_GATE_CHECKED": "Gate Checked",
-    "DEVICE_OVERRIDE": "Override",
-    "DEVICE_LINKED": "Device Linked",
-    "DEVICE_UNLINKED": "Device Unlinked",
-    "DEVICE_RECOGNIZED": "Device Recognized",
-    "IMAGING_RESERVED": "Imaging Reserved",
-    "IMAGING_ABANDONED": "Imaging Abandoned",
-    "IMAGING_STARTED": "Imaging Started",
-    "IMAGING_VERIFYING": "Imaging Verifying",
-    "IMAGING_COMPLETED": "Imaging Completed",
-    "IMAGING_FAILED": "Imaging Failed",
-    "IMAGING_QUARANTINED": "Imaging Quarantined",
-    "IMAGING_SEALED": "Imaging Sealed",
-    "IMAGING_UNSEALED": "Imaging Unsealed",
-    "UPDATE_POLICY_OVERRIDE": "Policy Override",
+_ACTION_LABELS: Final[dict[str, tuple[str, str, str]]] = {
+    "CASE_CREATED": ("Case created", "Case Created", "Created case"),
+    "CASE_UPDATED": ("Case details updated", "Case Updated", "Updated case"),
+    "CASE_CLOSED": ("Case closed", "Case Closed", "Closed case"),
+    "CASE_ARCHIVED": ("Case archived", "Case Archived", "Archived case"),
+    "CASE_RESTORED": ("Case restored", "Case Restored", "Restored case"),
+    "CASE_PURGED": ("Case purged", "Case Purged", "Purged case"),
+    "DEVICE_INSPECTED": ("Device inspected", "Device Inspected", ""),
+    "DEVICE_GATE_CHECKED": ("Device write-protection checked", "Gate Checked", ""),
+    "DEVICE_OVERRIDE": ("Device check overridden", "Override", ""),
+    "DEVICE_LINKED": ("Device filed under case", "Device Linked", ""),
+    "DEVICE_UNLINKED": ("Device removed from case", "Device Unlinked", ""),
+    "DEVICE_RECOGNIZED": ("Device recognized", "Device Recognized", ""),
+    "IMAGING_RESERVED": ("Imaging reserved", "Imaging Reserved", ""),
+    "IMAGING_ABANDONED": ("Imaging reservation abandoned", "Imaging Abandoned", ""),
+    "IMAGING_STARTED": ("Imaging acquisition started", "Imaging Started", ""),
+    "IMAGING_VERIFYING": ("Imaging acquisition verifying", "Imaging Verifying", ""),
+    "IMAGING_COMPLETED": ("Imaging byte verification completed", "Imaging Completed", ""),
+    "IMAGING_FAILED": ("Imaging acquisition failed", "Imaging Failed", ""),
+    "IMAGING_QUARANTINED": ("Imaging image quarantined", "Imaging Quarantined", ""),
+    "IMAGING_SEALED": ("Imaging image sealed", "Imaging Sealed", ""),
+    "IMAGING_UNSEALED": ("Imaging image unsealed", "Imaging Unsealed", ""),
+    "UPDATE_POLICY_OVERRIDE": ("Update policy overridden", "Policy Override", ""),
 }
 
 
@@ -334,9 +323,9 @@ def short_action_label(action: Any) -> str:
     Never emits an underscore: these are read at a glance, not parsed.
     """
     value = str(getattr(action, "value", action))
-    known = _SHORT_LABELS.get(value)
-    if known is not None:
-        return known
+    labels = _ACTION_LABELS.get(value)
+    if labels is not None:
+        return labels[1]
     return value.replace("CASE_", "").replace("_", " ").title()
 
 
