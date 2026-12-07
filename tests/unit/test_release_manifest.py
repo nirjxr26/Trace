@@ -21,6 +21,25 @@ SCRIPT = REPO_ROOT / "release" / "make_manifest.py"
 POLICY = REPO_ROOT / "release" / "release_policy.json"
 
 
+def test_release_scripts_only_import_existing_client_symbols() -> None:
+    import ast
+    import importlib
+    import importlib.util
+
+    for script in (REPO_ROOT / "release" / "verify_release.py", REPO_ROOT / "release" / "rehearse_update.py"):
+        tree = ast.parse(script.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom) or not node.module or not node.module.startswith("trace_core"):
+                continue
+            module = importlib.import_module(node.module)
+            missing = [
+                alias.name
+                for alias in node.names
+                if not hasattr(module, alias.name) and importlib.util.find_spec(f"{node.module}.{alias.name}") is None
+            ]
+            assert not missing, f"{script.name}: {node.module} has no {missing}"
+
+
 def _run_manifest(
     tmp_path: Path,
     dist_files: dict[str, bytes],

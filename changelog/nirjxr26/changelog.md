@@ -5894,6 +5894,11 @@ irjxr26, which would imply changelog/nirjxr26/. Appended to the existing changel
 - Verification: full gate run before push.
 
 ## 2026-12-07
+- Summary: Release v0.6.5. Fix release tooling after the third quality pass renamed client APIs: verify_release.py and rehearse_update.py imported verify_artifact instead of verify_named_artifact, and rehearse_update.py unpacked is_installable as a tuple instead of the InstallVerdict record. Add a guard test that walks release scripts' trace_core imports and fails on missing symbols or submodules. v0.6.4's tag was pushed but its release workflow failed, so v0.6.5 supersedes it.
+- Files: README.md, pyproject.toml, uv.lock, src/trace_core/__init__.py, src/trace_core/core/settings.py, src/trace_core/tui/screens/imaging.py, tests/unit/test_imaging_blocker_mode.py, release/verify_release.py, release/rehearse_update.py, tests/unit/test_release_manifest.py, changelog/nirjxr26/changelog.md.
+- Verification: release manifest tests 17 passed; full gate before push.
+
+## 2026-12-07
 - Summary: Release v0.6.4. Bump version in project metadata, README, settings, lockfile and sample tool version. Third quality pass: ~287 findings fixed in parallel across TUI, core/cases, updates/updater, devices/imaging and MCP, with ~20 skipped or rejected where a change would alter behavior or the premise was wrong. Includes real fixes: SQLite imaging lock restored (SELECT FOR UPDATE does not lock on SQLite), case closure-message grammar, and test updates for the refactored hints, verdict styles and update completions.
 - Files: README.md, pyproject.toml, uv.lock, src/trace_core/__init__.py, src/trace_core/core/settings.py, src/trace_core/tui/screens/imaging.py, tests/unit/test_imaging_blocker_mode.py, changelog/nirjxr26/changelog.md.
 - Verification: ruff format --check ., ruff check ., mypy --platform linux src tests pass; full suite 1801 passed, 21 skipped.
