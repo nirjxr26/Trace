@@ -5,6 +5,7 @@ from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import SplitResult, urlsplit
 
 from sqlalchemy import Engine, create_engine, event
 from sqlalchemy.orm import Session, sessionmaker
@@ -28,7 +29,7 @@ def create_db_engine(database_url: str | None = None) -> Engine:
         # SQLite connection settings: WAL journaling, busy timeout, transaction
         # isolation, and foreign keys.
         @event.listens_for(engine, "connect")
-        def set_sqlite_pragma(dbapi_connection: Any, connection_record: Any) -> None:
+        def set_sqlite_pragma(dbapi_connection: Any, _connection_record: Any) -> None:
             dbapi_connection.isolation_level = "IMMEDIATE"
             cursor = dbapi_connection.cursor()
             cursor.execute("PRAGMA journal_mode=WAL")
@@ -47,7 +48,7 @@ def create_db_engine(database_url: str | None = None) -> Engine:
     engine = create_engine(url, connect_args=connect_args, **engine_kwargs)
 
     @event.listens_for(engine, "connect")
-    def set_postgres_timeout(dbapi_connection: Any, connection_record: Any) -> None:
+    def set_postgres_timeout(dbapi_connection: Any, _connection_record: Any) -> None:
         cursor = dbapi_connection.cursor()
         try:
             cursor.execute(
@@ -110,23 +111,18 @@ class DatabaseSessionManager:
         apply_migrations(self.engine)
 
     def ensure_ready(self) -> None:
+        from trace_core.updates.errors import UpdateInProgressError
         from trace_core.updates.migration import is_owner, marker_state
 
         state, active = marker_state()
         if state == "unreadable":
-            from trace_core.updates.errors import UpdateInProgressError
-
             raise UpdateInProgressError(
                 "could not read the update marker, so an unfinished update cannot be ruled out. "
                 "It was left in place. Run `trace recovery` once nothing else is using this install."
             )
         if state == "corrupt":
-            from trace_core.updates.errors import UpdateInProgressError
-
             raise UpdateInProgressError("update marker is corrupt; run trace recovery before starting")
         if state == "active" and active is not None and not is_owner(str(active.get("transaction_id"))):
-            from trace_core.updates.errors import UpdateInProgressError
-
             raise UpdateInProgressError(
                 "an update didn't finish on this computer. Run `trace recovery` to put things back. "
                 "An update may have changed the database or the active release, so recovery will "
@@ -157,14 +153,12 @@ class DatabaseSessionManager:
             session.close()
 
 
-def _split_safe(url: str):  # type: ignore[no-untyped-def]
+def _split_safe(url: str) -> tuple[SplitResult, str]:
     """urlsplit plus a normalised host[:port]. Single source for URL display shaping.
 
     Both sanitizers below rebuild host:port from the parsed parts; that logic lived
     in each of them separately and had already drifted once.
     """
-    from urllib.parse import urlsplit
-
     parts = urlsplit(url)
     host = parts.hostname or ""
     if parts.port:

@@ -6,14 +6,14 @@ from pathlib import Path
 from typing import Any
 
 _HTTPS_PREFIX = "https://"
+_HTTP_PREFIX = "http://"  # NOSONAR
 
 
 def is_http_url(url: str) -> bool:
     """True for an http(s) URL. Single source for the scheme test (checker/cache share it)."""
-    return url.startswith(("https://", "http://"))  # NOSONAR
+    return url.startswith((_HTTPS_PREFIX, _HTTP_PREFIX))
 
 
-_HTTP_PREFIX = "http://"  # NOSONAR
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
 # Exact hosts, compared whole. The previous rule was
 # new_host.endswith(".githubusercontent.com"), which accepts ANY host ending in that
@@ -201,8 +201,6 @@ class HttpManifestSource(ManifestSource):
         self.max_bytes = max_bytes if max_bytes is not None else MAX_MANIFEST_BYTES
 
     def fetch_with_etag(self, channel: str, etag: str | None = None) -> tuple[bytes, str | None]:
-        from trace_core.updates.errors import UpdateResponseRefused
-
         url = f"{self.base_url}/{channel}{_JSON_SUFFIX}"
         _validate_manifest_url(url)
 
@@ -216,10 +214,7 @@ class HttpManifestSource(ManifestSource):
             with opener.open(request, timeout=self.timeout) as response:
                 return _read_manifest_response(response, self.max_bytes)
 
-        data, response_etag = _with_retries(_fetch)
-        if len(data) > self.max_bytes:
-            raise UpdateResponseRefused(f"manifest response exceeded {self.max_bytes} bytes")
-        return data, response_etag
+        return _with_retries(_fetch)
 
     def fetch(self, channel: str) -> bytes:
         data, _ = self.fetch_with_etag(channel)

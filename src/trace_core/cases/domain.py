@@ -264,12 +264,7 @@ def tracked_snapshot(case: _TrackedCase) -> dict[str, Any]:
 
 
 def normalise_optional(value: str | None) -> str | None:
-    """None and "" both mean empty. Single source for the normalisation rule.
-
-    The service and the shell handler each carried their own copy of this rule, and
-    they had drifted: both normalised description/notes but neither normalised the
-    other free-text fields, while both comments claimed to describe one shared rule.
-    """
+    """None and "" both mean empty. Single source for the normalisation rule."""
     return value or None
 
 

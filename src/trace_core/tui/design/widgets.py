@@ -1,6 +1,7 @@
 from collections.abc import Callable, Sequence
 
 from rich.text import Text
+from textual.app import ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.widget import Widget
 from textual.widgets import Button, Input, Rule, Static
@@ -50,7 +51,7 @@ class ListDetailPane(Horizontal):
         self._table_factory = table_factory
         self._left_extra = list(left_extra)
 
-    def compose(self):  # type: ignore[no-untyped-def]
+    def compose(self) -> ComposeResult:
         with Vertical(id=self._left_id, classes="pane pane-left"):
             yield Input(placeholder=self._search_placeholder, id=self._search_id, classes="pane-search")
             yield from self._left_extra

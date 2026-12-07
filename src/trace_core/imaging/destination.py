@@ -12,7 +12,7 @@ from trace_core.imaging.domain import (
     ImagingPublishError,
     ImagingReadbackError,
 )
-from trace_core.imaging.stream import PIECE_SIZE, verify_raw_with_pieces
+from trace_core.imaging.stream import CHUNK_SIZE, PIECE_SIZE, verify_raw_with_pieces
 
 CHECKPOINT_NAME = "image.partial.checkpoint.json"
 _PARTIAL_NAME = "image.partial"
@@ -60,7 +60,6 @@ def write_checkpoint(path: Path, payload: dict[str, Any]) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(tmp, 0o600)
         os.replace(tmp, path)
         fsync_dir(path.parent)
     except BaseException:
@@ -118,7 +117,7 @@ def _copy_without_clobber(source: Path, target_path: Path) -> None:
     try:
         with os.fdopen(fd, "wb") as target, source.open("rb") as reader:
             while True:
-                chunk = reader.read(1024 * 1024)
+                chunk = reader.read(CHUNK_SIZE)
                 if not chunk:
                     break
                 target.write(chunk)
@@ -138,7 +137,6 @@ def write_manifest(path: Path, data: bytes) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(tmp, 0o600)
         try:
             os.link(tmp, path)
         except FileExistsError as exc:
@@ -150,11 +148,6 @@ def write_manifest(path: Path, data: bytes) -> None:
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
-
-
-def verify_image(path: Path, expected_bytes: int, expected_sha256: str) -> bool:
-    verified, _ = verify_image_with_pieces(path, expected_bytes, expected_sha256)
-    return verified
 
 
 def verify_image_with_pieces(

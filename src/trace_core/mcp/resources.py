@@ -6,6 +6,10 @@ from mcp.server.mcpserver.exceptions import ResourceError
 from trace_core.mcp.errors import map_error
 from trace_core.mcp.server import ServerContext, Span, instrumented
 
+_AUDIT_RESOURCE_LIMIT = 50
+_AUDIT_RESOURCE_OFFSET = 0
+_DEVICE_HISTORY_LIMIT = 50
+
 
 def _resource(ctx: ServerContext, name: str, operation):  # type: ignore[no-untyped-def]
     span = Span()
@@ -37,7 +41,19 @@ def register(server: MCPServer, ctx: ServerContext) -> None:
         return _resource(
             ctx,
             f"trace://cases/{number}/audit",
-            lambda: audit_list(ctx, number, None, None, None, None, None, None, "summary", 50, 0),
+            lambda: audit_list(
+                ctx,
+                number,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                "summary",
+                _AUDIT_RESOURCE_LIMIT,
+                _AUDIT_RESOURCE_OFFSET,
+            ),
         )
 
     @server.resource("trace://audit/{seq}", name="Audit event", mime_type="application/json")
@@ -46,4 +62,6 @@ def register(server: MCPServer, ctx: ServerContext) -> None:
 
     @server.resource("trace://devices/{serial}/history", name="Device history", mime_type="application/json")
     def history(serial: str) -> str:
-        return _resource(ctx, f"trace://devices/{serial}/history", lambda: device_history(ctx, serial, 50))
+        return _resource(
+            ctx, f"trace://devices/{serial}/history", lambda: device_history(ctx, serial, _DEVICE_HISTORY_LIMIT)
+        )

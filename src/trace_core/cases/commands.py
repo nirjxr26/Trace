@@ -260,7 +260,7 @@ def list_cases(
         "-q",
         help="Search string across case number, title, examiner, or description",
     ),
-    output: str = typer.Option("table", "--output", "-o", help="table|json"),
+    output: str = typer.Option("table", "--output", "-o", help=OUTPUT_HELP),
     all_cases: bool = typer.Option(False, "--all", "-a", help="Include soft-deleted / archived cases"),
     recent: bool = typer.Option(False, "--recent", help="Show 5 most recently updated cases"),
 ) -> None:

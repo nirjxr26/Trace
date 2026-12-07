@@ -20,6 +20,7 @@ from trace_core.core.ui.renderers import (
     sanitize_terminal,
 )
 from trace_core.core.ui.theme import THEME_TOKENS
+from trace_core.core.ui.theme import THEME_TOKENS as TOK
 
 
 def _case_table_columns(bp: str, term_w: int) -> list[tuple[str, dict[str, Any]]]:
@@ -146,7 +147,6 @@ def _local_only(dt: Any) -> str:
 
 def _case_dossier_fields(case: CaseResponseDto) -> list[tuple[str, Any]]:
     """Metadata rows for the dossier grid. Optional closure/archive rows appended when present."""
-    from trace_core.core.ui.theme import THEME_TOKENS as TOK
 
     tags = "  ".join(f"#{t}" for t in case.tags) if case.tags else "—"
     fields: list[tuple[str, Any]] = [
@@ -175,7 +175,6 @@ def _render_case_devices(device_rows: list[dict[str, Any]] | None, divider: Text
     if not device_rows:
         return
     from trace_core.core.ui.renderers import console, render_section_title
-    from trace_core.core.ui.theme import THEME_TOKENS as TOK
 
     render_section_title("LINKED DEVICE")
     for row in device_rows:
@@ -215,7 +214,6 @@ def _render_case_history(
         return
     from trace_core.audit.renderers import short_action_label
     from trace_core.core.ui.renderers import console, format_ledger_time, render_section_title
-    from trace_core.core.ui.theme import THEME_TOKENS as TOK
 
     names = device_names or {}
     count = plural(len(events), "event")
@@ -248,7 +246,6 @@ def render_case_detail(
         render_section_title,
         table_padding,
     )
-    from trace_core.core.ui.theme import THEME_TOKENS as TOK
 
     label, style, _ = get_status_style_and_label(case.status, case.is_deleted)
 
@@ -299,7 +296,6 @@ def _render_case_next(case: CaseResponseDto) -> None:
     dim sentence was what made the ending feel arbitrary.
     """
     from trace_core.core.ui.renderers import console, render_section_title
-    from trace_core.core.ui.theme import THEME_TOKENS as TOK
 
     number = sanitize_terminal(case.number)
     read_steps = [f"audit show --case {number}", f"case show {number} --output json"]

@@ -2,7 +2,7 @@ import json
 import re
 import sys
 import textwrap
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Final
 
 from rich import box
@@ -12,7 +12,7 @@ from rich.rule import Rule
 from rich.table import Table
 from rich.text import Text
 
-from trace_core.core.canonical import is_naive
+from trace_core.core.canonical import coerce_utc
 from trace_core.core.ui.theme import THEME_HEX, THEME_TOKENS
 
 
@@ -122,13 +122,17 @@ MAX_TABLE_WIDTH = 116
 COLUMN_CASE_NUMBER = "Case #"
 
 
-def get_breakpoint(width: int | None = None) -> str:
-    """Return responsive breakpoint name: XS (<80), MD (80-119), LG (120-159), XL (160+)."""
+def _width(width: int | None = None) -> int:
     w = width if width is not None else console.width
     try:
-        w = int(w)
+        return int(w)
     except Exception:
-        w = 80
+        return 80
+
+
+def get_breakpoint(width: int | None = None) -> str:
+    """Return responsive breakpoint name: XS (<80), MD (80-119), LG (120-159), XL (160+)."""
+    w = _width(width)
     for name, lo, hi in BREAKPOINTS:
         if lo <= w <= hi:
             return name
@@ -138,12 +142,7 @@ def get_breakpoint(width: int | None = None) -> str:
 def breakpoint_width(width: int | None = None) -> tuple[str, int]:
     """Return (breakpoint_name, actual_width)."""
     bp = get_breakpoint(width)
-    w = width if width is not None else console.width
-    try:
-        w = int(w)
-    except Exception:
-        w = 80
-    return bp, w
+    return bp, _width(width)
 
 
 def is_compact_height(height: int | None = None) -> bool:
@@ -286,7 +285,7 @@ def split_hash(value: str, term_w: int) -> str:
     text = value.strip() if isinstance(value, str) else str(value)
     if term_w < 70 and len(text) == 64 and " " not in text:
         return f"{text[:32]}\n    {text[32:]}"
-    return value
+    return text
 
 
 _TERMINAL_ESCAPES_RE = re.compile(
@@ -318,34 +317,21 @@ def render_output(output: str, json_data: Any, table_fn: Any) -> None:
         table_fn()
 
 
-_STATUS_STYLES: dict[str, tuple[str, str]] = {}
-
-
-def _status_styles() -> dict[str, tuple[str, str]]:
-    """Lazily built status -> (text_style, border_color) map reusing theme tokens."""
-    global _STATUS_STYLES
-    if not _STATUS_STYLES:
-        _STATUS_STYLES = {
-            "OPEN": (THEME_TOKENS["status_open"], THEME_TOKENS["border_open"]),
-            "UNDER_REVIEW": (THEME_TOKENS["status_review"], THEME_TOKENS["border_review"]),
-            "CLOSED": (THEME_TOKENS["status_closed"], THEME_TOKENS["border_closed"]),
-            "ARCHIVED": (THEME_TOKENS["status_archived"], THEME_TOKENS["border_archived"]),
-            "ACTIVE": (THEME_TOKENS["record_active"], THEME_TOKENS["border_open"]),
-            "VERIFIED": (THEME_TOKENS["status_open"], THEME_TOKENS["border_open"]),
-            "FAILED": (THEME_TOKENS["status_archived"], THEME_TOKENS["border_archived"]),
-            "QUARANTINED": (THEME_TOKENS["warning"], THEME_TOKENS["border_review"]),
-        }
-    return _STATUS_STYLES
-
-
-def _assume_utc(dt: datetime) -> datetime:
-    """Attach UTC to a naive datetime, convert an aware one. Shared by every timestamp formatter."""
-    return dt.replace(tzinfo=UTC) if is_naive(dt) else dt.astimezone(UTC)
+_STATUS_STYLES: dict[str, tuple[str, str]] = {
+    "OPEN": (THEME_TOKENS["status_open"], THEME_TOKENS["border_open"]),
+    "UNDER_REVIEW": (THEME_TOKENS["status_review"], THEME_TOKENS["border_review"]),
+    "CLOSED": (THEME_TOKENS["status_closed"], THEME_TOKENS["border_closed"]),
+    "ARCHIVED": (THEME_TOKENS["status_archived"], THEME_TOKENS["border_archived"]),
+    "ACTIVE": (THEME_TOKENS["record_active"], THEME_TOKENS["border_open"]),
+    "VERIFIED": (THEME_TOKENS["status_open"], THEME_TOKENS["border_open"]),
+    "FAILED": (THEME_TOKENS["status_archived"], THEME_TOKENS["border_archived"]),
+    "QUARANTINED": (THEME_TOKENS["warning"], THEME_TOKENS["border_review"]),
+}
 
 
 def _to_ist(dt: datetime) -> datetime:
     """Normalize any datetime to IST, assuming UTC when naive."""
-    return _assume_utc(dt).astimezone(IST)
+    return coerce_utc(dt).astimezone(IST)
 
 
 def format_india_datetime(dt: datetime | None, include_seconds: bool = True) -> str:
@@ -423,7 +409,7 @@ def format_history_clock(dt: datetime | None) -> str:
 def format_utc_zulu(ts: Any) -> str:
     """UTC Zulu string for court-facing timestamps."""
     try:
-        return _assume_utc(ts).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return coerce_utc(ts).strftime("%Y-%m-%dT%H:%M:%SZ")
     except (AttributeError, TypeError, OSError) as e:
         # Only format failures land here; structlog-logged so a silently wrong
         # court-facing timestamp is at least findable after the fact.
@@ -441,7 +427,7 @@ def get_status_style_and_label(status: Any, is_deleted: bool = False) -> tuple[s
     status_str = status.value if hasattr(status, "value") else str(status)
     status_upper = status_str.upper()
 
-    style, border = _status_styles().get(status_upper, (THEME_TOKENS["value"], THEME_TOKENS["border"]))
+    style, border = _STATUS_STYLES.get(status_upper, (THEME_TOKENS["value"], THEME_TOKENS["border"]))
     label = "REVIEW" if status_upper == "UNDER_REVIEW" else status_upper.replace("_", " ")
     return label, style, border
 

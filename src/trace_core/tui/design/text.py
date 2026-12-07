@@ -8,6 +8,10 @@ NO_SELECTION_CASE = "Select a case first."
 NO_SELECTION_DEVICE = "Select a device first."
 
 
+def state_label(state: str) -> str:
+    return state.replace("_", " ").title()
+
+
 def section_head(body: Text, title: str) -> None:
     body.append(f"\n{title}\n", style=SECTION_STYLE)
 

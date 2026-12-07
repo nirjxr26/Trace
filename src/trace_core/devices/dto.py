@@ -127,7 +127,7 @@ class ObservationDto(BaseDto):
     unknown_cause: str | None = None
 
     @classmethod
-    def from_domain(cls, stored: "StoredObservation") -> "ObservationDto":
+    def from_domain(cls, stored: StoredObservation) -> "ObservationDto":
         fp = stored.fingerprint
         cause = stored.unknown_cause
         return cls(

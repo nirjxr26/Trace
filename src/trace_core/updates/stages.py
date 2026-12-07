@@ -101,10 +101,10 @@ class ProgressCallback(Protocol):
 
 class SilentProgress:
     def on_bytes(self, read: int, total: int) -> None:
-        _ = (read, total)
+        pass
 
     def on_stage(self, stage: Stage, status: StageStatus) -> None:
-        _ = (stage, status)
+        pass
 
 
 SILENT = SilentProgress()

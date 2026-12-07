@@ -212,14 +212,14 @@ def _set_opencode_trace() -> None:
     _write_json(path, data)
 
 
-def _json_targets() -> list[tuple[str, Path, str, bool]]:
+def _json_targets() -> list[tuple[str, Path, str]]:
     base = Path.home()
     return [
-        ("cursor", base / ".cursor" / "mcp.json", "mcpServers", False),
-        ("vscode-copilot", base / ".copilot" / "mcp-config.json", "mcpServers", True),
-        ("windsurf", base / ".codeium" / "windsurf" / "mcp_config.json", "mcpServers", False),
-        ("zed", base / _CONFIG_DIR / "zed" / "mcp.json", "mcpServers", False),
-        ("zed-settings", base / _CONFIG_DIR / "zed" / "settings.json", "context_servers", True),
+        ("cursor", base / ".cursor" / "mcp.json", "mcpServers"),
+        ("vscode-copilot", base / ".copilot" / "mcp-config.json", "mcpServers"),
+        ("windsurf", base / ".codeium" / "windsurf" / "mcp_config.json", "mcpServers"),
+        ("zed", base / _CONFIG_DIR / "zed" / "mcp.json", "mcpServers"),
+        ("zed-settings", base / _CONFIG_DIR / "zed" / "settings.json", "context_servers"),
     ]
 
 
@@ -260,7 +260,7 @@ def _write_host_config(name: str, done: list[str], action: str, write: Callable[
 
 def _register_json_hosts(done: list[str]) -> None:
     _write_host_config("claude-desktop", done, "ok", lambda: _set_desktop("trace", disabled=False))
-    for name, path, key, _zed_style in _json_targets():
+    for name, path, key in _json_targets():
 
         def add(path: Path = path, key: str = key) -> None:
             _add_json_entry(path, key, "trace", {"command": trace_exe(), "args": server_args()})
@@ -298,7 +298,7 @@ def disable(on_progress: Callable[[str], None] | None = None) -> list[str]:
     except (OSError, ValueError):
         done.append("opencode:failed")
     _write_host_config("claude-desktop", done, "removed", lambda: _set_desktop("trace", disabled=True))
-    for name, path, key, _zed_style in _json_targets():
+    for name, path, key in _json_targets():
 
         def remove(path: Path = path, key: str = key) -> None:
             _remove_json_entry(path, key, "trace")

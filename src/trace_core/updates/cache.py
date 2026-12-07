@@ -15,7 +15,7 @@ def cache_path() -> Path:
 
 
 def _now() -> float:
-    """Cache age in seconds, read through the shared clock.
+    """Current UTC timestamp in seconds, read through the shared clock.
 
     This used time.time() directly, so core.clock.set_clock could not age the cache
     and the TTL was untestable in-process.

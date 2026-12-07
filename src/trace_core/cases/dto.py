@@ -7,6 +7,8 @@ from pydantic import Field
 from trace_core.cases.domain import Case, CaseStatus
 from trace_core.core.dto import BaseCreateDto, BaseFilterDto, BaseResponseDto, BaseUpdateDto
 
+_RECENT_LIMIT = 5
+
 
 class CaseCreateDto(BaseCreateDto):
     """Input DTO for creating a new Case."""
@@ -62,7 +64,7 @@ class CaseFilterDto(BaseFilterDto):
 
     def with_recent(self) -> "CaseFilterDto":
         """Recent ordering keeps all filters; only order + page change. Single source."""
-        return self.model_copy(update={"recent": True, "limit": 5, "offset": 0})
+        return self.model_copy(update={"recent": True, "limit": _RECENT_LIMIT, "offset": 0})
 
 
 def parse_tags(value: str | None) -> list[str] | None:

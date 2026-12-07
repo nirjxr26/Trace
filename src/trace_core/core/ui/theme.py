@@ -19,7 +19,7 @@ THEME_HEX: Final[dict[str, str]] = {
     "violet": "#A78BFA",
     "slate": "#A1A1AA",
     "red": "#FB7185",
-    # Text — two whites plus disabled
+    # Text — three whites, four muted, disabled
     "title": "#EEEEEE",
     "title_hero": "#EEEEEE",
     "value": "#EEEEEE",

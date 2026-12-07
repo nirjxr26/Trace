@@ -113,14 +113,13 @@ def _history(ctx: ServerContext, serial: str, limit: int) -> dict:
 
 
 def _links(ctx: ServerContext, case_number: str | None, node: str | None, limit: int) -> dict:
-    if (case_number is None) == (node is None):
-        raise ToolFailure("VALIDATION", "Provide exactly one of case_number or node.")
     service = DeviceService(ctx.session_manager)
-    if case_number is not None:
+    if case_number is not None and node is None:
         links = service.links_for_case(case_number, limit)
-    else:
-        assert node is not None
+    elif node is not None and case_number is None:
         links = service.links_for_node(node)[:limit]
+    else:
+        raise ToolFailure("VALIDATION", "Provide exactly one of case_number or node.")
     return to_result([CaseDeviceLinkDto.from_domain(link).model_dump(mode="json") for link in links])
 
 

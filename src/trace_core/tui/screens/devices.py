@@ -21,7 +21,7 @@ from trace_core.core.ui.theme import THEME_HEX, THEME_TOKENS
 from trace_core.devices.dto import DeviceInfoDto, InspectionDto, ObservationDto, WpCheckDto
 from trace_core.devices.renderers import display_node, format_bytes, readable_model
 from trace_core.tui.actions import confirm_overwrite, run_guarded
-from trace_core.tui.design.text import NO_SELECTION_DEVICE, kv_row, section_head
+from trace_core.tui.design.text import NO_SELECTION_DEVICE, kv_row, section_head, state_label
 from trace_core.tui.design.tokens import LABEL_MD
 from trace_core.tui.design.widgets import ListDetailPane, sync_detail_width, unknown_command
 from trace_core.tui.widgets import TablePane, active_tab
@@ -33,7 +33,6 @@ DEVICE_SUMMARY_ID = "device-summary"
 TABLE_COLUMNS = (("Device", 15), ("Size", 9))
 MAX_PICKER_ROWS = 200
 POLL_SECONDS = 1.0
-SELECT_DEVICE_FIRST = NO_SELECTION_DEVICE
 
 
 def _device_prompt(prefix: str, node: str, suffix: str) -> Text:
@@ -341,7 +340,7 @@ class DevicesView(TablePane[DeviceInfoDto]):
             body.append("  No imaging operations recorded.\n", style="dim")
             return
         for operation in operations[:2]:
-            state = operation.state.value.replace("_", " ").title()
+            state = state_label(operation.state.value)
             copied = format_bytes(operation.copied_bytes) if operation.copied_bytes is not None else "—"
             digest = (operation.acquisition_sha256 or "")[:12]
             line = f"  {state} · {copied}"
@@ -405,14 +404,14 @@ class DevicesView(TablePane[DeviceInfoDto]):
     def action_inspect(self) -> None:
         node = self._selected_node()
         if node is None:
-            self.app.notify(SELECT_DEVICE_FIRST, severity="warning")
+            self.app.notify(NO_SELECTION_DEVICE, severity="warning")
             return
         self._authorise(node, lambda allowed: self._do_inspect(node, allowed))
 
     def action_check(self) -> None:
         node = self._selected_node()
         if node is None:
-            self.app.notify(SELECT_DEVICE_FIRST, severity="warning")
+            self.app.notify(NO_SELECTION_DEVICE, severity="warning")
             return
         self._authorise(node, lambda allowed: self._do_check(node, allowed))
 
@@ -431,7 +430,6 @@ class DevicesView(TablePane[DeviceInfoDto]):
 
     def _do_inspect(self, node: str, allow_real_hardware: bool) -> None:
         from trace_core.devices.helpers import do_inspect
-        from trace_core.tui.actions import run_guarded
 
         def _run() -> str:
             inspection = do_inspect(self._manager, node, allow_real_hardware=allow_real_hardware)
@@ -443,7 +441,6 @@ class DevicesView(TablePane[DeviceInfoDto]):
 
     def _do_check(self, node: str, allow_real_hardware: bool, acknowledge: bool = False) -> None:
         from trace_core.devices.helpers import do_check
-        from trace_core.tui.actions import run_guarded
 
         def _run() -> str:
             check = do_check(
@@ -464,7 +461,7 @@ class DevicesView(TablePane[DeviceInfoDto]):
     def action_acknowledge(self) -> None:
         node = self._selected_node()
         if node is None:
-            self.app.notify(SELECT_DEVICE_FIRST, severity="warning")
+            self.app.notify(NO_SELECTION_DEVICE, severity="warning")
             return
         from trace_core.devices.helpers import OVERRIDE_TOKEN
         from trace_core.tui.forms import TextInputModal
@@ -503,7 +500,7 @@ class DevicesView(TablePane[DeviceInfoDto]):
     def action_link(self) -> None:
         node = self._selected_node()
         if node is None:
-            self.app.notify(SELECT_DEVICE_FIRST, severity="warning")
+            self.app.notify(NO_SELECTION_DEVICE, severity="warning")
             return
         from trace_core.tui.forms import CasePicker
 
@@ -538,7 +535,7 @@ class DevicesView(TablePane[DeviceInfoDto]):
     def action_unlink(self) -> None:
         node = self._selected_node()
         if node is None:
-            self.app.notify(SELECT_DEVICE_FIRST, severity="warning")
+            self.app.notify(NO_SELECTION_DEVICE, severity="warning")
             return
         from trace_core.devices.helpers import do_node_links
 
@@ -594,7 +591,7 @@ class DevicesView(TablePane[DeviceInfoDto]):
         """Every prior observation of the selected device, newest first."""
         node = self._selected_node()
         if node is None:
-            self.app.notify(SELECT_DEVICE_FIRST, severity="warning")
+            self.app.notify(NO_SELECTION_DEVICE, severity="warning")
             return
         serial = self._history_key(node)
         if not serial:
@@ -649,6 +646,3 @@ class DevicesView(TablePane[DeviceInfoDto]):
             return f"Exported device observations to {out}."
 
         run_guarded(self, _export)
-
-    def focus_default(self) -> None:
-        self._table().focus()

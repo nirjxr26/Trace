@@ -13,6 +13,7 @@ from trace_core.imaging.domain import (
     ImagingOperation,
     ImagingSource,
     ImagingState,
+    ImagingTransitionError,
     require_transition,
 )
 from trace_core.imaging.models import ImagingOperationModel
@@ -157,7 +158,7 @@ class SqlAlchemyImagingRepository:
         finished_at: datetime,
     ) -> ImagingOperation | None:
         if target not in _FAILURE_STATES:
-            raise ValueError("Only an interrupted, failed, or quarantined state can record a failure.")
+            raise ImagingTransitionError("Only an interrupted, failed, or quarantined state can record a failure.")
         model = self.session.get(ImagingOperationModel, operation_id)
         if model is None:
             return None
@@ -179,7 +180,7 @@ class SqlAlchemyImagingRepository:
         elif current in {ImagingState.ACQUIRING, ImagingState.VERIFYING, ImagingState.INTERRUPTED}:
             failure = ImagingFailure.INTERRUPTED
         else:
-            raise ValueError("Only an unresolved operation can be abandoned.")
+            raise ImagingTransitionError("Only an unresolved operation can be abandoned.")
         require_transition(current, ImagingState.FAILED)
         finished_at = now_utc()
         if failure is not None:

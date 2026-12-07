@@ -7,7 +7,6 @@ from sqlalchemy.exc import DBAPIError, OperationalError
 
 from trace_core.core.domain import DomainError
 from trace_core.core.errors import (
-    ApplicationError,
     AuditTamperError,
     AuthorizationError,
     ConflictError,
@@ -40,7 +39,7 @@ def envelope(code: str, message: str, correlation_id: str, *, retryable: bool = 
 def _safe_message(exc: Exception) -> str:
     if isinstance(exc, PydanticValidationError):
         return "The tool arguments are invalid."
-    if isinstance(exc, ValidationError | DomainError | ToolFailure):
+    if isinstance(exc, ValidationError | DomainError):
         return str(exc)
     return "The operation was refused. No further details are available."
 
@@ -74,7 +73,7 @@ def map_error(exc: Exception, correlation_id: str) -> dict[str, Any]:
         )
     if isinstance(exc, OperationalError | DBAPIError):
         return envelope("DB_UNAVAILABLE", "The database could not be reached.", correlation_id, retryable=True)
-    if isinstance(exc, ApplicationError | TraceError):
+    if isinstance(exc, TraceError):
         return envelope("APPLICATION_ERROR", _safe_message(exc), correlation_id)
     return envelope("INTERNAL", "An unexpected error occurred.", correlation_id)
 

@@ -10,6 +10,8 @@ from trace_core.core.database.session import DatabaseSessionManager
 from trace_core.core.operators import require_admin
 from trace_core.mcp.errors import ToolFailure
 
+_PASSPHRASE_MISSING = "TRACE_EXPORT_PASSPHRASE is not set on this MCP server."
+
 
 def _export_root() -> Path:
     from trace_core.core.fs import ensure_dir
@@ -18,8 +20,8 @@ def _export_root() -> Path:
     return ensure_dir(Path(settings.storage_root) / "exports")
 
 
-def _passphrase() -> str:
-    return os.environ.get("TRACE_EXPORT_PASSPHRASE", "")
+def _passphrase() -> str | None:
+    return os.environ.get("TRACE_EXPORT_PASSPHRASE") or None
 
 
 def export_bundle(manager: DatabaseSessionManager, filename: str, encrypt: bool, overwrite: bool) -> dict[str, Any]:
@@ -29,8 +31,8 @@ def export_bundle(manager: DatabaseSessionManager, filename: str, encrypt: bool,
     root = _export_root()
     target = check_contained(root / filename, root, what="export destination")
     passphrase = _passphrase() if encrypt else None
-    if encrypt and not passphrase:
-        raise ToolFailure("VALIDATION", "TRACE_EXPORT_PASSPHRASE is not set on this MCP server.")
+    if encrypt and passphrase is None:
+        raise ToolFailure("VALIDATION", _PASSPHRASE_MISSING)
     receipt = do_export(AuditService(manager), str(target), passphrase, force=overwrite)
     return {
         "name": Path(receipt.path).name,
@@ -49,8 +51,8 @@ def decrypt_bundle(filename: str, overwrite: bool) -> dict[str, Any]:
     source = check_contained(root / filename, root, what="bundle source")
     destination = check_contained(plain_destination(source), root, what="decrypt destination")
     passphrase = _passphrase()
-    if not passphrase:
-        raise ToolFailure("VALIDATION", "TRACE_EXPORT_PASSPHRASE is not set on this MCP server.")
+    if passphrase is None:
+        raise ToolFailure("VALIDATION", _PASSPHRASE_MISSING)
     receipt = do_decrypt(str(source), str(destination), passphrase, force=overwrite)
     return {
         "name": Path(receipt.path).name,

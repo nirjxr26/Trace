@@ -22,7 +22,6 @@ from trace_core.cases.dto import (
     CaseUpdateDto,
 )
 from trace_core.cases.repository import SqlAlchemyCaseRepository
-from trace_core.core.database.session import DatabaseSessionManager
 from trace_core.core.domain import InvariantViolationError, bound_actor, strip_controls
 from trace_core.core.errors import (
     ApplicationError,
@@ -151,9 +150,6 @@ def _close_anchor_hook(updated: Any, pinned: dict[str, Any]):  # type: ignore[no
 
 class CaseService(BaseService):
     """Application service for managing Case lifecycle and queries."""
-
-    def __init__(self, session_manager: DatabaseSessionManager | None = None):
-        super().__init__(session_manager)
 
     def create_case(self, dto: CaseCreateDto, actor: str | None = None) -> CaseResponseDto:
         """Create and persist a new forensic case."""
