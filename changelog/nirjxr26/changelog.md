@@ -5919,6 +5919,11 @@ irjxr26, which would imply changelog/nirjxr26/. Appended to the existing changel
 - Verification: ruff format --check and ruff check clean on touched files; mypy --platform linux clean on 11 touched src files; targeted tests: test_tui 40, test_tui_status 8, test_tui_devices 34, test_tui_device_link 17, test_imaging_ui 15, test_tui_design_system 4, test_shared_helpers 37, updates/test_tui_updates 6 passed. One devices gate test failed once in a combined run and passed alone and in the rerun.
 
 ## 2026-12-08
+- Summary: Create a file-backed SQLite database's parent directory before the readiness-marker connection opens. The connection-scoped readiness check failed on a fresh nested path such as the update E2E sandbox, because nothing had created the directory yet. Add a regression test.
+- Files: src/trace_core/core/database/session.py, tests/unit/test_database_migrations_and_lifecycle.py, changelog/nirjxr26/changelog.md.
+- Verification: regression test passes; full suite 1819 passed, 21 skipped.
+
+## 2026-12-08
 - Summary: Release v0.6.9. Performance pass across startup/TUI, database queries, devices/imaging, updates/MCP and core/fs/CLI, with measured gains from 1.2x to 20x on hot paths. Schema readiness is now keyed to the migration head. Version bumped in project metadata, README, settings, lockfile and sample tool version.
 - Files: README.md, pyproject.toml, uv.lock, src/trace_core/__init__.py, src/trace_core/core/settings.py, src/trace_core/tui/screens/imaging.py, tests/unit/test_imaging_blocker_mode.py, changelog/nirjxr26/changelog.md.
 - Verification: ruff format --check and ruff check clean; mypy clean; full suite 1819 passed, 21 skipped.

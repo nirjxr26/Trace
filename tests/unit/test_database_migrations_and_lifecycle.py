@@ -1,5 +1,6 @@
 """Tests for database lifecycle, connection health checks, migrations, and CLI db commands."""
 
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -33,6 +34,19 @@ def test_database_check_connection_failure() -> None:
     is_healthy, message = bad_mgr.check_connection()
     assert is_healthy is False
     assert "failed" in message.lower()
+
+
+def test_a_file_database_creates_its_parent_directory(tmp_path: Path) -> None:
+    from trace_core.core.database.session import DatabaseSessionManager
+
+    target = tmp_path / "box" / "e2e.db"
+    manager = DatabaseSessionManager(f"sqlite:///{target.as_posix()}")
+    try:
+        with manager.session():
+            pass
+    finally:
+        manager.engine.dispose()
+    assert target.parent.is_dir()
 
 
 def test_settings_construction_does_not_touch_storage() -> None:

@@ -156,6 +156,11 @@ class DatabaseSessionManager:
         # Correctness still relies on migrations._migration_lock serializing bootstraps.
         if not memory and self._ready:
             return
+        db_path = sqlite_file_path(self._url)
+        if db_path is not None:
+            from trace_core.core.fs import ensure_dir
+
+            ensure_dir(db_path.parent)
         head = _schema_head()
         with self.engine.connect() as conn:
             if conn.info.get(_SCHEMA_READY_KEY) == head:
