@@ -6,13 +6,13 @@ from types import SimpleNamespace
 import pytest
 from typer.testing import CliRunner
 
+from tests.unit.imaging_helpers import _manager
 from trace_core.audit.domain import AuditAction
 from trace_core.audit.dto import AuditFilterDto
 from trace_core.audit.service import AuditService
 from trace_core.cases.dto import CaseCreateDto
 from trace_core.cases.service import CaseService
 from trace_core.cli.main import app
-from trace_core.core.database.session import DatabaseSessionManager
 from trace_core.core.errors import AuthorizationError
 from trace_core.core.settings import settings
 from trace_core.devices import synthetic
@@ -28,12 +28,6 @@ from trace_core.imaging.service import ImagingService, OperationPaths
 pytestmark = pytest.mark.unit
 
 NODE = "\\\\.\\PhysicalDrive9"
-
-
-def _manager(tmp_path: Path) -> DatabaseSessionManager:
-    manager = DatabaseSessionManager(f"sqlite:///{(tmp_path / 'cases.sqlite').as_posix()}")
-    manager.init_schema()
-    return manager
 
 
 def _os_source(*, hardware: bool = False) -> ImagingSource:
@@ -81,7 +75,7 @@ def test_blocker_mode_defaults_to_none() -> None:
         piecewise=ImagingPiecewise(chunk_size=1024, count=0),
         created_at=now_utc(),
         finished_at=now_utc(),
-        tool_version="0.6.7",
+        tool_version="0.6.8",
         evidence_class="FIXTURE",
     )
     assert operation.blocker_mode is BlockerMode.NONE

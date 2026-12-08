@@ -1,5 +1,5 @@
 import pytest
-from conftest import ClientHarness  # type: ignore[import-not-found]
+from harness import ClientHarness  # type: ignore[import-not-found]
 
 from trace_core.cases.dto import CaseCreateDto
 from trace_core.cases.service import CaseService

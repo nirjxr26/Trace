@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.unit.imaging_helpers import _manager
 from trace_core.audit.domain import AuditAction
 from trace_core.audit.dto import AuditFilterDto
 from trace_core.audit.service import AuditService
@@ -25,12 +26,6 @@ from trace_core.imaging.domain import (
 from trace_core.imaging.service import ImagingService
 
 pytestmark = pytest.mark.unit
-
-
-def _manager(tmp_path: Path) -> DatabaseSessionManager:
-    manager = DatabaseSessionManager(f"sqlite:///{(tmp_path / 'cases.sqlite').as_posix()}")
-    manager.init_schema()
-    return manager
 
 
 def _case(manager: DatabaseSessionManager) -> str:
@@ -152,7 +147,7 @@ def test_readback_mismatch_quarantines_the_image(
     source = synthetic.write_disk(tmp_path / "fixture.dd", size=1024)
     service = ImagingService(manager)
     operation = service.reserve(number)
-    monkeypatch.setattr("trace_core.imaging.service.verify_image_with_pieces", lambda *args, **kwargs: (False, ()))
+    monkeypatch.setattr("trace_core.imaging.acquisition.verify_image_with_pieces", lambda *args, **kwargs: (False, ()))
 
     with pytest.raises(ImagingReadbackError):
         service.acquire(operation.id, str(source))
@@ -174,7 +169,7 @@ def test_manifest_failure_quarantines_the_published_image(
     def refuse(*args: object, **kwargs: object) -> None:
         raise ImagingDestinationExistsError("The manifest already exists; it was not overwritten.")
 
-    monkeypatch.setattr("trace_core.imaging.service.write_manifest", refuse)
+    monkeypatch.setattr("trace_core.imaging.acquisition.write_manifest", refuse)
     with pytest.raises(ImagingDestinationExistsError):
         service.acquire(operation.id, str(source))
 

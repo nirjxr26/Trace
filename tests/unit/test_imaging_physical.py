@@ -7,6 +7,7 @@ import pytest
 from textual.binding import Binding
 from typer.testing import CliRunner
 
+from tests.unit.imaging_helpers import _manager
 from trace_core.audit.domain import AuditAction
 from trace_core.audit.dto import AuditFilterDto
 from trace_core.audit.service import AuditService
@@ -96,12 +97,6 @@ class FakeDeviceService:
             ),
             checked_at=now_utc(),
         )
-
-
-def _manager(tmp_path: Path) -> DatabaseSessionManager:
-    manager = DatabaseSessionManager(f"sqlite:///{(tmp_path / 'cases.sqlite').as_posix()}")
-    manager.init_schema()
-    return manager
 
 
 def _case(manager: DatabaseSessionManager) -> str:
