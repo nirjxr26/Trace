@@ -22,10 +22,6 @@ def _hex_key(text: str, message: str) -> bytes:
         raise UpdateVerificationError(message) from e
 
 
-def _strict_hex_key(text: str, key_id: str) -> bytes:
-    return _hex_key(text, f"malformed release key {key_id!r}")
-
-
 def load_release_pubkey(key_id: str) -> bytes:
     if not key_id.startswith(KEY_PREFIX):
         raise UpdateVerificationError(f"unsupported release key algorithm {key_id!r}")
@@ -35,7 +31,7 @@ def load_release_pubkey(key_id: str) -> bytes:
     if not path.exists():
         raise UpdateVerificationError(f"unknown release key {key_id!r}")
     try:
-        raw_pub = _strict_hex_key(path.read_text(encoding="utf-8"), key_id)
+        raw_pub = _hex_key(path.read_text(encoding="utf-8"), f"malformed release key {key_id!r}")
     except OSError as e:
         raise UpdateVerificationError(f"unreadable release key {key_id!r}") from e
     if key_id_for_pubkey(raw_pub) != key_id:

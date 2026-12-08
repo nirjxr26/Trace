@@ -1,7 +1,7 @@
 import re
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from trace_core.core.settings import settings
 from trace_core.updates.manifest import VERSION_MAX_LENGTH, VERSION_PATTERN, ReleaseManifest
@@ -174,33 +174,43 @@ def _write_http_cache(norm_key: str, channel: str, etag: str | None, data: bytes
     )
 
 
+class _HttpTarget(NamedTuple):
+    norm_key: str
+    base: str
+    channel: str
+    etag: str | None
+
+
+def _http_target(key: str, channel: str, cached: dict[str, Any] | None) -> _HttpTarget:
+    from trace_core.updates.sources import has_json_suffix, normalize_manifest_url, split_manifest_url
+
+    norm_key = normalize_manifest_url(key)
+    base, url_channel = split_manifest_url(key)
+    if not has_json_suffix(key):
+        url_channel = channel
+    norm_cached_key = normalize_manifest_url(cached.get("manifest_path", "")) if cached else None
+    etag = cached.get("etag") if cached and norm_cached_key == norm_key else None
+    return _HttpTarget(norm_key, base, url_channel, etag)
+
+
 def _cached_check_http(key: str, channel: str, cached: dict[str, Any] | None) -> dict[str, Any]:
     from trace_core.updates import cache as check_cache
     from trace_core.updates.manifest import load_manifest_bytes
-    from trace_core.updates.sources import (
-        HttpManifestSource,
-        has_json_suffix,
-        normalize_manifest_url,
-        split_manifest_url,
-    )
+    from trace_core.updates.sources import HttpManifestSource
 
-    norm_key = normalize_manifest_url(key)
-    base, chan = split_manifest_url(key)
-    if not has_json_suffix(key):
-        chan = channel
-    norm_cached_key = normalize_manifest_url(cached.get("manifest_path", "")) if cached else None
-    etag = cached.get("etag") if cached and norm_cached_key == norm_key else None
-    source = HttpManifestSource(base)
-    fetched = source.fetch_conditional(chan, etag)
+    target = _http_target(key, channel, cached)
+    cached_payload = cached.get("payload") if cached else None
+    source = HttpManifestSource(target.base)
+    fetched = source.fetch_conditional(target.channel, target.etag)
     if fetched is None:
-        if cached is None:
-            fetched = source.fetch_with_etag(chan)
+        if cached is None or cached_payload is None:
+            fetched = source.fetch_with_etag(target.channel)
         else:
             check_cache.write_check_cache({**cached})
-            return cached["payload"]
+            return cached_payload
     data, new_etag = fetched
     payload = _payload_for(load_manifest_bytes(data), channel)
-    _write_http_cache(norm_key, channel, new_etag, data, payload)
+    _write_http_cache(target.norm_key, channel, new_etag, data, payload)
     return payload
 
 

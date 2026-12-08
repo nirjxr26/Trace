@@ -119,7 +119,7 @@ def complete_paths(prefix: str, limit: int = _COMPLETION_LIMIT) -> list[tuple[st
     from pathlib import Path
 
     raw = Path(prefix or ".")
-    parent = raw.parent if str(raw.parent) else Path(".")
+    parent = raw.parent
     stem = raw.name
     try:
         entries = sorted(parent.iterdir(), key=lambda e: (not e.is_dir(), e.name.lower()))

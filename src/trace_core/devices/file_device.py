@@ -30,6 +30,7 @@ from trace_core.devices.domain import (
     ProtectionCheck,
     ProtectionEvidence,
     UnknownCause,
+    probe_result,
     verdict_for,
 )
 from trace_core.devices.synthetic import absent_serial, synthetic_serial
@@ -69,13 +70,18 @@ _PROFILES: dict[str, _Profile] = {
     PROTECTED: _Profile(None, _OPEN_OK, None, _PARENT_READ_ONLY),
     WRITABLE: _Profile(None, _OPEN_OK, None, _PARENT_WRITABLE),
     UNKNOWN_PROTECTION: _Profile(
-        UnknownCause.IOCTL_FAILURE, "IOCTL_FAILURE", "exclusive open returned no verdict", _PARENT_WRITABLE
+        UnknownCause.IOCTL_FAILURE,
+        UnknownCause.IOCTL_FAILURE.value,
+        "exclusive open returned no verdict",
+        _PARENT_WRITABLE,
     ),
-    PERMISSION_DENIED: _Profile(UnknownCause.EACCES, "EACCES", EACCES_DETAIL, _PARENT_WRITABLE),
+    PERMISSION_DENIED: _Profile(UnknownCause.EACCES, UnknownCause.EACCES.value, EACCES_DETAIL, _PARENT_WRITABLE),
     PARENT_DISAGREEMENT: _Profile(
         None, _OPEN_OK, None, _PARENT_WRITABLE, "sysfs says read-only, directory says writable"
     ),
-    MISSING: _Profile(UnknownCause.DEVICE_DISAPPEARED, "DEVICE_DISAPPEARED", _VANISHED, _PARENT_WRITABLE),
+    MISSING: _Profile(
+        UnknownCause.DEVICE_DISAPPEARED, UnknownCause.DEVICE_DISAPPEARED.value, _VANISHED, _PARENT_WRITABLE
+    ),
 }
 
 BEHAVIOURS: frozenset[str] = frozenset(_PROFILES)
@@ -181,7 +187,7 @@ class FileDevice:
         cause = self._cause(present)
         profile = self._profile
         checks = (
-            ProtectionCheck(name=_CHECK_EXISTENCE, result=str(present)),
+            ProtectionCheck(name=_CHECK_EXISTENCE, result=probe_result(present)),
             ProtectionCheck(
                 name=_CHECK_OPEN,
                 result=profile.open_result if cause is None else cause.value,

@@ -1,23 +1,24 @@
 import json
+from collections.abc import Callable
 
 from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ResourceError
 
-from trace_core.mcp.errors import ToolFailure, map_error
-from trace_core.mcp.server import ServerContext, Span, instrumented
+from trace_core.mcp.errors import ToolFailure
+from trace_core.mcp.server import ServerContext, Span, instrumented, mapped_error
 
 _AUDIT_RESOURCE_LIMIT = 50
 _AUDIT_RESOURCE_OFFSET = 0
 _DEVICE_HISTORY_LIMIT = 50
 
 
-def _resource(ctx: ServerContext, name: str, operation):  # type: ignore[no-untyped-def]
+def _resource(ctx: ServerContext, name: str, operation: Callable[[], object]) -> str:
     span = Span()
     try:
         with instrumented(ctx, name, "resource", span):
             return json.dumps(operation(), ensure_ascii=False, separators=(",", ":"))
     except Exception as exc:
-        mapped = span.mapped or map_error(exc, span.correlation_id)
+        mapped = mapped_error(span, exc)
         raise ResourceError(f"{mapped['code']}: {mapped['message']} [{span.correlation_id}]") from None
 
 

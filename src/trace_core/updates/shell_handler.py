@@ -10,19 +10,16 @@ class UpdateShellCommandHandler(BaseShellHandler):
 
     def execute(self, action: str, args: list[str], ctx: object) -> bool:
         from trace_core.core.cli.error_handler import capture_cli_errors
+        from trace_core.core.ui.renderers import console
 
         act = (action or "").lower()
         if act in ("", "help"):
-            from trace_core.core.ui.renderers import console
-
             for usage, _, desc in self.get_help_entries():
                 console.print(f"[dim]{usage}[/dim] — {desc}")
             return True
         if act == "check":
             return self._shell_check()
         if act == "install":
-            from trace_core.core.ui.renderers import console
-
             with capture_cli_errors("Update Install", exit_on_error=False):
                 console.print("[yellow]Use standalone CLI for installs: trace update install --yes[/yellow]")
             return True

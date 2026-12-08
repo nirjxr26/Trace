@@ -81,7 +81,7 @@ def test_blocker_mode_defaults_to_none() -> None:
         piecewise=ImagingPiecewise(chunk_size=1024, count=0),
         created_at=now_utc(),
         finished_at=now_utc(),
-        tool_version="0.6.6",
+        tool_version="0.6.7",
         evidence_class="FIXTURE",
     )
     assert operation.blocker_mode is BlockerMode.NONE

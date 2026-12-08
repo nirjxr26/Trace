@@ -1,4 +1,4 @@
-import sys
+from typing import Literal
 
 import typer
 
@@ -89,10 +89,11 @@ def serve() -> None:
     except Exception as exc:
         typer.echo(f"Trace MCP server cannot provision the current operator: {type(exc).__name__}", err=True)
         raise typer.Exit(EXIT_ERROR) from exc
+    transport: Literal["stdio"] = "stdio"
     try:
-        build_server(manager, transport="stdio").run(transport="stdio")
+        build_server(manager, transport=transport).run(transport=transport)
     except KeyboardInterrupt:
         return
     except Exception as exc:
-        print(f"Trace MCP server stopped: {type(exc).__name__}", file=sys.stderr)
+        typer.echo(f"Trace MCP server stopped: {type(exc).__name__}", err=True)
         raise typer.Exit(EXIT_ERROR) from exc

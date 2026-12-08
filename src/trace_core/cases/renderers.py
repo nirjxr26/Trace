@@ -1,5 +1,6 @@
 """Case-specific presentation and TUI formatting components."""
 
+from collections.abc import Callable
 from typing import Any
 
 from rich.text import Text
@@ -9,18 +10,19 @@ from trace_core.cases.dto import CaseResponseDto
 from trace_core.core.ui.renderers import (
     COLUMN_CASE_NUMBER,
     breakpoint_width,
+    console,
     format_india_datetime,
     format_india_table_time,
     get_status_style_and_label,
     plural,
     render_minimalist_table,
     render_output,
+    render_success,
     rule_line,
     safe_text,
     sanitize_terminal,
 )
 from trace_core.core.ui.theme import THEME_TOKENS
-from trace_core.core.ui.theme import THEME_TOKENS as TOK
 
 _CASE_NUMBER_COL = (COLUMN_CASE_NUMBER, {"style": THEME_TOKENS["accent"], "no_wrap": True, "max_width": 16})
 _STATUS_COL = ("Status", {"justify": "left", "no_wrap": True, "max_width": 10})
@@ -30,22 +32,52 @@ _OPENED_COL = ("Opened", {"style": THEME_TOKENS["muted"], "no_wrap": True, "max_
 _TAGS_COL = ("Tags", {"style": THEME_TOKENS["tag"], "overflow": "ellipsis", "max_width": 20})
 
 
-def _case_table_columns(bp: str, term_w: int) -> list[tuple[str, dict[str, Any]]]:
-    """Single source for case columns. XS 3-col, narrow MD 4-col, wide 5-col, XL 6-col."""
+def _case_number_cell(c: CaseResponseDto, active_number: str | None) -> Text:
+    is_active = bool(active_number) and c.number == active_number
+    cell = Text(f"{'● ' if is_active else '  '}{sanitize_terminal(c.number)}", style=THEME_TOKENS["accent"])
+    if is_active:
+        cell.stylize("bold")
+    return cell
+
+
+def _case_status_cell(c: CaseResponseDto) -> Text:
+    label, style, _ = get_status_style_and_label(c.status, c.is_deleted)
+    return Text(label, style=style)
+
+
+def _case_tags_cell(c: CaseResponseDto) -> Text:
+    tags = " ".join(f"#{t}" for t in c.tags[:2]) if c.tags else "-"
+    return Text(sanitize_terminal(tags), style=THEME_TOKENS["tag"])
+
+
+def _case_table_specs(
+    bp: str, term_w: int, active_number: str | None
+) -> list[tuple[str, dict[str, Any], Callable[[CaseResponseDto], Any]]]:
+    """Single source for case columns and cells. XS 3-col, narrow MD 4-col, wide 5-col, XL 6-col."""
     from trace_core.core.ui.renderers import title_max_width
 
     title_opts: dict[str, Any] = {"style": THEME_TOKENS["value"], "overflow": "ellipsis"}
     title_width = title_max_width(bp, term_w)
     if title_width is not None:
         title_opts["max_width"] = title_width
-    title_col = ("Title", title_opts)
+
+    number = (_CASE_NUMBER_COL[0], _CASE_NUMBER_COL[1], lambda c: _case_number_cell(c, active_number))
+    title = ("Title", title_opts, lambda c: safe_text(c.title or "Untitled"))
+    examiner_col = _EXAMINER_WIDE_COL if bp == "XL" else _EXAMINER_COL
+    examiner = (examiner_col[0], examiner_col[1], lambda c: safe_text(c.lead_examiner or "-"))
+    status = (_STATUS_COL[0], _STATUS_COL[1], _case_status_cell)
+    opened = (_OPENED_COL[0], _OPENED_COL[1], lambda c: format_india_table_time(c.opened_at))
+    tags = (_TAGS_COL[0], _TAGS_COL[1], _case_tags_cell)
 
     if bp == "XS":
-        return [_CASE_NUMBER_COL, title_col, _STATUS_COL]
-    if bp in ("MD", "LG"):
-        columns = [_CASE_NUMBER_COL, title_col, _EXAMINER_COL, _STATUS_COL]
-        return columns if term_w < 100 else [*columns, _OPENED_COL]
-    return [_CASE_NUMBER_COL, title_col, _EXAMINER_WIDE_COL, _STATUS_COL, _OPENED_COL, _TAGS_COL]
+        return [number, title, status]
+    specs = [number, title, examiner, status]
+    if bp in ("MD", "LG") and term_w < 100:
+        return specs
+    specs.append(opened)
+    if bp == "XL":
+        specs.append(tags)
+    return specs
 
 
 def _group_cases(cases: list[CaseResponseDto]) -> tuple[dict[str, list[CaseResponseDto]], list[str]]:
@@ -57,39 +89,11 @@ def _group_cases(cases: list[CaseResponseDto]) -> tuple[dict[str, list[CaseRespo
     return grouped, order
 
 
-def _case_table_row(c: CaseResponseDto, bp: str, term_w: int, active_number: str | None) -> list[Any]:
-    """One table row for a case. Breakpoint branches mirror _case_table_columns."""
-    # Plain-string cells parse Rich markup: sanitize + escape. Text() cells: sanitize.
-    label, style, _ = get_status_style_and_label(c.status, c.is_deleted)
-    is_active = bool(active_number) and c.number == active_number
-    prefix = "● " if is_active else "  "
-    case_cell = Text(f"{prefix}{sanitize_terminal(c.number)}", style=THEME_TOKENS["accent"])
-    if is_active:
-        case_cell.stylize("bold")
-    title = safe_text(c.title or "Untitled")
-    examiner = safe_text(c.lead_examiner or "-")
-    badge = Text(label, style=style)
-    if bp == "XS":
-        return [case_cell, title, badge]
-    if bp == "XL":
-        tags = " ".join(f"#{t}" for t in c.tags[:2]) if c.tags else "-"
-        return [
-            case_cell,
-            title,
-            examiner,
-            badge,
-            format_india_table_time(c.opened_at),
-            Text(sanitize_terminal(tags), style=THEME_TOKENS["tag"]),
-        ]
-    if bp in ("MD", "LG") and term_w < 100:
-        return [case_cell, title, examiner, badge]
-    return [case_cell, title, examiner, badge, format_india_table_time(c.opened_at)]
-
-
 def render_case_table(cases: list[CaseResponseDto], active_number: str | None = None) -> None:
     """Render streamlined table grouped by middle code CR/NR/CLI with space between groups. Responsive XS-XL."""
     bp, term_w = breakpoint_width()
-    columns = _case_table_columns(bp, term_w)
+    specs = _case_table_specs(bp, term_w, active_number)
+    columns = [(header, opts) for header, opts, _ in specs]
     grouped, order = _group_cases(cases)
     rows: list[list[Any]] = []
     for idx, pref in enumerate(order):
@@ -97,7 +101,7 @@ def render_case_table(cases: list[CaseResponseDto], active_number: str | None = 
             # blank separator — width matches columns
             rows.append(["" for _ in columns])  # type: ignore[list-item]
         for c in grouped[pref]:
-            rows.append(_case_table_row(c, bp, term_w, active_number))
+            rows.append([cell(c) for _, _, cell in specs])
 
     render_minimalist_table(
         title="Forensic Cases",
@@ -146,7 +150,9 @@ def _case_dossier_fields(case: CaseResponseDto) -> list[tuple[str, Any]]:
         fields.append(("Archived By", sanitize_terminal(case.archived_by)))
     # RULE 04 — tags close the block; the blank separator before them was a group break
     # where there was only one group left.
-    fields.append(("Tags", Text(sanitize_terminal(tags), style=TOK["tag"] if case.tags else TOK["muted"])))
+    fields.append(
+        ("Tags", Text(sanitize_terminal(tags), style=THEME_TOKENS["tag"] if case.tags else THEME_TOKENS["muted"]))
+    )
     return fields
 
 
@@ -159,11 +165,13 @@ def _render_case_devices(device_rows: list[dict[str, Any]] | None, divider: Text
 
     render_section_title("LINKED DEVICE")
     for row in device_rows:
-        style = "" if row["current"] else TOK["muted"]
+        style = "" if row["current"] else THEME_TOKENS["muted"]
         console.print(Text(f"    {sanitize_terminal(str(row['heading']))}", style=style))
         if row["label"]:
             console.print(
-                Text.assemble((f"    {'Label':<10}", TOK["muted"]), (sanitize_terminal(str(row["label"])), style))
+                Text.assemble(
+                    (f"    {'Label':<10}", THEME_TOKENS["muted"]), (sanitize_terminal(str(row["label"])), style)
+                )
             )
     console.print(divider)
 
@@ -209,7 +217,9 @@ def _render_case_history(
         )
     if len(events) > 5:
         console.print(
-            Text(f"    … and older in `audit show --case {sanitize_terminal(case.number)}`", style=TOK["muted"])
+            Text(
+                f"    … and older in `audit show --case {sanitize_terminal(case.number)}`", style=THEME_TOKENS["muted"]
+            )
         )
     console.print(divider)
 
@@ -234,7 +244,7 @@ def render_case_detail(
         "CASE",
         sanitize_terminal(case.number),
         sanitize_terminal(case.title or "Untitled Case"),
-        Text.assemble((f"  {label} · ", style), (f"Opened {_local_only(case.opened_at)}", TOK["muted"])),
+        Text.assemble((f"  {label} · ", style), (f"Opened {_local_only(case.opened_at)}", THEME_TOKENS["muted"])),
     )
 
     fields = _case_dossier_fields(case)
@@ -243,7 +253,7 @@ def render_case_detail(
     # blank line that used to sit between a divider and the title below it meant every
     # section started a row late, so the stack read as loose rather than grouped; the
     # divider alone already separates the sections, so the gap is redundant padding.
-    divider = Text(rule_line(term_w), style=TOK["border"])
+    divider = Text(rule_line(term_w), style=THEME_TOKENS["border"])
     console.print(divider)
 
     console.print(create_key_value_grid(fields, width=kv_width(bp, min_width=16), padding=table_padding(bp)))
@@ -253,7 +263,7 @@ def render_case_detail(
         if not (section_body and section_body.strip()):
             continue
         render_section_title(section_title)
-        console.print(Text(f"    {sanitize_terminal(section_body.strip())}", style=TOK["value"]))
+        console.print(Text(f"    {sanitize_terminal(section_body.strip())}", style=THEME_TOKENS["value"]))
         console.print(divider)
 
     _render_case_devices(device_rows, divider)
@@ -286,7 +296,7 @@ def _render_case_next(case: CaseResponseDto) -> None:
 
     render_section_title("NEXT ACTIONS")
     for step in steps:
-        console.print(Text(f"    → {step}", style=TOK["muted"]))
+        console.print(Text(f"    → {step}", style=THEME_TOKENS["muted"]))
     console.print("")
 
 
@@ -310,3 +320,13 @@ def render_case(
 def render_cases(cases: list[CaseResponseDto], output: str = "table", active_number: str | None = None) -> None:
     """Render a case collection in minimalist table or raw JSON form."""
     render_output(output, cases, lambda: render_case_table(cases, active_number=active_number))
+
+
+def render_acquired_image(operation: Any) -> None:
+    """Success block shared by the CLI and shell acquisition paths."""
+    render_success(f"Image byte-verified for operation {operation.id}.")
+    console.print(f"  Blocker     {operation.blocker_mode.value}")
+    console.print(f"  SHA-256   {operation.acquisition_sha256}")
+    console.print(f"  Bytes     {operation.copied_bytes}")
+    console.print(f"  Image     {operation.image_relpath}")
+    console.print(f"  Manifest  {operation.manifest_relpath}")

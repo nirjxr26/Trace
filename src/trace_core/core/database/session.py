@@ -60,9 +60,6 @@ def create_db_engine(database_url: str | None = None) -> Engine:
     return engine
 
 
-_READY_CACHE: dict[str, bool] = {}
-
-
 class DatabaseSessionManager:
     """Manages database engine, schema creation, and sessions."""
 
@@ -70,6 +67,7 @@ class DatabaseSessionManager:
         self._url = database_url or settings.database_url
         self._engine: Engine | None = None
         self._session_factory: sessionmaker[Session] | None = None
+        self._ready = False
         # Unique per manager instance: completion caches keyed by URL alone leak
         # across distinct same-URL databases (e.g. per-test :memory: DBs).
         self._instance_key = uuid.uuid4().hex[:12]
@@ -138,15 +136,16 @@ class DatabaseSessionManager:
                 "report what it can confirm rather than promise your records are untouched."
             )
         memory = ":memory:" in self._url
-        # _READY_CACHE is a best-effort fast path; correctness relies on
-        # migrations._migration_lock serializing concurrent bootstraps.
-        if not memory and _READY_CACHE.get(self._url):
+        # Readiness is per manager: the engine is fixed for this instance, and a shared
+        # URL-keyed cache let a second manager skip migrations for a different database.
+        # Correctness still relies on migrations._migration_lock serializing bootstraps.
+        if not memory and self._ready:
             return
         from trace_core.core.database.migrations import apply_migrations
 
         apply_migrations(self.engine)
         if not memory:
-            _READY_CACHE[self._url] = True
+            self._ready = True
 
     @contextmanager
     def session(self) -> Generator[Session, None, None]:

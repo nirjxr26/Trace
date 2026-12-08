@@ -9,9 +9,9 @@ from trace_core.core.clock import now_utc
 from trace_core.core.database.base import Base, UTCDateTime
 from trace_core.core.domain import MAX_ACTOR
 from trace_core.devices.domain import MAX_DEVICE_STRING, MAX_ENUM_VALUE, MAX_NODE_LENGTH
-from trace_core.imaging.domain import BlockerMode, ImagingState
+from trace_core.imaging.domain import SHA256_HEX_LENGTH, BlockerMode, ImagingState
 
-MAX_SHA256_HEX = 64
+MAX_SHA256_HEX = SHA256_HEX_LENGTH
 MAX_RELPATH = 1024
 
 

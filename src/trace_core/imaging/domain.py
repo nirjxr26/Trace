@@ -8,6 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from trace_core.cases.domain import CaseStatus
 from trace_core.core.domain import DomainError, require_utc
+from trace_core.core.sealed import Algorithm
 
 
 class ImagingState(StrEnum):
@@ -47,6 +48,13 @@ class ImagingFailure(StrEnum):
 
 class ImagingTransitionError(DomainError):
     pass
+
+
+def _utc_or_raise(value: datetime, message: str) -> datetime:
+    result = require_utc(value)
+    if result is None:
+        raise ImagingTransitionError(message)
+    return result
 
 
 class ImagingSourceUnsupportedError(DomainError):
@@ -109,7 +117,7 @@ class ImagingPiecewise(BaseModel):
 class ImagingEncryption(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    algorithm: Literal["AES-256-GCM/PBKDF2-SHA256-600k"]
+    algorithm: Algorithm
     sealed_relpath: str
     plaintext_sha256: str
     sealed_size_bytes: int = Field(ge=0)
@@ -148,10 +156,7 @@ class ImagingSource(BaseModel):
     @field_validator("inspected_at")
     @classmethod
     def validate_inspected_at(cls, value: datetime) -> datetime:
-        result = require_utc(value)
-        if result is None:
-            raise ImagingTransitionError("A source inspection requires a UTC timestamp.")
-        return result
+        return _utc_or_raise(value, "A source inspection requires a UTC timestamp.")
 
 
 class ImagingOperation(BaseModel):
@@ -188,11 +193,10 @@ class ImagingOperation(BaseModel):
     def validate_utc(cls, value: datetime | None) -> datetime | None:
         if value is None:
             return None
-        result = require_utc(value)
-        if result is None:
-            raise ImagingTransitionError("An imaging operation requires UTC timestamps.")
-        return result
+        return _utc_or_raise(value, "An imaging operation requires UTC timestamps.")
 
+
+EvidenceClass = Literal["HARDWARE_WRITE_BLOCK", "SOFTWARE_ONLY", "UNVERIFIED_WRITE_PROTECTION", "FIXTURE"]
 
 NO_BLOCKER_LIMITATION = (
     "NO WRITE BLOCKER · NOT EVIDENTIARY — no hardware write blocker was used; not for evidentiary purposes."
@@ -227,17 +231,14 @@ class ImagingManifest(BaseModel):
     finished_at: datetime
     tool_version: str
     byte_integrity: Literal["verified"] = "verified"
-    evidence_class: Literal["HARDWARE_WRITE_BLOCK", "SOFTWARE_ONLY", "UNVERIFIED_WRITE_PROTECTION", "FIXTURE"]
+    evidence_class: EvidenceClass
     blocker_mode: BlockerMode = BlockerMode.NONE
     limitations: tuple[str, ...] = BASE_MANIFEST_LIMITATIONS
 
     @field_validator("created_at", "finished_at")
     @classmethod
     def validate_manifest_utc(cls, value: datetime) -> datetime:
-        result = require_utc(value)
-        if result is None:
-            raise ImagingTransitionError("An imaging manifest requires UTC timestamps.")
-        return result
+        return _utc_or_raise(value, "An imaging manifest requires UTC timestamps.")
 
 
 def require_eligible_case(status: CaseStatus, is_deleted: bool) -> None:
@@ -278,7 +279,8 @@ def can_transition(current: ImagingState, target: ImagingState) -> bool:
     )
 
 
-_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+SHA256_HEX_LENGTH = 64
+_SHA256_HEX = re.compile(rf"[0-9a-f]{{{SHA256_HEX_LENGTH}}}")
 
 
 def _is_sha256_hex(value: str | None) -> bool:

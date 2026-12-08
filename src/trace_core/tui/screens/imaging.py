@@ -25,12 +25,12 @@ from trace_core.imaging.service import ImagingService
 from trace_core.imaging.vault import ALGORITHM, ITERATIONS
 from trace_core.tui.actions import notify_error, run_guarded
 from trace_core.tui.design.text import format_enum_label, kv_row, section_head, state_label
-from trace_core.tui.design.tokens import LABEL_LG, STAGE_TONES
+from trace_core.tui.design.tokens import LABEL_LG
 from trace_core.tui.design.widgets import ListDetailConfig, ListDetailPane, ModalFrame, SegmentedProgress
 from trace_core.tui.forms import CasePicker, TextInputModal, YesNoModal, _BaseModal
 from trace_core.tui.palette import PALETTE_CSS, PALETTE_TITLE_CSS
-from trace_core.tui.theme import SELECT_PREFIX, detail_placeholder
-from trace_core.tui.widgets import TablePane
+from trace_core.tui.theme import SELECT_PREFIX, UNSELECTED_PREFIX, detail_placeholder
+from trace_core.tui.widgets import TablePane, matches_query
 
 TABLE_ID = "imaging-table"
 HEADER_ID = "imaging-header"
@@ -39,6 +39,25 @@ TABLE_COLUMNS = (("Case", 14), ("Status", 12))
 UTC_TIMESTAMP_FORMAT = "%d %b %Y, %H:%M UTC"
 BYTE_VERIFIED_REQUIRED = "Select a byte-verified image first."
 PIECE_HASHES = "Piece hashes"
+_PROGRESS_THROTTLE = 0.25
+_PREFLIGHT_DELAY = 0.15
+
+
+class _Stage(NamedTuple):
+    tone: str
+    status: str = ""
+
+
+_STAGES = {
+    "preflight": _Stage(THEME_HEX["blue"], "0% | checking"),
+    "acquiring": _Stage(THEME_HEX["green"]),
+    "verifying": _Stage(THEME_HEX["amber"], "{percent}% | verifying"),
+    "success": _Stage(THEME_HEX["green"], "100% | verified"),
+    "sealed": _Stage(THEME_HEX["violet"], "100% | sealed"),
+    "failed": _Stage(THEME_HEX["red"], "{percent}% | failed"),
+    "cancelled": _Stage(THEME_HEX["amber"], "{percent}% | stopped"),
+    "quarantined": _Stage(THEME_HEX["red"], "{percent}% | quarantined"),
+}
 
 
 class _InspectModal(_BaseModal):
@@ -182,7 +201,7 @@ class ImagingProgressModal(_BaseModal):
             self._timer = None
 
     def set_stage(self, stage: str, note: str = "") -> None:
-        self._stage = stage if stage in STAGE_TONES else "acquiring"
+        self._stage = stage if stage in _STAGES else "acquiring"
         self._note = note
         note_widget = self.query_one("#progress-note", Static)
         note_widget.update(note)
@@ -205,16 +224,9 @@ class ImagingProgressModal(_BaseModal):
             eta = int(max(0, total - done) / rate) if rate > 0 else 0
             bad = "—"
         percent = round(done * 100 / total) if total else 0
-        status = {
-            "preflight": "0% | checking",
-            "verifying": f"{percent}% | verifying",
-            "success": "100% | verified",
-            "sealed": "100% | sealed",
-            "failed": f"{percent}% | failed",
-            "cancelled": f"{percent}% | stopped",
-            "quarantined": f"{percent}% | quarantined",
-        }.get(self._stage, f"{percent}% | ETA: {eta}s")
-        color = STAGE_TONES.get(self._stage, STAGE_TONES["acquiring"])
+        stage = _STAGES.get(self._stage, _STAGES["acquiring"])
+        status = stage.status.format(percent=percent) if stage.status else f"{percent}% | ETA: {eta}s"
+        color = stage.tone
         self.query_one("#progress-bytes", Static).update(f"{format_bytes(done)} / {format_bytes(total)}")
         self.query_one("#progress-bar", SegmentedProgress).set_progress(done / total if total else 0.0, color)
         status_widget = self.query_one("#progress-status", Static)
@@ -291,6 +303,17 @@ def _evidence_verdict(operation: ImagingOperation, manifest: dict[str, object]) 
     if operation.source_protection == "WRITABLE":
         return "NOT PROTECTED", THEME_HEX["red"], evidence_class
     return "UNKNOWN", THEME_HEX["amber"], evidence_class
+
+
+def _synthetic_source(operation: ImagingOperation, manifest: dict[str, object]) -> bool:
+    synthetic = manifest.get("synthetic")
+    if isinstance(synthetic, bool):
+        return synthetic
+    return (operation.source_serial or "").startswith("SYNTH-")
+
+
+def _failure_label(operation: ImagingOperation) -> str:
+    return format_enum_label(operation.failure_category.value) if operation.failure_category else ""
 
 
 class ImagingView(TablePane[ImagingOperation]):
@@ -392,15 +415,18 @@ class ImagingView(TablePane[ImagingOperation]):
             operations = [
                 operation
                 for operation in operations
-                if query in operation.case_number.lower()
-                or query in (operation.source_node or "").lower()
-                or query in (operation.source_serial or "").lower()
-                or query in str(operation.id)
+                if matches_query(
+                    query,
+                    operation.case_number,
+                    operation.source_node,
+                    operation.source_serial,
+                    str(operation.id),
+                )
             ]
         self.fill_table(operations, [str(operation.id) for operation in operations])
 
     def row_cells(self, operation: ImagingOperation, selected: bool) -> list[str]:
-        prefix = SELECT_PREFIX if selected else "  "
+        prefix = SELECT_PREFIX if selected else UNSELECTED_PREFIX
         state = state_label(operation.state.value)
         return [
             f"{prefix}{operation.case_number}",
@@ -492,7 +518,7 @@ class ImagingView(TablePane[ImagingOperation]):
             "manifest_version": "trace-imaging-manifest-v1",
             "format": "RAW",
             "byte_integrity": "verified",
-            "tool_version": "0.6.6",
+            "tool_version": "0.6.7",
             "expected_bytes": 8_000_000_000,
             "copied_bytes": 7_812_345_678,
             "acquisition_sha256": digest,
@@ -601,22 +627,18 @@ class ImagingView(TablePane[ImagingOperation]):
         copied: int,
         expected: int,
         bad_regions: list[dict],
-        integrity: str,
-        evidence_class: str,
+        verdicts: _Verdicts,
     ) -> list[str]:
         warnings: list[str] = []
         if copied == 0:
             warnings.append("No source bytes were acquired.")
-        synthetic = manifest.get("synthetic")
-        if not isinstance(synthetic, bool):
-            synthetic = (operation.source_serial or "").startswith("SYNTH-")
-        if synthetic:
+        if _synthetic_source(operation, manifest):
             warnings.append("Synthetic source. Not evidence.")
-        if evidence_class == "SOFTWARE_ONLY":
+        if verdicts.evidence_class == "SOFTWARE_ONLY":
             warnings.append("Software-only write blocking. Not evidentiary.")
         elif operation.blocker_mode.value == "NONE" and operation.source_kind is not ImagingSourceKind.FILE:
             warnings.append("No hardware write blocker was used. Not evidentiary.")
-        elif evidence_class == "UNVERIFIED_WRITE_PROTECTION":
+        elif verdicts.evidence_class == "UNVERIFIED_WRITE_PROTECTION":
             warnings.append("Write protection unverified.")
         if bad_regions:
             warnings.append("Unreadable source regions were zero-filled.")
@@ -624,7 +646,7 @@ class ImagingView(TablePane[ImagingOperation]):
             warnings.append("Full source coverage was not achieved.")
         if operation.state is ImagingState.FAILED or operation.state is ImagingState.QUARANTINED:
             warnings.append("Acquisition failed before completion.")
-        if integrity == "HASH MISMATCH":
+        if verdicts.integrity == "HASH MISMATCH":
             warnings.append("Image bytes no longer match the recorded digest.")
         return warnings
 
@@ -640,9 +662,8 @@ class ImagingView(TablePane[ImagingOperation]):
         digest: str,
         readback: str,
     ) -> None:
-        acquisition, acquisition_style, integrity, integrity_style, evidence, evidence_style, evidence_class = (
-            self._verdicts(operation, manifest, expected, copied, bad_regions, digest, readback)
-        )
+        verdicts = self._verdicts(operation, manifest, expected, copied, bad_regions, digest, readback)
+        acquisition, acquisition_style, integrity, integrity_style, evidence, evidence_style, _ = verdicts
         body.append(f"{operation.source_model or '—'}\n", style=f"bold {THEME_HEX['title']}")
         body.append(f"RAW acquisition · {operation.case_number}\n\n", style=THEME_TOKENS["accent"])
         for label, value, style in (
@@ -651,7 +672,7 @@ class ImagingView(TablePane[ImagingOperation]):
             ("Evidence", evidence, evidence_style),
         ):
             kv_row(body, label, value, LABEL_LG)
-        for warning in self._warnings(operation, manifest, copied, expected, bad_regions, integrity, evidence_class):
+        for warning in self._warnings(operation, manifest, copied, expected, bad_regions, verdicts):
             body.append(f"{warning}\n", style=f"bold {THEME_HEX['amber']}")
         body.append("\n")
         if progress is not None and operation.state in (ImagingState.ACQUIRING, ImagingState.VERIFYING):
@@ -667,15 +688,7 @@ class ImagingView(TablePane[ImagingOperation]):
         kv_row(body, "Device", operation.source_node or "", LABEL_LG)
         kv_row(body, "Serial", operation.source_serial or "", LABEL_LG)
         kv_row(body, "Capacity", f"{(operation.source_size_bytes or 0):,} bytes", LABEL_LG)
-        _, _, _, _, evidence, _, _ = self._verdicts(
-            operation,
-            manifest,
-            operation.expected_bytes or 0,
-            operation.copied_bytes or 0,
-            [],
-            str(manifest.get("acquisition_sha256") or operation.acquisition_sha256 or ""),
-            str(manifest.get("readback_sha256") or operation.readback_sha256 or ""),
-        )
+        evidence, _, _ = _evidence_verdict(operation, manifest)
         raw = operation.source_protection or "UNKNOWN"
         protection = f"{raw} · {evidence}" if evidence != "NOT APPLICABLE" else raw
         kv_row(body, "Write protection", protection, LABEL_LG)
@@ -715,11 +728,7 @@ class ImagingView(TablePane[ImagingOperation]):
             operation.failure_category
             or operation.state in (ImagingState.FAILED, ImagingState.QUARANTINED, ImagingState.INTERRUPTED)
         ):
-            reason = (
-                format_enum_label(operation.failure_category.value)
-                if operation.failure_category
-                else "Acquisition limit reached"
-            )
+            reason = _failure_label(operation) or "Acquisition limit reached"
             body.append(f"{reason}\n", style=f"bold {THEME_HEX['amber']}")
 
     def _dossier_results(
@@ -797,12 +806,9 @@ class ImagingView(TablePane[ImagingOperation]):
     def _advanced_acquisition(
         self, body: Text, operation: ImagingOperation, manifest: dict[str, object], facts: _DossierFacts
     ) -> None:
-        if operation.failure_category:
-            reason = format_enum_label(operation.failure_category.value)
-        elif facts.copied < facts.expected:
+        reason = _failure_label(operation)
+        if not reason and facts.copied < facts.expected:
             reason = "Acquisition limit reached"
-        else:
-            reason = ""
         section_head(body, "Acquisition metadata")
         kv_row(body, "Acquisition ID", str(operation.id), LABEL_LG)
         kv_row(body, "Format", str(manifest.get("format", "RAW")), LABEL_LG)
@@ -843,10 +849,7 @@ class ImagingView(TablePane[ImagingOperation]):
             operation.source_inspected_at.strftime(UTC_TIMESTAMP_FORMAT) if operation.source_inspected_at else "",
             LABEL_LG,
         )
-        synthetic = manifest.get("synthetic")
-        if not isinstance(synthetic, bool):
-            synthetic = (operation.source_serial or "").startswith("SYNTH-")
-        kv_row(body, "Synthetic source", "yes" if synthetic else "no", LABEL_LG)
+        kv_row(body, "Synthetic source", "yes" if _synthetic_source(operation, manifest) else "no", LABEL_LG)
         kv_row(body, "Write protection", operation.source_protection or "Unknown", LABEL_LG)
         kv_row(body, "Blocker mode", str(manifest.get("blocker_mode") or operation.blocker_mode.value), LABEL_LG)
         kv_row(body, "Evidence class", str(manifest.get("evidence_class") or "UNCLASSIFIED"), LABEL_LG)
@@ -1052,13 +1055,13 @@ class ImagingView(TablePane[ImagingOperation]):
 
         def _progress(done: int, total: int) -> None:
             now = _time.monotonic()
-            if now - last[0] < 0.25 and done != total:
+            if now - last[0] < _PROGRESS_THROTTLE and done != total:
                 return
             last[0] = now
             self.app.call_from_thread(self._update_progress, done, total, token)
 
         self._set_acquire_stage(token, "preflight")
-        await asyncio.sleep(0.15)
+        await asyncio.sleep(_PREFLIGHT_DELAY)
         try:
             if cancel.is_set():
                 await self._show_acquire_outcome(
@@ -1129,10 +1132,16 @@ class ImagingView(TablePane[ImagingOperation]):
         self._progress_modal = None
         self._if_live(self.render_detail)
 
-    def action_verify(self) -> None:
+    def _require_byte_verified(self) -> ImagingOperation | None:
         operation = self._selected_operation()
         if operation is None or operation.state is not ImagingState.BYTE_VERIFIED:
             self.app.notify(BYTE_VERIFIED_REQUIRED, severity="warning")
+            return None
+        return operation
+
+    def action_verify(self) -> None:
+        operation = self._require_byte_verified()
+        if operation is None:
             return
         self.run_worker(
             self._verify_worker(operation.id), name="imaging-verify", group="imaging-actions", exclusive=True
@@ -1150,9 +1159,8 @@ class ImagingView(TablePane[ImagingOperation]):
                 self.app.notify("Image FAILED verification.", severity="error")
 
     def action_seal(self) -> None:
-        operation = self._selected_operation()
-        if operation is None or operation.state is not ImagingState.BYTE_VERIFIED:
-            self.app.notify(BYTE_VERIFIED_REQUIRED, severity="warning")
+        operation = self._require_byte_verified()
+        if operation is None:
             return
         self.app.push_screen(
             TextInputModal("Seal passphrase", "passphrase", required=True, password=True, confirm=True),
@@ -1176,9 +1184,8 @@ class ImagingView(TablePane[ImagingOperation]):
         self._if_live(self.refresh_data)
 
     def action_unseal(self) -> None:
-        operation = self._selected_operation()
-        if operation is None or operation.state is not ImagingState.BYTE_VERIFIED:
-            self.app.notify(BYTE_VERIFIED_REQUIRED, severity="warning")
+        operation = self._require_byte_verified()
+        if operation is None:
             return
         self.app.push_screen(
             TextInputModal("Unseal output path", "where to write the raw image", required=True),

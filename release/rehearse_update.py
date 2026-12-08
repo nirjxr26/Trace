@@ -27,10 +27,14 @@ import shutil
 import sys
 import tempfile
 from pathlib import Path
+from typing import NoReturn
 
 sys.path.insert(0, "src")
 
+from trace_core.updates.manifest import ManifestArtifact, ReleaseManifest
+
 DEFAULT_MANIFEST = "https://github.com/nirjxr26/Trace/releases/latest/download/stable.json"
+_MIN_DOWNLOAD_CAP = 1_048_576
 
 _step_number = 0
 
@@ -45,7 +49,7 @@ def ok(detail: str) -> None:
     print(f"    OK  {detail}")
 
 
-def fail(detail: str) -> None:
+def fail(detail: str) -> NoReturn:
     print(f"    FAIL {detail}")
     raise SystemExit(1)
 
@@ -82,7 +86,7 @@ def check_self_heal() -> None:
     ok(f"anchor provisioned: {bootstrap.KEY_ID}")
 
 
-def fetch_manifest(url: str):
+def fetch_manifest(url: str) -> tuple[str, str, bytes]:
     step("Fetch the published manifest over HTTPS")
     from trace_core.updates.sources import HttpManifestSource, split_manifest_url
 
@@ -95,7 +99,7 @@ def fetch_manifest(url: str):
     return base, channel, raw
 
 
-def check_manifest_signature(raw: bytes):
+def check_manifest_signature(raw: bytes) -> ReleaseManifest:
     step("Verify the manifest signature with the provisioned anchor")
     from trace_core.updates.manifest import load_manifest_bytes
     from trace_core.updates.signing import verify_manifest_signature
@@ -109,7 +113,7 @@ def check_manifest_signature(raw: bytes):
     return manifest
 
 
-def check_policy(manifest, channel: str) -> None:
+def check_policy(manifest: ReleaseManifest, channel: str) -> None:
     step("Policy: will a real user box be allowed to install this release?")
     from trace_core.updates.checker import get_installed_version
     from trace_core.updates.policy import is_installable, is_update_available
@@ -123,6 +127,12 @@ def check_policy(manifest, channel: str) -> None:
         ok(f"{manifest.version} is newer than {current}, so users WILL receive it")
     else:
         ok(f"box already on {current}: nothing newer to roll out (expected before tagging)")
+    _check_floor(manifest, channel)
+
+
+def _check_floor(manifest: ReleaseManifest, channel: str) -> None:
+    from trace_core.updates.policy import is_installable
+
     floor = manifest.minimum_supported_version
     if not floor:
         return
@@ -132,7 +142,7 @@ def check_policy(manifest, channel: str) -> None:
     ok(f"boxes below {floor} stay blocked, as intended ({blocked.reason})")
 
 
-def download_artifact(manifest, base: str, storage: Path) -> Path:
+def download_artifact(manifest: ReleaseManifest, base: str, storage: Path) -> Path:
     step("Download the release artifact (streamed, size-capped)")
     from trace_core.updates.policy import select_artifact
     from trace_core.updates.sources import stream_artifact_to_file
@@ -147,7 +157,7 @@ def download_artifact(manifest, base: str, storage: Path) -> Path:
             base,
             artifact.filename,
             dest,
-            max(artifact.size + 1, 1_048_576),
+            max(artifact.size + 1, _MIN_DOWNLOAD_CAP),
             on_bytes=None,
         )
     except Exception as exc:
@@ -156,7 +166,7 @@ def download_artifact(manifest, base: str, storage: Path) -> Path:
     return dest
 
 
-def check_artifact_signature(dest: Path, artifact) -> None:
+def check_artifact_signature(dest: Path, artifact: ManifestArtifact) -> None:
     step("Verify the artifact (size, sha256, Ed25519)")
     from trace_core.updates.verifier import verify_named_artifact
 
@@ -185,13 +195,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def run(url: str, root: Path) -> None:
+    from trace_core.updates.policy import select_artifact
+
     storage = sandbox(root)
     check_self_heal()
     base, channel, raw = fetch_manifest(url)
     manifest = check_manifest_signature(raw)
     check_policy(manifest, channel)
-    from trace_core.updates.policy import select_artifact
-
     dest = download_artifact(manifest, base, storage)
     check_artifact_signature(dest, select_artifact(manifest))
     check_end_to_end(url, channel)

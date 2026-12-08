@@ -30,7 +30,10 @@ class HostResult(str):
 
 
 _MCP_MIN_VERSION = "2.3.0"
-_MCP_REQUIREMENT = f"mcp>={_MCP_MIN_VERSION},<3"
+_MCP_MAX_VERSION = "3"
+_MCP_MIN = Version(_MCP_MIN_VERSION)
+_MCP_MAX = Version(_MCP_MAX_VERSION)
+_MCP_REQUIREMENT = f"mcp>={_MCP_MIN_VERSION},<{_MCP_MAX_VERSION}"
 _EXIT_NOT_FOUND = 127
 
 
@@ -40,7 +43,7 @@ def _disabled() -> bool:
 
 def _mcp_version_ok(version: str) -> bool:
     try:
-        return Version(version) >= Version(_MCP_MIN_VERSION)
+        return _MCP_MIN <= Version(version) < _MCP_MAX
     except InvalidVersion:
         return False
 
@@ -159,20 +162,29 @@ def _write_json(path: Path, data: dict) -> None:
     atomic_write_lines(path, [json.dumps(data, indent=2, ensure_ascii=False) + "\n"])
 
 
+def _ensure_mapping(data: dict, key: str) -> dict:
+    value = data.get(key)
+    if not isinstance(value, dict):
+        value = {}
+        data[key] = value
+    return value
+
+
+def _mapping_or_none(data: dict, key: str) -> dict | None:
+    value = data.get(key)
+    return value if isinstance(value, dict) else None
+
+
 def _add_json_entry(path: Path, key: str, name: str, entry: dict) -> None:
     data = _load_json_for_write(path)
-    servers = data.setdefault(key, {})
-    if not isinstance(servers, dict):
-        servers = {}
-        data[key] = servers
-    servers[name] = entry
+    _ensure_mapping(data, key)[name] = entry
     _write_json(path, data)
 
 
 def _remove_json_entry(path: Path, key: str, name: str) -> None:
     data = _load_json_for_write(path)
-    servers = data.get(key)
-    if isinstance(servers, dict):
+    servers = _mapping_or_none(data, key)
+    if servers is not None:
         servers.pop(name, None)
         _write_json(path, data)
 
@@ -185,15 +197,15 @@ def _opencode_config_path() -> Path:
 def _remove_opencode_trace() -> None:
     path = _opencode_config_path()
     data = _load_json_for_write(path)
-    mcp = data.get("mcp")
-    if not isinstance(mcp, dict):
+    mcp = _mapping_or_none(data, "mcp")
+    if mcp is None:
         return
     changed = False
     if "trace" in mcp:
         mcp.pop("trace")
         changed = True
-    servers = mcp.get("servers")
-    if isinstance(servers, dict) and "trace" in servers:
+    servers = _mapping_or_none(mcp, "servers")
+    if servers is not None and "trace" in servers:
         servers.pop("trace")
         changed = True
     if changed:
@@ -203,14 +215,8 @@ def _remove_opencode_trace() -> None:
 def _set_opencode_trace() -> None:
     path = _opencode_config_path()
     data = _load_json_for_write(path)
-    mcp = data.setdefault("mcp", {})
-    if not isinstance(mcp, dict):
-        mcp = {}
-        data["mcp"] = mcp
-    servers = mcp.setdefault("servers", {})
-    if not isinstance(servers, dict):
-        servers = {}
-        mcp["servers"] = servers
+    mcp = _ensure_mapping(data, "mcp")
+    servers = _ensure_mapping(mcp, "servers")
     servers["trace"] = {
         "type": "local",
         "command": [trace_exe(), *server_args()],
@@ -244,7 +250,7 @@ def _register_opencode(done: list[str]) -> None:
     first_error: Exception | None = None
     try:
         _set_opencode_trace()
-        done.append("opencode:ok")
+        done.append(HostResult("opencode", "ok"))
         return
     except (OSError, ValueError) as exc:
         first_error = exc
@@ -268,14 +274,22 @@ def _write_host_config(name: str, done: list[str], action: str, write: Callable[
         done.append(HostResult(name, "failed", type(exc).__name__))
 
 
-def _register_json_hosts(done: list[str]) -> None:
-    _write_host_config("claude-desktop", done, "ok", lambda: _set_desktop("trace", disabled=False))
+def _each_json_target(done: list[str], status: str, action: Callable[[Path, str], None]) -> None:
     for name, path, key in _json_targets():
 
-        def add(path: Path = path, key: str = key) -> None:
-            _add_json_entry(path, key, "trace", {"command": trace_exe(), "args": server_args()})
+        def apply(path: Path = path, key: str = key) -> None:
+            action(path, key)
 
-        _write_host_config(name, done, "ok", add)
+        _write_host_config(name, done, status, apply)
+
+
+def _register_json_hosts(done: list[str]) -> None:
+    _write_host_config("claude-desktop", done, "ok", lambda: _set_desktop("trace", disabled=False))
+    _each_json_target(
+        done,
+        "ok",
+        lambda path, key: _add_json_entry(path, key, "trace", {"command": trace_exe(), "args": server_args()}),
+    )
 
 
 def setup(on_progress: Callable[[str], None] | None = None) -> list[str]:
@@ -308,10 +322,5 @@ def disable(on_progress: Callable[[str], None] | None = None) -> list[str]:
     except (OSError, ValueError) as exc:
         done.append(HostResult("opencode", "failed", type(exc).__name__))
     _write_host_config("claude-desktop", done, "removed", lambda: _set_desktop("trace", disabled=True))
-    for name, path, key in _json_targets():
-
-        def remove(path: Path = path, key: str = key) -> None:
-            _remove_json_entry(path, key, "trace")
-
-        _write_host_config(name, done, "removed", remove)
+    _each_json_target(done, "removed", lambda path, key: _remove_json_entry(path, key, "trace"))
     return done

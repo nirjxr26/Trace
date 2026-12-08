@@ -27,7 +27,7 @@ def _python_check() -> tuple[str, str, bool]:
     detail = ".".join(str(p) for p in current)
     passed = (current[0], current[1]) >= MIN_PYTHON
     if not passed:
-        detail += " (requires Python 3.12+)"
+        detail += f" (requires Python {MIN_PYTHON[0]}.{MIN_PYTHON[1]}+)"
     return ("Python runtime", detail, passed)
 
 

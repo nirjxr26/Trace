@@ -95,7 +95,7 @@ def copy_raw_with_regions(
     if offset < 0 or offset > expected_bytes:
         raise ValueError("Resume offset must lie inside the expected byte count.")
 
-    digest = digest if digest is not None else hashlib.sha256()
+    hasher = digest if digest is not None else hashlib.sha256()
     bad_regions: list[ImagingBadRegion] = []
     copied = 0
     remaining = expected_bytes - offset
@@ -105,12 +105,12 @@ def copy_raw_with_regions(
             raise ImagingInterruptedError("Acquisition cancelled; a resume checkpoint was written.")
         wanted = min(CHUNK_SIZE, remaining - copied)
         chunk = _next_chunk(source, wanted, offset + copied, remaining - copied, bad_regions, on_bad_region)
-        copied += _write_chunk(chunk, destination, digest)
+        copied += _write_chunk(chunk, destination, hasher)
         if progress_with_digest is not None:
-            progress_with_digest(offset + copied, expected_bytes, digest.hexdigest())
+            progress_with_digest(offset + copied, expected_bytes, hasher.hexdigest())
         if progress is not None:
             progress(offset + copied, expected_bytes)
-    return copied, digest.hexdigest(), tuple(bad_regions)
+    return copied, hasher.hexdigest(), tuple(bad_regions)
 
 
 def copy_raw(source: RawSource, destination: BinaryIO, expected_bytes: int, **kwargs) -> tuple[int, str]:

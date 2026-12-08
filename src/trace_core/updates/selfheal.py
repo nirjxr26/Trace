@@ -1,4 +1,5 @@
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -7,6 +8,8 @@ from trace_core.core.fs import JsonFileVerdict, classify_json_file, ensure_dir
 from trace_core.core.logging import get_logger
 
 if TYPE_CHECKING:
+    from sqlalchemy.engine import Connection
+
     from trace_core.core.database.session import DatabaseSessionManager
 
 TRUST_ANCHOR_NAME = "trust anchor"
@@ -21,7 +24,7 @@ class SelfCheck:
     repaired: bool = False
 
 
-def _guard(name: str, fn) -> SelfCheck:  # type: ignore[no-untyped-def]
+def _guard(name: str, fn: Callable[[], SelfCheck]) -> SelfCheck:
     try:
         return fn()
     except Exception as exc:
@@ -148,7 +151,7 @@ def heal_schema_drift(manager: "DatabaseSessionManager") -> bool:
     return bool(healed)
 
 
-def _recorded(conn, version: int) -> bool:
+def _recorded(conn: "Connection", version: int) -> bool:
     from sqlalchemy import select
 
     from trace_core.core.database.migrations import schema_migrations

@@ -15,6 +15,7 @@ from trace_core.updates.lock import update_lock
 MAX_PARTIAL_RESUME_BYTES = 100 * 1024 * 1024
 RETENTION_STAGING_DAYS = 7
 RETENTION_BACKUPS = 3
+_VERSION_DIR_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}")
 
 
 def _update_locked[**P, R](fn: Callable[P, R]) -> Callable[P, R]:
@@ -132,29 +133,76 @@ def _copy_from(src: Path, tmp: Path, offset: int, digest: "hashlib._Hash") -> No
                 digest.update(chunk)
 
 
+def _write_binding(staging_dir: Path, src: Path, expected_sha256: str | None, binding: dict) -> None:
+    record = {
+        **binding,
+        "filename": src.name,
+        "expected_sha256": expected_sha256,
+        "expected_size": src.stat().st_size,
+    }
+    atomic_write_lines(_binding_path(staging_dir, src.name), [json.dumps(record)])
+
+
+def _copy_and_digest(src: Path, tmp: Path, offset: int) -> str:
+    digest = hashlib.sha256()
+    if offset:
+        _hash_prefix(tmp, digest)
+    _copy_from(src, tmp, offset, digest)
+    return digest.hexdigest()
+
+
 def _stage_copy(
     src: Path, staging_dir: Path, dst: Path, tmp: Path, expected_sha256: str | None, binding: dict | None
 ) -> Path:
     offset = _resume_offset(src, staging_dir, tmp, expected_sha256, binding)
     if offset == 0 and binding is not None:
-        record = {
-            **binding,
-            "filename": src.name,
-            "expected_sha256": expected_sha256,
-            "expected_size": src.stat().st_size,
-        }
-        atomic_write_lines(_binding_path(staging_dir, src.name), [json.dumps(record)])
-    digest = hashlib.sha256()
-    if offset:
-        _hash_prefix(tmp, digest)
-    _copy_from(src, tmp, offset, digest)
-    if digest.hexdigest() != expected_sha256:
+        _write_binding(staging_dir, src, expected_sha256, binding)
+    if _copy_and_digest(src, tmp, offset) != expected_sha256:
         tmp.unlink(missing_ok=True)
         _binding_path(staging_dir, src.name).unlink(missing_ok=True)
         raise UpdateVerificationError("staged artifact hash mismatch")
     tmp.replace(dst)
     _binding_path(staging_dir, src.name).unlink(missing_ok=True)
     return dst
+
+
+def _reuse_release(
+    target: Path, base: str | Path, version: str, expected: list[str] | None, release_meta: dict | None
+) -> Path:
+    existing = read_release_meta(base, version)
+    stale = bool(release_meta and existing and release_meta.get("release_id") != existing.get("release_id"))
+    incomplete = (
+        not target.is_dir()
+        or not any(target.iterdir())
+        or bool(expected and any(not (target / f).exists() for f in expected))
+    )
+    if incomplete or stale:
+        raise FileNotFoundError(f"staged release {version} cannot be reused; remove it and stage a fresh copy")
+    return target
+
+
+def _publish_release(
+    src_dir: Path,
+    tmp: Path,
+    target: Path,
+    version: str,
+    expected: list[str] | None,
+    release_meta: dict | None,
+) -> Path:
+    if tmp.exists():
+        shutil.rmtree(tmp)
+    from trace_core.updates.staging import STAGED_RECORD_FILENAME
+
+    shutil.copytree(src_dir, tmp, ignore=shutil.ignore_patterns("*.partial", "*.partial.json", STAGED_RECORD_FILENAME))
+    if expected:
+        missing = [f for f in expected if not (tmp / f).exists()]
+        if missing:
+            shutil.rmtree(tmp)
+            raise FileNotFoundError(f"incomplete release {version}: {missing}")
+    if release_meta is not None:
+        (tmp / "release.json").write_text(json.dumps(release_meta, indent=2), encoding="utf-8")
+    os.replace(tmp, target)
+    return target
 
 
 @_update_locked
@@ -172,37 +220,19 @@ def stage_release(
     if target.exists():
         if not reuse_existing:
             raise FileExistsError(f"release {version} already staged; releases are immutable")
-        existing = read_release_meta(base, version)
-        stale = bool(release_meta and existing and release_meta.get("release_id") != existing.get("release_id"))
-        incomplete = (
-            not target.is_dir()
-            or not any(target.iterdir())
-            or bool(expected and any(not (target / f).exists() for f in expected))
-        )
-        if incomplete or stale:
-            raise FileNotFoundError(f"staged release {version} cannot be reused; remove it and stage a fresh copy")
-        return target
+        return _reuse_release(target, base, version, expected, release_meta)
     tmp = check_contained(root / f".staging-{version}", root)
-    if tmp.exists():
-        shutil.rmtree(tmp)
-    from trace_core.updates.staging import STAGED_RECORD_FILENAME
-
-    shutil.copytree(src_dir, tmp, ignore=shutil.ignore_patterns("*.partial", "*.partial.json", STAGED_RECORD_FILENAME))
-    if expected:
-        missing = [f for f in expected if not (tmp / f).exists()]
-        if missing:
-            shutil.rmtree(tmp)
-            raise FileNotFoundError(f"incomplete release {version}: {missing}")
-    if release_meta is not None:
-        (tmp / "release.json").write_text(json.dumps(release_meta, indent=2), encoding="utf-8")
-    os.replace(tmp, target)
-    return target
+    return _publish_release(src_dir, tmp, target, version, expected, release_meta)
 
 
 def _prune_staging(staging: Path, cutoff: float) -> None:
     if not staging.is_dir():
         return
-    for child in staging.iterdir():
+    try:
+        children = list(staging.iterdir())
+    except OSError:
+        return
+    for child in children:
         if not child.is_dir():
             continue
         try:
@@ -228,13 +258,13 @@ def _prune_backups(backups: Path, keep_backups: int) -> None:
 
 
 def prune_retention(base: str | Path, keep_backups: int = RETENTION_BACKUPS) -> None:
-    """Single source for retention. Prunes old staging tx dirs, artifact cache, keeps N backups."""
+    """Single source for retention. Prunes old staging tx dirs and keeps N backups."""
     _prune_staging(Path(base) / "staging", now_utc().timestamp() - RETENTION_STAGING_DAYS * 86400)
     _prune_backups(Path(base) / "backups", keep_backups)
 
 
 def read_release_meta(base: str | Path, version: str) -> dict | None:
-    if not isinstance(version, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,63}", version):
+    if not isinstance(version, str) or not _VERSION_DIR_RE.fullmatch(version):
         return None
     root = releases_root(base)
     return read_json_record(root / version / "release.json", root=root)
@@ -251,23 +281,23 @@ def _require_complete_release(root: Path, version: str, message: str) -> None:
         raise FileNotFoundError(message)
 
 
+@_update_locked
 def activate(base: str | Path, version: str) -> None:
-    with update_lock():
-        root = releases_root(base)
-        _require_complete_release(root, version, f"release {version} is not a complete staged release")
-        current = read_active(base)
-        if current and current != version:
-            atomic_write_lines(previous_path(base), [current])
-            fsync_dir(Path(base))
-        _set_active(base, version)
+    root = releases_root(base)
+    _require_complete_release(root, version, f"release {version} is not a complete staged release")
+    current = read_active(base)
+    if current and current != version:
+        atomic_write_lines(previous_path(base), [current])
+        fsync_dir(Path(base))
+    _set_active(base, version)
 
 
+@_update_locked
 def rollback(base: str | Path) -> str:
-    with update_lock():
-        root = releases_root(base)
-        previous = read_previous(base)
-        if not previous:
-            raise FileNotFoundError("no previous version to restore")
-        _require_complete_release(root, previous, f"previous release {previous} is not intact")
-        _set_active(base, previous)
-        return previous
+    root = releases_root(base)
+    previous = read_previous(base)
+    if not previous:
+        raise FileNotFoundError("no previous version to restore")
+    _require_complete_release(root, previous, f"previous release {previous} is not intact")
+    _set_active(base, previous)
+    return previous

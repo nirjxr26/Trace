@@ -29,12 +29,13 @@ def _key_suffix(key_id: str) -> str:
 
 def trust_root() -> Path:
     global _TRUST_ROOT_CACHE
-    storage_root = str(Path(settings.storage_root))
+    storage = Path(settings.storage_root)
+    storage_root = str(storage)
     with _TRUST_ROOT_LOCK:
         cached = _TRUST_ROOT_CACHE
         if cached is not None and cached[0] == storage_root and cached[1].exists():
             return cached[1]
-        root = ensure_dir(Path(settings.storage_root).parent / "trust" / "releases")
+        root = ensure_dir(storage.parent / "trust" / "releases")
         _TRUST_ROOT_CACHE = (storage_root, root)
         return root
 

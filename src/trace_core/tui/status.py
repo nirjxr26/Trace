@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from rich.text import Text
 from textual import on
@@ -26,6 +26,7 @@ MAX_ERROR_DETAIL = 500
 STATUS_DETAIL_SELECTOR = "#status-detail"
 CHECKING = "Checking…"
 CHECKING_UPDATES = "Checking for updates…"
+_DETAIL_DELAY = 0.4
 
 STATUS_ROWS: tuple[tuple[str, str, bool], ...] = (
     ("row-database", "Migrate DB", True),
@@ -36,8 +37,14 @@ STATUS_ROWS: tuple[tuple[str, str, bool], ...] = (
 _ROW_IDS = tuple(row_id for row_id, _, _ in STATUS_ROWS)
 
 
+class _StatusFacts(NamedTuple):
+    snapshot: Any
+    healthy: bool
+    verification: Any
+
+
 def _cached_target(cached: dict[str, Any] | None) -> str:
-    return str((cached or {}).get("target") or "")
+    return sanitize_terminal(str((cached or {}).get("target") or ""))
 
 
 class StatusModal(_BaseModal, ModalScreen[None]):
@@ -123,26 +130,29 @@ class StatusModal(_BaseModal, ModalScreen[None]):
     def _good(message: str) -> Text:
         return Text(message, style=DOT_OK)
 
-    def _collect_status(self) -> tuple[Any, bool, Any]:
+    def _collect_status(self) -> _StatusFacts:
         from trace_core.audit.service import AuditService
         from trace_core.core.database.health import fetch_db_snapshot
 
         snapshot = fetch_db_snapshot(self._manager)
         healthy, _ = health_rows(self._manager)
         result = AuditService(self._manager).verify()
-        return snapshot, healthy, result
+        return _StatusFacts(snapshot, healthy, result)
 
     async def _load_all(self) -> None:
         try:
-            snapshot, healthy, result = await asyncio.to_thread(self._collect_status)
+            facts = await asyncio.to_thread(self._collect_status)
         except Exception as exc:
             message = self._bad(f"Check failed · {_detail(exc)}")
             for row_id in ("row-database", "row-system", "row-integrity"):
                 self.call_later(self._set_value, row_id, message)
             return
+        result = facts.verification
         mismatch = result.first_mismatch_seq if not result.is_valid else None
-        database = self._good("Connected") if snapshot.healthy else self._bad(f"Unreachable · {snapshot.message}")
-        system = self._good("Healthy") if healthy else self._bad("Unhealthy")
+        database = (
+            self._good("Connected") if facts.snapshot.healthy else self._bad(f"Unreachable · {facts.snapshot.message}")
+        )
+        system = self._good("Healthy") if facts.healthy else self._bad("Unhealthy")
         if result.is_valid:
             integrity = self._good("Valid") if result.events_verified else Text("Empty", style="muted")
         elif mismatch is not None:
@@ -198,7 +208,7 @@ class StatusModal(_BaseModal, ModalScreen[None]):
     async def _load_updates(self) -> None:
         from trace_core.updates.checker import peek_cached_update
 
-        await asyncio.sleep(0.4)
+        await asyncio.sleep(_DETAIL_DELAY)
         try:
             payload = peek_cached_update()
         except Exception as exc:

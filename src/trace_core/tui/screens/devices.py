@@ -17,13 +17,14 @@ from textual.worker import Worker
 from trace_core.core.database.session import DatabaseSessionManager
 from trace_core.core.ui.renderers import format_india_datetime, sanitize_terminal
 from trace_core.core.ui.theme import THEME_HEX, THEME_TOKENS
+from trace_core.devices.domain import WpVerdict
 from trace_core.devices.dto import DeviceInfoDto, InspectionDto, ObservationDto, WpCheckDto
 from trace_core.devices.renderers import display_node, format_bytes, readable_model
 from trace_core.tui.actions import confirm_overwrite, notify_error, run_guarded
 from trace_core.tui.design.text import NO_SELECTION_DEVICE, format_enum_label, kv_row, section_head, state_label
 from trace_core.tui.design.tokens import LABEL_MD
 from trace_core.tui.design.widgets import ListDetailConfig, ListDetailPane, unknown_command
-from trace_core.tui.widgets import TablePane, active_tab
+from trace_core.tui.widgets import TablePane, active_tab, matches_query
 
 TABLE_ID = "device-table"
 DEVICE_HEADER_ID = "device-header"
@@ -32,6 +33,14 @@ DEVICE_SUMMARY_ID = "device-summary"
 TABLE_COLUMNS = (("Device", 15), ("Size", 9))
 MAX_PICKER_ROWS = 200
 POLL_SECONDS = 1.0
+_RECENT_IMAGING_LIMIT = 50
+_IMAGING_ROWS_SHOWN = 2
+_KIND_CYCLE = {"all": "file", "file": "os", "os": "all"}
+_VERDICT_LABELS = {
+    WpVerdict.READ_ONLY: "Software read-only",
+    WpVerdict.WRITABLE: "Writable",
+    WpVerdict.UNKNOWN: "Unknown",
+}
 
 
 def _device_prompt(prefix: str, node: str, suffix: str) -> Text:
@@ -213,11 +222,7 @@ class DevicesView(TablePane[DeviceInfoDto]):
         query = self.query_one("#device-search", Input).value.strip().lower()
         devices = self._all_devices
         if query:
-            devices = [
-                d
-                for d in devices
-                if query in d.node.lower() or query in (d.model_hint or "").lower() or query in (d.serial or "").lower()
-            ]
+            devices = [d for d in devices if matches_query(query, d.node, d.model_hint, d.serial)]
         self._render_list(devices)
 
     def _render_list(self, devices: list[DeviceInfoDto]) -> None:
@@ -231,9 +236,9 @@ class DevicesView(TablePane[DeviceInfoDto]):
 
     def row_cells(self, device: DeviceInfoDto, selected: bool) -> list:  # type: ignore[no-untyped-def]
         from trace_core.core.ui.renderers import fit_text
-        from trace_core.tui.theme import SELECT_PREFIX
+        from trace_core.tui.theme import SELECT_PREFIX, UNSELECTED_PREFIX
 
-        prefix = SELECT_PREFIX if selected else "  "
+        prefix = SELECT_PREFIX if selected else UNSELECTED_PREFIX
         width = TABLE_COLUMNS[0][1] - len(prefix)
         name = fit_text(sanitize_terminal(_display_name(device)), width)
         return [f"{prefix}{name}", format_bytes(device.size_bytes)]
@@ -295,7 +300,7 @@ class DevicesView(TablePane[DeviceInfoDto]):
         try:
             cases = do_node_case_labels(self._manager, node)
         except Exception:
-            cases = []
+            return []
         self._cases_cache[node] = cases
         return cases
 
@@ -305,7 +310,7 @@ class DevicesView(TablePane[DeviceInfoDto]):
             fingerprint = inspection.fingerprint
             serial = fingerprint.serial
             interface = fingerprint.interface.value
-            adapter = fingerprint.source
+            adapter: str = fingerprint.source
             firmware = fingerprint.firmware or ""
             wwn = fingerprint.wwn or ""
             observed = format_india_datetime(inspection.inspected_at)
@@ -329,14 +334,16 @@ class DevicesView(TablePane[DeviceInfoDto]):
         from trace_core.imaging.service import ImagingService
 
         try:
-            operations = [op for op in ImagingService(self._manager).list_recent(50) if op.source_node == node]
+            operations = [
+                op for op in ImagingService(self._manager).list_recent(_RECENT_IMAGING_LIMIT) if op.source_node == node
+            ]
         except Exception:
             body.append("  Imaging records unavailable.\n", style="dim")
             return
         if not operations:
             body.append("  No imaging operations recorded.\n", style="dim")
             return
-        for operation in operations[:2]:
+        for operation in operations[:_IMAGING_ROWS_SHOWN]:
             state = state_label(operation.state.value)
             copied = format_bytes(operation.copied_bytes) if operation.copied_bytes is not None else "—"
             digest = (operation.acquisition_sha256 or "")[:12]
@@ -350,11 +357,7 @@ class DevicesView(TablePane[DeviceInfoDto]):
         gate = self._gate
         if gate is None:
             return
-        verdict = {
-            "READ_ONLY": "Software read-only",
-            "WRITABLE": "Writable",
-            "UNKNOWN": "Unknown",
-        }.get(gate.verdict.value, format_enum_label(gate.verdict.value))
+        verdict = _VERDICT_LABELS.get(gate.verdict, format_enum_label(gate.verdict.value))
         self._dossier_row(body, "Verdict", verdict)
         self._dossier_row(body, "Checked", format_india_datetime(gate.checked_at))
         platform = "simulated" if gate.platform == "fake" else gate.platform
@@ -453,7 +456,7 @@ class DevicesView(TablePane[DeviceInfoDto]):
             self._gate = check
             self._gate_node = node
             self._refresh_node(node)
-            if acknowledge and check.verdict.value == "UNKNOWN":
+            if acknowledge and check.verdict == WpVerdict.UNKNOWN:
                 return "Source is UNKNOWN - accepted unverified; the override is in the ledger."
             return f"Write protection: {check.verdict.value}."
 
@@ -482,8 +485,7 @@ class DevicesView(TablePane[DeviceInfoDto]):
         self._authorise(node, lambda allowed: self._do_check(node, allowed, acknowledge=True))
 
     def action_kind(self) -> None:
-        cycle = {"all": "file", "file": "os", "os": "all"}
-        self._kind = cycle.get(self._kind, "all")
+        self._kind = _KIND_CYCLE.get(self._kind, "all")
         self.refresh_data()
 
     def _open_cases(self, term: str) -> list[tuple[str, str]]:
@@ -640,7 +642,7 @@ class DevicesView(TablePane[DeviceInfoDto]):
         from trace_core.devices.exporter import export_observations
 
         def _export() -> str:
-            with db_manager.session() as session:
+            with (self._manager or db_manager).session() as session:
                 out = export_observations(session, path)
             return f"Exported device observations to {out}."
 

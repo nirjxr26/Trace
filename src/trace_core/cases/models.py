@@ -45,5 +45,5 @@ class PurgedNumberModel(Base):
 
     __tablename__ = "purged_numbers"
 
-    number: Mapped[str] = mapped_column(String(100), primary_key=True)
+    number: Mapped[str] = mapped_column(String(MAX_CASE_NUMBER), primary_key=True)
     purged_at: Mapped[datetime] = mapped_column(UTCDateTime, default=now_utc, nullable=False)

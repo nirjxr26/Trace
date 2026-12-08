@@ -3,15 +3,16 @@ from typing import Any
 from rich.markup import escape
 from rich.prompt import Prompt
 
-from trace_core.cases.domain import is_archived_filter, parse_status_value
+from trace_core.cases.domain import parse_status_value
 from trace_core.cases.dto import (
     CaseCreateDto,
     CaseFilterDto,
     CaseResponseDto,
     CaseUpdateDto,
+    archived_scope,
     parse_tags,
 )
-from trace_core.cases.renderers import render_case, render_case_detail, render_cases
+from trace_core.cases.renderers import render_acquired_image, render_case, render_case_detail, render_cases
 from trace_core.cases.service import CaseService
 from trace_core.core.cli.args import extract_flag_value, extract_int_flag, extract_positional, has_flag
 from trace_core.core.cli.error_handler import capture_cli_errors
@@ -136,8 +137,7 @@ def _parse_list_options(sub_args: list[str]) -> tuple[CaseFilterDto, str]:
     status = parse_status_value(raw_status)
     search = extract_flag_value(sub_args, "--search", "-q")
     output = parse_output_format(sub_args)
-    include_deleted = has_flag(sub_args, "--all", "-a") or is_archived_filter(raw_status)
-    deleted_only = is_archived_filter(raw_status) and not has_flag(sub_args, "--all", "-a")
+    include_deleted, deleted_only = archived_scope(raw_status, has_flag(sub_args, "--all", "-a"))
     filter_dto = CaseFilterDto(
         status=status,
         search=search,
@@ -299,7 +299,7 @@ class CaseShellCommandHandler(BaseShellHandler):
 
     def _prepend_active(self, ranked: list[tuple[str, str]], ctx: ShellContext) -> list[tuple[str, str]]:
         """Ensure the active case heads the list with an Active preview."""
-        if ctx.active_case and ranked and ranked[0][0] != ctx.active_case.number:
+        if ctx.active_case and (not ranked or ranked[0][0] != ctx.active_case.number):
             return [(ctx.active_case.number, f"Active: {ctx.active_case.title}")] + ranked
         return ranked
 
@@ -418,12 +418,7 @@ class CaseShellCommandHandler(BaseShellHandler):
                 attest_hardware_write_block="--hardware-write-block" in sub_args,
                 no_write_blocker=no_write_blocker,
             )
-            render_success(f"Image byte-verified for operation {operation.id}.")
-            console.print(f"  Blocker     {operation.blocker_mode.value}")
-            console.print(f"  SHA-256   {operation.acquisition_sha256}")
-            console.print(f"  Bytes     {operation.copied_bytes}")
-            console.print(f"  Image     {operation.image_relpath}")
-            console.print(f"  Manifest  {operation.manifest_relpath}")
+            render_acquired_image(operation)
 
     def _interactive_abandon_imaging(self, service: CaseService, sub_args: list[str], _ctx: ShellContext) -> None:
         from uuid import UUID
@@ -449,8 +444,6 @@ class CaseShellCommandHandler(BaseShellHandler):
             render_success("Imaging operation abandoned.")
 
     def _resolve_target_identifier(self, sub_args: list[str], ctx: ShellContext) -> str | None:
-        from trace_core.core.cli.args import extract_positional
-
         positional = extract_positional(sub_args, *_CASE_VALUE_FLAGS)
         if positional:
             return positional[0]
@@ -510,8 +503,8 @@ class CaseShellCommandHandler(BaseShellHandler):
         with capture_cli_errors("Query Failed", exit_on_error=False):
             filter_dto, output_format = _parse_list_options(sub_args)
             cases = service.list_cases(filter_dto)
-            active = ctx.active_case.number if ctx and ctx.active_case else None  # type: ignore[union-attr]
-            render_cases(cases, output_format, active_number=active)
+            active_case = ctx.active_case if ctx else None
+            render_cases(cases, output_format, active_number=active_case.number if active_case else None)
 
     def _interactive_show_case(self, service: CaseService, sub_args: list[str], ctx: ShellContext) -> None:
         output_format = parse_output_format(sub_args)

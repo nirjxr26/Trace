@@ -39,7 +39,7 @@ def _supports_char(char: str) -> bool:
     try:
         char.encode(getattr(sys.stdout, "encoding", None) or "utf-8")
         return True
-    except Exception:
+    except (LookupError, UnicodeError):
         return False
 
 
@@ -142,7 +142,7 @@ def _width(width: int | None = None) -> int:
     w = width if width is not None else console.width
     try:
         return int(w)
-    except Exception:
+    except (TypeError, ValueError):
         return 80
 
 
@@ -463,12 +463,16 @@ def format_status_badge(status: Any, is_deleted: bool = False) -> Text:
     return Text(f"[{label}]", style=style)
 
 
+_BADGE_MIN_WIDTH = 10
+_BADGE_PADDING = 4
+
+
 def render_status_badge_panel(status: Any, is_deleted: bool = False) -> Panel:
     """Reusable rounded status pill panel for dossier headers."""
     badge = format_status_badge(status, is_deleted)
     _, _, border = get_status_style_and_label(status, is_deleted)
     label = badge.plain.strip().strip("[]")
-    width = 10 if len(label) <= 6 else len(label) + 4
+    width = max(_BADGE_MIN_WIDTH, len(label) + _BADGE_PADDING)
     return Panel(
         Text(f" {label} ", style=badge.style, justify="center"),
         box=box.ROUNDED,
@@ -553,7 +557,7 @@ def render_minimalist_table(
 
 def create_key_value_grid(
     rows: list[tuple[str, Any]],
-    width: int = 19,
+    width: int = KV_WIDTH_DEFAULT,
     padding: tuple[int, int] = (0, 2),
 ) -> Table:
     """Construct a clean frameless key-value Table grid for layout assembly."""
@@ -832,7 +836,8 @@ def render_json(data: Any) -> None:
     if hasattr(data, "model_dump_json"):
         console.print(data.model_dump_json(indent=2), soft_wrap=True)
     elif isinstance(data, list) and data and hasattr(data[0], "model_dump"):
-        console.print(json.dumps([item.model_dump(mode="json") for item in data], indent=2), soft_wrap=True)
+        payload = [item.model_dump(mode="json") if hasattr(item, "model_dump") else item for item in data]
+        console.print(json.dumps(payload, indent=2, default=str), soft_wrap=True)
     else:
         console.print(json.dumps(data, indent=2, default=str), soft_wrap=True)
     console.print("")

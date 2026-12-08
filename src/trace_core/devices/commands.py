@@ -46,21 +46,26 @@ device_app = typer.Typer(
     no_args_is_help=True,
 )
 
+PHYSICAL_FLAGS = ("--physical", "--allow-real-hardware", "--real")
+ACK_FLAGS = ("--acknowledge-unverified-source", "--ack-unverified")
+
 
 def _physical_option() -> Any:
     return typer.Option(
         False,
-        "--physical",
-        "--allow-real-hardware",
-        "--real",
+        *PHYSICAL_FLAGS,
         help="Required before touching a physical device; never implied by the adapter",
     )
+
+
+def _output_option() -> Any:
+    return typer.Option("table", "--output", "-o", help=OUTPUT_HELP)
 
 
 @device_app.command("list")
 def list_devices(
     kind: str = typer.Option("all", "--kind", "-k", help="Filter by kind: all, file, or os"),
-    output: str = typer.Option("table", "--output", "-o", help=OUTPUT_HELP),
+    output: str = _output_option(),
 ) -> None:
     """List devices this adapter can see. Reads no device content."""
     with capture_cli_errors("Device Enumeration Failed"):
@@ -71,7 +76,7 @@ def list_devices(
 def inspect_device(
     node: str = typer.Argument(..., help="Device node, name, or short id (pd0) exactly as `device list` shows"),
     allow_real_hardware: bool = _physical_option(),
-    output: str = typer.Option("table", "--output", "-o", help=OUTPUT_HELP),
+    output: str = _output_option(),
 ) -> None:
     """Capture a device identity and record it in the signed ledger."""
     with capture_cli_errors("Device Inspection Failed"):
@@ -88,13 +93,12 @@ def check_device(
     allow_real_hardware: bool = _physical_option(),
     acknowledge_unverified_source: bool = typer.Option(
         False,
-        "--acknowledge-unverified-source",
-        "--ack-unverified",
+        *ACK_FLAGS,
         help="Proceed past UNKNOWN only. A writable source is never overridable",
     ),
     assume_yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt"),
     reason: str = typer.Option("", "--reason", help="Why an unverified source is accepted; recorded in the ledger"),
-    output: str = typer.Option("table", "--output", "-o", help=OUTPUT_HELP),
+    output: str = _output_option(),
 ) -> None:
     """Verify write protection. Aborts with exit 10 when writable, 9 when unknown."""
     with capture_cli_errors("Write-Protection Check Failed"):
@@ -122,7 +126,7 @@ def check_device(
 def device_history(
     serial: str = typer.Argument(..., help="Device serial, as `device inspect` reports it"),
     limit: int = typer.Option(10, "--limit", "-n", help="How many observations to show"),
-    output: str = typer.Option("table", "--output", "-o", help=OUTPUT_HELP),
+    output: str = _output_option(),
 ) -> None:
     """Every prior observation of one device identity, newest first."""
     with capture_cli_errors("Device History Failed"):

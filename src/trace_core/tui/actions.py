@@ -1,6 +1,7 @@
 """Shared TUI action helpers: palette routing, guarded mutations, exports."""
 
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 PALETTE_ALIASES = {
@@ -46,8 +47,6 @@ def confirm_overwrite(view: Any, path: str | None, on_yes: Callable[[], None]) -
     """Clobber-guard shared by export buttons. Silent on empty, confirms otherwise."""
     if not path:
         return
-    from pathlib import Path
-
     from trace_core.tui.forms import YesNoModal
 
     def _confirmed(ok: bool | None) -> None:

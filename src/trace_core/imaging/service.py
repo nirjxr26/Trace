@@ -3,7 +3,7 @@ import json
 import os
 from datetime import datetime
 from pathlib import Path
-from typing import BinaryIO, Literal, NamedTuple
+from typing import BinaryIO, NamedTuple, Protocol
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -31,7 +31,7 @@ from trace_core.core.operators import (
 )
 from trace_core.core.service import BaseService
 from trace_core.core.settings import settings
-from trace_core.devices.domain import WpVerdict
+from trace_core.devices.domain import DeviceInfo, DeviceInspection, WpVerdict
 from trace_core.devices.service import DeviceService
 from trace_core.devices.synthetic import synthetic_serial
 from trace_core.imaging.destination import (
@@ -50,7 +50,9 @@ from trace_core.imaging.domain import (
     BASE_MANIFEST_LIMITATIONS,
     INACTIVE_STATES,
     NO_BLOCKER_LIMITATION,
+    SHA256_HEX_LENGTH,
     BlockerMode,
+    EvidenceClass,
     ImagingAcquisitionError,
     ImagingBadRegion,
     ImagingDestinationError,
@@ -79,6 +81,7 @@ from trace_core.imaging.stream import (
     CHUNK_SIZE,
     PIECE_SIZE,
     Cancelled,
+    HashLike,
     Progress,
     ProgressWithDigest,
     copy_raw_with_regions,
@@ -87,7 +90,6 @@ from trace_core.imaging.stream import (
 from trace_core.imaging.vault import ALGORITHM, open_sealed, seal_file
 from trace_core.updates.lock import update_lock
 
-_FAILED_STATES = INACTIVE_STATES
 _CHECKPOINT_BYTES = 64 * 1024 * 1024
 _VIEW_IMAGING = "view imaging operations"
 _IMAGING_OPERATION = "Imaging operation"
@@ -96,6 +98,10 @@ _PARTIAL_MISMATCH = "The partial image does not match the resume checkpoint."
 
 def _require_viewer(session: Session, action: str = _VIEW_IMAGING) -> None:
     require_role(session, ROLE_ADMIN, ROLE_AUDITOR, ROLE_INVESTIGATOR, action=action)
+
+
+class HardwareOptInDevice(Protocol):
+    requires_real_hardware_opt_in: bool
 
 
 class OperationPaths(NamedTuple):
@@ -216,7 +222,7 @@ class ImagingService(BaseService):
             return verified
 
     @staticmethod
-    def _seal_inputs(operation: ImagingOperation | None, operation_id: UUID) -> tuple[ImagingOperation, str]:
+    def _seal_inputs(operation: ImagingOperation | None, operation_id: UUID) -> tuple[ImagingOperation, str, str]:
         if operation is None:
             raise NotFoundError(_IMAGING_OPERATION, str(operation_id))
         if operation.state is not ImagingState.BYTE_VERIFIED or operation.image_relpath is None:
@@ -224,7 +230,7 @@ class ImagingService(BaseService):
         digest = operation.acquisition_sha256
         if not digest:
             raise ImagingDestinationError("The operation has no acquisition digest.")
-        return operation, digest
+        return operation, digest, operation.image_relpath
 
     @staticmethod
     def _cleanup_seal_files(sealed: Path | None, seal_meta: Path | None) -> None:
@@ -242,15 +248,12 @@ class ImagingService(BaseService):
             with self.transaction() as uow:
                 require_mutator(uow.session, action="seal an image")
                 operation = SqlAlchemyImagingRepository(uow.session).get(operation_id)
-                operation, digest = self._seal_inputs(operation, operation_id)
+                operation, digest, image_relpath = self._seal_inputs(operation, operation_id)
                 paths = self._operation_paths(operation.case_number, operation.id)
                 sealed = paths.image.with_name("image.raw.sealed")
                 seal_meta = paths.case_dir / "seal.json"
                 if seal_meta.exists() or sealed.exists():
                     raise ImagingDestinationError("This image is already sealed.")
-                image_relpath = operation.image_relpath
-                if image_relpath is None:
-                    raise ImagingDestinationError("The operation has no recorded image artifacts.")
                 image_path = check_contained(root / image_relpath, root, what="imaging artifact")
                 created_files = True
                 sealed_size, header = seal_file(image_path, sealed, passphrase, digest)
@@ -437,7 +440,9 @@ class ImagingService(BaseService):
                 raise InvalidCaseStateError("Only an unresolved imaging operation can start acquisition.")
             return operation
 
-    def _device_service_for(self, fixture_root: str | Path | None, source_node: str, allow_real_hardware: bool):
+    def _device_service_for(
+        self, fixture_root: str | Path | None, source_node: str, allow_real_hardware: bool
+    ) -> DeviceService:
         if self._device_service is not None:
             return self._device_service
         from trace_core.devices.file_device import FileDevice
@@ -451,7 +456,7 @@ class ImagingService(BaseService):
 
     @staticmethod
     def _require_write_block_opt_ins(
-        device,
+        device: HardwareOptInDevice,
         source_node: str,
         allow_real_hardware: bool,
         allow_software_write_block: bool,
@@ -470,7 +475,7 @@ class ImagingService(BaseService):
             raise AuthorizationError("Select one write-blocker mode, not both")
 
     @staticmethod
-    def _resolve_source_device(devices, source_node: str):
+    def _resolve_source_device(devices: list[DeviceInfo], source_node: str) -> DeviceInfo:
         cleaned = str(source_node).strip()
         exact = [device for device in devices if device.node == cleaned]
         if not exact:
@@ -484,7 +489,7 @@ class ImagingService(BaseService):
         return exact[0]
 
     @staticmethod
-    def _fixture_source_stat(device) -> os.stat_result:
+    def _fixture_source_stat(device: DeviceInfo) -> os.stat_result:
         try:
             stat = os.stat(device.node)
         except OSError as exc:
@@ -497,7 +502,7 @@ class ImagingService(BaseService):
 
     def _preflight(
         self,
-        device_service,
+        device_service: DeviceService,
         source_node: str,
         allow_real_hardware: bool,
         operation: ImagingOperation | None,
@@ -522,11 +527,7 @@ class ImagingService(BaseService):
         software_write_block = preflight_software_write_block(device.node) if allow_software_write_block else None
         if device.size_bytes is None:
             raise ImagingSourceUnavailableError("The source does not report a byte size.")
-        if operation is not None:
-            if inspection.fingerprint.serial.value != operation.source_serial:
-                raise ImagingSourceChangedError("The resumed source is not the device that was originally selected.")
-            if device.size_bytes != operation.expected_bytes:
-                raise ImagingSourceChangedError("The resumed source changed size since the original acquisition.")
+        self._require_resume_identity(operation, inspection, device)
         kind = ImagingSourceKind(device.kind.value)
         source_stat: os.stat_result | None = None
         if kind is ImagingSourceKind.FILE:
@@ -546,6 +547,17 @@ class ImagingService(BaseService):
             blocker_mode=BlockerMode.HARDWARE if attest_hardware_write_block else BlockerMode.NONE,
         )
         return source, source_stat
+
+    @staticmethod
+    def _require_resume_identity(
+        operation: ImagingOperation | None, inspection: DeviceInspection, device: DeviceInfo
+    ) -> None:
+        if operation is None:
+            return
+        if inspection.fingerprint.serial.value != operation.source_serial:
+            raise ImagingSourceChangedError("The resumed source is not the device that was originally selected.")
+        if device.size_bytes != operation.expected_bytes:
+            raise ImagingSourceChangedError("The resumed source changed size since the original acquisition.")
 
     def _operation_paths(self, case_number: str, operation_id: UUID) -> OperationPaths:
         root = Path(settings.storage_root)
@@ -631,10 +643,8 @@ class ImagingService(BaseService):
         payload = self._checkpoint_payload(operation, paths)
         offset = payload.get("offset")
         digest = payload.get("digest")
-        if not isinstance(offset, int) or not isinstance(digest, str) or len(digest) != 64:
+        if not isinstance(offset, int) or not isinstance(digest, str) or len(digest) != SHA256_HEX_LENGTH:
             raise ImagingDestinationError("The checkpoint has no completed-copy digest.")
-        if not paths.partial.is_file() or paths.partial.stat().st_size != offset:
-            raise ImagingDestinationError(_PARTIAL_MISMATCH)
         if self._partial_digest(paths.partial) != digest:
             raise ImagingDestinationError(_PARTIAL_MISMATCH)
         return offset, digest, self._bad_regions_from_payload(payload)
@@ -653,10 +663,10 @@ class ImagingService(BaseService):
                     continue
         return tuple(regions)
 
-    @staticmethod
-    def _checkpoint_regions(paths: OperationPaths) -> tuple[ImagingBadRegion, ...]:
+    @classmethod
+    def _checkpoint_regions(cls, paths: OperationPaths) -> tuple[ImagingBadRegion, ...]:
         payload = read_checkpoint(paths.checkpoint)
-        return ImagingService._bad_regions_from_payload(payload) if payload is not None else ()
+        return cls._bad_regions_from_payload(payload) if payload is not None else ()
 
     def _resume_claim(
         self, operation: ImagingOperation, source: ImagingSource, started_at: datetime
@@ -691,7 +701,7 @@ class ImagingService(BaseService):
             return claimed
 
     @staticmethod
-    def _prepare_writer(case_dir: Path, partial: Path, offset: int, initial_digest: str, hasher) -> BinaryIO:
+    def _prepare_writer(case_dir: Path, partial: Path, offset: int, initial_digest: str, hasher: HashLike) -> BinaryIO:
         if offset == 0:
             try:
                 case_dir.mkdir(exist_ok=False, mode=0o700)
@@ -815,21 +825,22 @@ class ImagingService(BaseService):
         bad_regions: list[ImagingBadRegion] | None = None,
         digest: str = "",
     ) -> tuple[ProgressWithDigest, Cancelled]:
-        position = {"bytes": offset}
-        digest_state = {"value": digest}
+        position = offset
+        digest_value = digest
         regions = bad_regions if bad_regions is not None else []
 
         def _write_checkpoint() -> None:
-            if not digest_state["value"]:
+            if not digest_value:
                 return
             write_checkpoint(
                 checkpoint,
-                ImagingService._checkpoint_data(operation, source, position["bytes"], digest_state["value"], regions),
+                ImagingService._checkpoint_data(operation, source, position, digest_value, regions),
             )
 
         def _progress(done: int, total: int, running_digest: str) -> None:
-            position["bytes"] = done
-            digest_state["value"] = running_digest
+            nonlocal position, digest_value
+            position = done
+            digest_value = running_digest
             if done - offset >= _CHECKPOINT_BYTES and done % _CHECKPOINT_BYTES == 0:
                 _write_checkpoint()
             if progress is not None:
@@ -906,23 +917,10 @@ class ImagingService(BaseService):
                 raise ImagingDestinationError("Neither the partial nor the final image exists.")
             verified, pieces = verify_image_with_pieces(image, expected, acquisition_sha256)
             if not verified:
-                self._fail_operation(operation, ImagingFailure.READBACK_MISMATCH, target=ImagingState.QUARANTINED)
                 raise ImagingReadbackError("The published image did not match the acquisition stream.")
             finished_at = now_utc()
             piecewise = ImagingPiecewise(chunk_size=PIECE_SIZE, count=len(pieces), hashes=pieces)
             evidence_class = self._evidence_class(source)
-            software_block = source.software_write_block
-            if software_block is not None:
-                limitations = BASE_MANIFEST_LIMITATIONS + (
-                    f"{software_block.label}: kernel {software_block.kernel_version}; "
-                    f"validation {software_block.validation}; software write blocking is not forensic proof.",
-                )
-            elif source.kind is ImagingSourceKind.FILE:
-                limitations = BASE_MANIFEST_LIMITATIONS + ("FIXTURE — NOT EVIDENCE.",)
-            elif source.blocker_mode is BlockerMode.NONE:
-                limitations = BASE_MANIFEST_LIMITATIONS + (NO_BLOCKER_LIMITATION,)
-            else:
-                limitations = BASE_MANIFEST_LIMITATIONS
             manifest_model = ImagingManifest(
                 operation_id=operation.id,
                 case_id=operation.case_id,
@@ -940,7 +938,7 @@ class ImagingService(BaseService):
                 tool_version=settings.version,
                 evidence_class=evidence_class,
                 blocker_mode=source.blocker_mode,
-                limitations=limitations,
+                limitations=self._limitations(source),
             )
             if manifest.exists():
                 self._check_existing_manifest(manifest, expected, acquisition_sha256, pieces)
@@ -1030,7 +1028,7 @@ class ImagingService(BaseService):
             current = imaging.get(operation.id)
             if current is None:
                 raise NotFoundError(_IMAGING_OPERATION, str(operation.id))
-            if current.state in _FAILED_STATES:
+            if current.state in INACTIVE_STATES:
                 return current
             chosen = target or (
                 ImagingState.QUARANTINED if current.state is ImagingState.VERIFYING else ImagingState.FAILED
@@ -1079,9 +1077,7 @@ class ImagingService(BaseService):
         return bound_actor(f"{user}@{host}")
 
     @staticmethod
-    def _evidence_class(
-        source: ImagingSource,
-    ) -> Literal["HARDWARE_WRITE_BLOCK", "SOFTWARE_ONLY", "UNVERIFIED_WRITE_PROTECTION", "FIXTURE"]:
+    def _evidence_class(source: ImagingSource) -> EvidenceClass:
         if source.software_write_block is not None:
             return "SOFTWARE_ONLY"
         if source.kind is ImagingSourceKind.FILE:
@@ -1091,23 +1087,36 @@ class ImagingService(BaseService):
         return "UNVERIFIED_WRITE_PROTECTION"
 
     @staticmethod
-    def _require_evidence_class_match(source: ImagingSource, paths: OperationPaths) -> None:
+    def _limitations(source: ImagingSource) -> tuple[str, ...]:
+        software_block = source.software_write_block
+        if software_block is not None:
+            return BASE_MANIFEST_LIMITATIONS + (
+                f"{software_block.label}: kernel {software_block.kernel_version}; "
+                f"validation {software_block.validation}; software write blocking is not forensic proof.",
+            )
+        if source.kind is ImagingSourceKind.FILE:
+            return BASE_MANIFEST_LIMITATIONS + ("FIXTURE — NOT EVIDENCE.",)
+        if source.blocker_mode is BlockerMode.NONE:
+            return BASE_MANIFEST_LIMITATIONS + (NO_BLOCKER_LIMITATION,)
+        return BASE_MANIFEST_LIMITATIONS
+
+    @staticmethod
+    def _checkpoint_value(paths: OperationPaths, key: str) -> tuple[bool, object]:
         payload = read_checkpoint(paths.checkpoint)
-        if payload is None:
-            return
-        recorded = payload.get("evidence_class")
-        if recorded != ImagingService._evidence_class(source):
+        return (False, None) if payload is None else (True, payload.get(key))
+
+    @classmethod
+    def _require_evidence_class_match(cls, source: ImagingSource, paths: OperationPaths) -> None:
+        present, recorded = cls._checkpoint_value(paths, "evidence_class")
+        if present and recorded != cls._evidence_class(source):
             raise ImagingSourceUnavailableError(
                 "The resume opt-in does not match the original evidence class; pass the original write-blocking flag."
             )
 
-    @staticmethod
-    def _require_blocker_mode_match(source: ImagingSource, paths: OperationPaths) -> None:
-        payload = read_checkpoint(paths.checkpoint)
-        if payload is None:
-            return
-        recorded = payload.get("blocker_mode")
-        if recorded is not None and recorded != source.blocker_mode.value:
+    @classmethod
+    def _require_blocker_mode_match(cls, source: ImagingSource, paths: OperationPaths) -> None:
+        present, recorded = cls._checkpoint_value(paths, "blocker_mode")
+        if present and recorded is not None and recorded != source.blocker_mode.value:
             raise ImagingSourceUnavailableError(
                 "The resume write-blocker mode does not match the original selection; pass the original flag."
             )

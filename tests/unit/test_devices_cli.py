@@ -424,12 +424,13 @@ def test_help_documents_only_flags_the_handler_accepts() -> None:
 
 def test_the_short_ack_alias_really_overrides(device_file_env: Path, monkeypatch) -> None:
     """`--yes` is the shell's only way past the prompt, matching the CLI."""
-    from trace_core.devices.shell_handler import _ACK_FLAGS, DeviceShellCommandHandler
+    from trace_core.devices.commands import ACK_FLAGS
+    from trace_core.devices.shell_handler import DeviceShellCommandHandler
 
     monkeypatch.setattr("trace_core.devices.commands.confirm_typed_number", lambda *a, **k: True)
     handler = DeviceShellCommandHandler()
     node = str(device_file_env / "disk-a.dd")
-    for flag in _ACK_FLAGS:
+    for flag in ACK_FLAGS:
         assert handler.execute("check", [node, flag, "--output", "json"], None) is True
 
 

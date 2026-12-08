@@ -27,6 +27,9 @@ from trace_core.core.errors import (
 )
 from trace_core.core.ui.renderers import render_error_card
 
+_ErrorDetails = tuple[str, str, str | None, int]
+_ErrorSpec = tuple[type, str, str, int]
+
 
 def _format_pydantic_error(e: PydanticValidationError) -> str:
     """Flatten pydantic's error list into one line; the card renderer takes a single message."""
@@ -56,7 +59,7 @@ def _resolve_unexpected_error(
     )
 
 
-def _device_error(e: Exception, operation_title: str | None, default_remediation: str | None):  # type: ignore[no-untyped-def]
+def _device_error(e: Exception, operation_title: str | None, default_remediation: str | None) -> _ErrorDetails | None:
     """Map a device-domain failure to its semantic exit code [D4], [D16].
 
     §14.10 is the constraint that matters: `EXIT_UNKNOWN` (9) is the device preflight
@@ -105,14 +108,9 @@ def _device_error(e: Exception, operation_title: str | None, default_remediation
             EXIT_BOOT_DISK,
         ),
     )
-    for err_cls, title, remed, code in specs:
-        if isinstance(e, err_cls):
-            return (
-                operation_title or title,
-                str(e),
-                default_remediation or remed,
-                code,
-            )
+    matched = _match_spec(e, specs, operation_title, default_remediation)
+    if matched is not None:
+        return matched
     if not isinstance(e, WriteProtectionError):
         return None
     if e.verdict.value == "WRITABLE":
@@ -152,7 +150,7 @@ def _cause_remediation(evidence: object) -> str:
     return "Re-establish write protection on the source, or acknowledge the unverified source."
 
 
-def _update_error(e: Exception, operation_title: str | None, default_remediation: str | None):  # type: ignore[no-untyped-def]
+def _update_error(e: Exception, operation_title: str | None, default_remediation: str | None) -> _ErrorDetails | None:
     try:
         from trace_core.core.cli.exit_codes import (
             EXIT_ERROR,
@@ -231,40 +229,27 @@ def _update_error(e: Exception, operation_title: str | None, default_remediation
                 EXIT_RECOVERY_FAILED,
             ),
         )
-        for err_cls, title, remed, code in specs:
-            if isinstance(e, err_cls):
-                return (
-                    operation_title or title,
-                    str(e),
-                    default_remediation or remed,
-                    code,
-                )
+        matched = _match_spec(e, specs, operation_title, default_remediation)
+        if matched is not None:
+            return matched
     except ImportError:
         pass
     return None
 
 
-def _match_typed(
+def _match_spec(
     e: Exception,
-    err_cls: type,
-    title: str,
-    remediation: str,
-    code: int,
+    specs: tuple[_ErrorSpec, ...],
     operation_title: str | None,
     default_remediation: str | None,
-    message: str | None = None,
-):  # type: ignore[no-untyped-def]
-    if isinstance(e, err_cls):
-        return (
-            operation_title or title,
-            message if message is not None else str(e),
-            default_remediation or remediation,
-            code,
-        )
+) -> _ErrorDetails | None:
+    for err_cls, title, remediation, code in specs:
+        if isinstance(e, err_cls):
+            return (operation_title or title, str(e), default_remediation or remediation, code)
     return None
 
 
-def _typed_error(e: Exception, operation_title: str | None, default_remediation: str | None):  # type: ignore[no-untyped-def]
+def _typed_error(e: Exception, operation_title: str | None, default_remediation: str | None) -> _ErrorDetails | None:
     if isinstance(e, NotFoundError):
         return (
             f"{e.resource_type} Not Found",
@@ -320,13 +305,12 @@ def _typed_error(e: Exception, operation_title: str | None, default_remediation:
             EXIT_LEDGER_BROKEN,
         ),
     )
-    for err_cls, title, remed, code in specs:
-        # Checked before their own base classes: ConcurrencyConflictError is a ConflictError
-        # and a version conflict is a retry-after-reload condition, not a duplicate record.
-        # AnchorVerificationError is an AuditTamperError and needs its own remedy, because a
-        # restore cannot fix an unsigned, forged or foreign anchor and would drop valid records.
-        if (r := _match_typed(e, err_cls, title, remed, code, operation_title, default_remediation)) is not None:
-            return r
+    # Checked before their own base classes: ConcurrencyConflictError is a ConflictError
+    # and a version conflict is a retry-after-reload condition, not a duplicate record.
+    # AnchorVerificationError is an AuditTamperError and needs its own remedy, because a
+    # restore cannot fix an unsigned, forged or foreign anchor and would drop valid records.
+    if (r := _match_spec(e, specs, operation_title, default_remediation)) is not None:
+        return r
     if isinstance(e, PydanticValidationError):
         return (
             operation_title or "Invalid Input",

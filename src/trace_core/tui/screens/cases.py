@@ -34,7 +34,10 @@ TABLE_ID = "case-table"
 CASE_HEADER_ID = "case-header"
 TABLE_COLUMNS = (("Case #", 16), ("Status", 10))
 _CASE_COMMAND_ALIASES = {"close": "seal"}
-_TITLE_STYLE = TITLE_STYLE
+_FIELD_LABEL_WIDTH = 15
+_IMAGING_ROWS_SHOWN = 3
+_LINK_HISTORY_LIMIT = 500
+_HISTORY_ROWS_SHOWN = 5
 
 
 class _LinkedDevice(NamedTuple):
@@ -150,9 +153,9 @@ class CasesView(TablePane[CaseResponseDto]):
         self.fill_table(self._cases, [c.number for c in self._cases])
 
     def row_cells(self, case: CaseResponseDto, selected: bool) -> list:  # type: ignore[no-untyped-def]
-        from trace_core.tui.theme import SELECT_PREFIX
+        from trace_core.tui.theme import SELECT_PREFIX, UNSELECTED_PREFIX
 
-        first = f"{SELECT_PREFIX}{case.number}" if selected else f"  {case.number}"
+        first = f"{SELECT_PREFIX}{case.number}" if selected else f"{UNSELECTED_PREFIX}{case.number}"
         return [sanitize_terminal(first), status_text(case.status, case.is_deleted)]
 
     def render_detail(self) -> None:
@@ -208,13 +211,13 @@ class CasesView(TablePane[CaseResponseDto]):
     def _append_head(self, body, case, status_label, status_color) -> None:  # type: ignore[no-untyped-def]
         # Identity + status + examiner. Panel padding is 1; one blank line per section.
         body.append(f"{sanitize_terminal(case.number)}\n", style=THEME_HEX["blue"])
-        body.append(f"{sanitize_terminal(case.title or 'Untitled')}\n", style=_TITLE_STYLE)
+        body.append(f"{sanitize_terminal(case.title or 'Untitled')}\n", style=TITLE_STYLE)
         body.append("\u25cf ", style=status_color)
         body.append(f"{status_label}\n", style=f"bold {status_color}")
         body.append("\n")
-        body.append(f"{'Lead Examiner':<15} ", style=THEME_TOKENS["muted"])
+        body.append(f"{'Lead Examiner':<{_FIELD_LABEL_WIDTH}} ", style=THEME_TOKENS["muted"])
         body.append(f"{sanitize_terminal(case.lead_examiner or '\u2014')}\n", style=THEME_HEX["value"])
-        body.append(f"{'Tags':<15} ", style=THEME_TOKENS["muted"])
+        body.append(f"{'Tags':<{_FIELD_LABEL_WIDTH}} ", style=THEME_TOKENS["muted"])
         if case.tags:
             body.append(sanitize_terminal(" ".join(f"#{t}" for t in case.tags)) + "\n", style=THEME_HEX["tag"])
         else:
@@ -222,15 +225,15 @@ class CasesView(TablePane[CaseResponseDto]):
 
     def _append_meta(self, body, case, rule) -> None:  # type: ignore[no-untyped-def]
         # Timestamp/closure rows plus DESCRIPTION/NOTES sections.
-        body.append(f"{'Opened':<15} ", style=THEME_TOKENS["muted"])
+        body.append(f"{'Opened':<{_FIELD_LABEL_WIDTH}} ", style=THEME_TOKENS["muted"])
         body.append(f"{format_india_datetime(case.opened_at)}\n")
-        body.append(f"{'Updated':<15} ", style=THEME_TOKENS["muted"])
+        body.append(f"{'Updated':<{_FIELD_LABEL_WIDTH}} ", style=THEME_TOKENS["muted"])
         body.append(f"{format_india_datetime(case.updated_at)}\n")
         if case.closed_at:
-            body.append(f"{'Closed':<15} ", style=THEME_TOKENS["muted"])
+            body.append(f"{'Closed':<{_FIELD_LABEL_WIDTH}} ", style=THEME_TOKENS["muted"])
             body.append(f"{format_india_datetime(case.closed_at)}\n")
             if case.closure_reason:
-                body.append(f"{'Reason':<15} ", style=THEME_TOKENS["muted"])
+                body.append(f"{'Reason':<{_FIELD_LABEL_WIDTH}} ", style=THEME_TOKENS["muted"])
                 body.append(f"{sanitize_terminal(case.closure_reason)}\n")
         width = max(20, len(str(getattr(rule, "plain", rule))) - 4)
         if case.description:
@@ -268,7 +271,7 @@ class CasesView(TablePane[CaseResponseDto]):
         if not operations:
             body.append("  No imaging operations recorded.\n", style="dim")
             return
-        for operation in operations[:3]:
+        for operation in operations[:_IMAGING_ROWS_SHOWN]:
             state = operation.state.value
             body.append(f"  {state_label(state)}", style=THEME_HEX["value"])
             if state == "PREPARING":
@@ -279,7 +282,7 @@ class CasesView(TablePane[CaseResponseDto]):
             elif state in {"FAILED", "QUARANTINED", "INTERRUPTED"}:
                 body.append(f" — {operation.failure_category or 'no failure recorded'}", style="dim")
             body.append(f"\n    {operation.id}\n", style="dim")
-        if len(operations) > 3:
+        if len(operations) > _IMAGING_ROWS_SHOWN:
             body.append("  Additional operations not shown; use the Imaging tab.\n", style="dim")
 
     def _append_linked_devices(self, body, devices) -> None:  # type: ignore[no-untyped-def]
@@ -350,7 +353,7 @@ class CasesView(TablePane[CaseResponseDto]):
         """
         nodes: dict[str, tuple[datetime, str]] = {}
         for event in AuditService(self._manager).list_events(
-            AuditFilterDto(case_number=case_number, action=AuditAction.DEVICE_LINKED, limit=500)
+            AuditFilterDto(case_number=case_number, action=AuditAction.DEVICE_LINKED, limit=_LINK_HISTORY_LIMIT)
         ):
             try:
                 details = json.loads(event.payload_json).get("details", {})
@@ -401,9 +404,9 @@ class CasesView(TablePane[CaseResponseDto]):
 
         count = plural(len(events), "event")
         body.append(f"\nHISTORY \u00b7 {count}\n", style=THEME_TOKENS["accent"])
-        for e in events[:5]:
+        for e in events[:_HISTORY_ROWS_SHOWN]:
             body.append(f"{format_ledger_time(e.ts)}  ", style="dim")
-            body.append(f"{short_action_label(e.action)}", style=_TITLE_STYLE)
+            body.append(f"{short_action_label(e.action)}", style=TITLE_STYLE)
             body.append(f"  \u00b7  {sanitize_terminal(e.actor)}\n", style="dim")
 
     def run_command(self, command: str) -> None:

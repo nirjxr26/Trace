@@ -114,13 +114,17 @@ def _insert_operator(session: Session, name: str, host: str, role: str) -> Opera
     return row
 
 
-def get_or_provision_operator(session: Session, name: str, host: str) -> OperatorModel:
-    """Fetch the operator row, inserting it when absent (first-ever becomes admin). Caller owns the COMMIT."""
+def _get_or_provision(session: Session, name: str, host: str) -> tuple[OperatorModel, bool]:
     existing = find_operator(session, name, host)
     if existing is not None:
-        return existing
+        return existing, False
     first_ever = session.scalar(select(OperatorModel.id).limit(1)) is None
-    return _insert_operator(session, name, host, ROLE_ADMIN if first_ever else ROLE_INVESTIGATOR)
+    return _insert_operator(session, name, host, ROLE_ADMIN if first_ever else ROLE_INVESTIGATOR), True
+
+
+def get_or_provision_operator(session: Session, name: str, host: str) -> OperatorModel:
+    """Fetch the operator row, inserting it when absent (first-ever becomes admin). Caller owns the COMMIT."""
+    return _get_or_provision(session, name, host)[0]
 
 
 def current_operator(session: Session) -> OperatorModel:
@@ -133,9 +137,9 @@ def bootstrap_current_operator(session_manager: DatabaseSessionManager) -> Opera
     """Provision this identity on its own committed session. Returns the new row, or None if it already existed."""
     name, host = current_identity()
     with session_manager.session() as session:
-        if find_operator(session, name, host) is not None:
+        operator, created = _get_or_provision(session, name, host)
+        if not created:
             return None
-        operator = get_or_provision_operator(session, name, host)
         session.commit()
         return operator
 
@@ -151,7 +155,7 @@ def require_role(session: Session, *roles: str, action: str = DEFAULT_ACTION) ->
     if operator is None:
         raise AuthorizationError(f"Operator '{name}' on '{host}' is not provisioned and may not {action}.")
     allowed = {r.upper() for r in roles}
-    if operator.status != STATUS_ACTIVE or operator.role.upper() not in allowed:
+    if operator.status.upper() != STATUS_ACTIVE.upper() or operator.role.upper() not in allowed:
         raise AuthorizationError(f"Operator '{operator.name}' with role '{operator.role}' may not {action}.")
     return operator
 

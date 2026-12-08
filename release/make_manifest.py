@@ -53,19 +53,13 @@ def _parse_manifest_args(argv: list[str]) -> tuple[str, str, str, str, str | Non
     return ns.tag, ns.channel, ns.release_id, ns.out, min_version or None, notes or None
 
 
-def main() -> None:
-    tag, channel, release_id, out_arg, min_version, notes = _parse_manifest_args(sys.argv[1:])
-    try:
-        out = check_contained(Path(out_arg), Path.cwd())
-    except ValueError:
-        raise SystemExit("refusing path outside repository") from None
-    version = tag.removeprefix("v")
+def _collect_artifacts() -> dict[str, dict[str, object]]:
     # Exactly one installable wheel per manifest, enforced at build time: the
     # client refuses multi-universal manifests rather than guessing (fail-closed
     # on user machines helps nobody — fail here instead). Sdists, SBOMs, and
     # checksums stay published and hash-covered, just outside the install set.
     # (Frozen per-OS bundles will extend this with tagged platform/arch entries.)
-    artifacts = {}
+    artifacts: dict[str, dict[str, object]] = {}
     for path in sorted(Path("dist").glob("*.whl")):
         if not path.is_file():
             continue
@@ -80,6 +74,17 @@ def main() -> None:
         raise SystemExit(
             f"release must ship exactly one installable wheel, found {len(artifacts)}: {sorted(artifacts)}"
         )
+    return artifacts
+
+
+def main() -> None:
+    tag, channel, release_id, out_arg, min_version, notes = _parse_manifest_args(sys.argv[1:])
+    try:
+        out = check_contained(Path(out_arg), Path.cwd())
+    except ValueError:
+        raise SystemExit("refusing path outside repository") from None
+    version = tag.removeprefix("v")
+    artifacts = _collect_artifacts()
     manifest = {
         "schema": 1,
         "product": "trace",

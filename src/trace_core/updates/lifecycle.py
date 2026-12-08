@@ -17,6 +17,7 @@ from trace_core.updates.stages import SILENT, ProgressCallback, Stage, StageStat
 if TYPE_CHECKING:
     from trace_core.core.database.health import DbSnapshot
     from trace_core.core.database.session import DatabaseSessionManager
+    from trace_core.updates.migration import MigrationResult
 
 HEALTH_PASSED: Final[str] = "passed"
 HEALTH_FAILED: Final[str] = "failed"
@@ -384,41 +385,14 @@ class UpdateLifecycle:
     ) -> UpdateResultDto:
         from trace_core.core.database.health import fetch_db_snapshot
         from trace_core.updates.migration import current_schema_version, run_updater_migration
-        from trace_core.updates.policy import is_installable
         from trace_updater import updater as updater_mod
 
         # Outer run() already holds update_lock(); inner is reentrant via thread-local depth.
         with update_lock():
             self.transition(UpdateState.CHECKING)
-            decision = gate.can_install_update(
-                UpdateGateContext(target_version=manifest.version, transaction_id=self.transaction_id)
+            override_note = self._authorize(
+                current, manifest, channel, started_at, gate, allow_minimum_bypass, override_note
             )
-            match decision:
-                case GateDecision.ACTIVE_OPERATION:
-                    forensic_active = True
-                case GateDecision.ALLOWED:
-                    forensic_active = False
-                case _:
-                    raise UpdateError("unknown forensic-operation state; failing closed")
-
-            verdict = is_installable(current, manifest, channel, forensic_active, allow_minimum_bypass)
-            reason = verdict.reason
-            if override_note is None:
-                override_note = self._override_note(current, manifest, allow_minimum_bypass) if verdict.ok else None
-            if not verdict.ok:
-                from trace_core.updates.errors import UpdatePolicyBlockedError
-
-                self.transition(UpdateState.FAILED)
-                self._record(
-                    current,
-                    manifest,
-                    channel,
-                    started_at,
-                    result=UpdateResult.FAILED,
-                    failure_stage=UpdateFailureStage.POLICY,
-                    failure_reason=reason,
-                )
-                raise UpdatePolicyBlockedError(reason or "update blocked by policy")
             self.transition(UpdateState.AVAILABLE)
             self.transition(UpdateState.READY_TO_INSTALL)
             self._verify_stage(manifest, artifact_path)
@@ -462,46 +436,8 @@ class UpdateLifecycle:
             schema_after = current_schema_version(self.session_manager)
             health = self._check_release_health(base, manifest, snap, schema_after, staged=staged)
             if health != HEALTH_PASSED:
-                from trace_core.updates.migration import rollback_release
-
-                self.transition(UpdateState.ROLLING_BACK)
-                rollback_target = updater_mod.read_active(base)
-                self._write_rollback_marker(UpdateState.ROLLING_BACK, rollback_target, migration["backup"])
-                try:
-                    restored = rollback_release(base, self.session_manager, migration["backup"], target=rollback_target)
-                    restored_snap = fetch_db_snapshot(self.session_manager)
-                    restored_health = (
-                        HEALTH_PASSED if restored_snap.healthy and not restored_snap.pending else HEALTH_FAILED
-                    )
-                except (OSError, UpdateError) as e:
-                    self.transition(UpdateState.RECOVERY_REQUIRED)
-                    self._write_rollback_marker(UpdateState.RECOVERY_REQUIRED, rollback_target, migration["backup"])
-                    return self._record(
-                        current,
-                        manifest,
-                        channel,
-                        started_at,
-                        result=UpdateResult.FAILED,
-                        failure_stage=UpdateFailureStage.HEALTH,
-                        failure_reason=f"rollback failed: {e}",
-                        migration_range=f"{migration['schema']}",
-                        health_check_result=health,
-                        backup_path=migration["backup"],
-                        override_reason=override_note,
-                    )
-                self.transition(UpdateState.ROLLED_BACK)
-                return self._record(
-                    current,
-                    manifest,
-                    channel,
-                    started_at,
-                    result=UpdateResult.ROLLED_BACK,
-                    failure_stage=UpdateFailureStage.HEALTH,
-                    migration_range=f"{migration['schema']}",
-                    health_check_result=f"failed; restored {restored} health {restored_health}",
-                    backup_path=migration["backup"],
-                    override_reason=override_note,
-                    rollback=True,
+                return self._rollback_failed_health(
+                    base, manifest, channel, current, started_at, migration, override_note, health
                 )
             updater_mod.activate(base, manifest.version)
             try:
@@ -511,74 +447,200 @@ class UpdateLifecycle:
                 # failed post-activation verify left half-applied state marked FAILED with
                 # no reconciliation path. Activation is not the point of no return —
                 # roll back exactly as the health-check failure path does.
-                from trace_core.updates.migration import rollback_release
-
-                self.transition(UpdateState.ROLLING_BACK)
-                rollback_target = updater_mod.read_previous(base)
-                self._write_rollback_marker(UpdateState.ROLLING_BACK, rollback_target, migration["backup"])
-                try:
-                    rollback_release(base, self.session_manager, migration["backup"], target=rollback_target)
-                except (OSError, UpdateError):
-                    self.transition(UpdateState.RECOVERY_REQUIRED)
-                    self._write_rollback_marker(UpdateState.RECOVERY_REQUIRED, rollback_target, migration["backup"])
-                    return self._record(
-                        current,
-                        manifest,
-                        channel,
-                        started_at,
-                        result=UpdateResult.FAILED,
-                        failure_stage=UpdateFailureStage.ACTIVATION,
-                        failure_reason=f"post-activation verification failed ({e}); rollback failed",
-                        migration_range=f"{migration['schema']}",
-                        health_check_result=health,
-                        backup_path=migration["backup"],
-                        override_reason=override_note,
-                    )
-                self.transition(UpdateState.ROLLED_BACK)
-                return self._record(
-                    current,
-                    manifest,
-                    channel,
-                    started_at,
-                    result=UpdateResult.ROLLED_BACK,
-                    failure_stage=UpdateFailureStage.ACTIVATION,
-                    failure_reason=f"post-activation verification failed: {e}",
-                    migration_range=f"{migration['schema']}",
-                    health_check_result=f"passed; reverted after activation check failed: {e}",
-                    backup_path=migration["backup"],
-                    override_reason=override_note,
-                    rollback=True,
+                return self._rollback_failed_activation(
+                    base, manifest, channel, current, started_at, migration, override_note, health, e
                 )
-            # ponytail: keep_backups restates updater.RETENTION_BACKUPS; parameter stays for callers
-            updater_mod.prune_retention(base)
-            self.transition(UpdateState.COMPLETED)
-            dto = self._record(
+            return self._finish_update(base, manifest, channel, current, started_at, migration, health, override_note)
+
+    def _authorize(
+        self,
+        current: str,
+        manifest: ReleaseManifest,
+        channel: str,
+        started_at: datetime,
+        gate: ForensicOperationGate,
+        allow_minimum_bypass: bool,
+        override_note: str | None,
+    ) -> str | None:
+        from trace_core.updates.errors import UpdatePolicyBlockedError
+        from trace_core.updates.policy import is_installable
+
+        decision = gate.can_install_update(
+            UpdateGateContext(target_version=manifest.version, transaction_id=self.transaction_id)
+        )
+        match decision:
+            case GateDecision.ACTIVE_OPERATION:
+                forensic_active = True
+            case GateDecision.ALLOWED:
+                forensic_active = False
+            case _:
+                raise UpdateError("unknown forensic-operation state; failing closed")
+
+        verdict = is_installable(current, manifest, channel, forensic_active, allow_minimum_bypass)
+        reason = verdict.reason
+        if override_note is None:
+            override_note = self._override_note(current, manifest, allow_minimum_bypass) if verdict.ok else None
+        if not verdict.ok:
+            self.transition(UpdateState.FAILED)
+            self._record(
                 current,
                 manifest,
                 channel,
                 started_at,
-                result=UpdateResult.SUCCESS,
+                result=UpdateResult.FAILED,
+                failure_stage=UpdateFailureStage.POLICY,
+                failure_reason=reason,
+            )
+            raise UpdatePolicyBlockedError(reason or "update blocked by policy")
+        return override_note
+
+    def _rollback_failed_health(
+        self,
+        base: Path,
+        manifest: ReleaseManifest,
+        channel: str,
+        current: str,
+        started_at: datetime,
+        migration: "MigrationResult",
+        override_note: str | None,
+        health: str,
+    ) -> UpdateResultDto:
+        from trace_core.core.database.health import fetch_db_snapshot
+        from trace_core.updates.migration import rollback_release
+        from trace_updater import updater as updater_mod
+
+        self.transition(UpdateState.ROLLING_BACK)
+        rollback_target = updater_mod.read_active(base)
+        self._write_rollback_marker(UpdateState.ROLLING_BACK, rollback_target, migration["backup"])
+        try:
+            restored = rollback_release(base, self.session_manager, migration["backup"], target=rollback_target)
+            restored_snap = fetch_db_snapshot(self.session_manager)
+            restored_health = HEALTH_PASSED if restored_snap.healthy and not restored_snap.pending else HEALTH_FAILED
+        except (OSError, UpdateError) as e:
+            self.transition(UpdateState.RECOVERY_REQUIRED)
+            self._write_rollback_marker(UpdateState.RECOVERY_REQUIRED, rollback_target, migration["backup"])
+            return self._record(
+                current,
+                manifest,
+                channel,
+                started_at,
+                result=UpdateResult.FAILED,
+                failure_stage=UpdateFailureStage.HEALTH,
+                failure_reason=f"rollback failed: {e}",
                 migration_range=f"{migration['schema']}",
                 health_check_result=health,
                 backup_path=migration["backup"],
                 override_reason=override_note,
-                restart_required=manifest.restart_required,
             )
-            from trace_core.updates.marker import write_marker
+        self.transition(UpdateState.ROLLED_BACK)
+        return self._record(
+            current,
+            manifest,
+            channel,
+            started_at,
+            result=UpdateResult.ROLLED_BACK,
+            failure_stage=UpdateFailureStage.HEALTH,
+            migration_range=f"{migration['schema']}",
+            health_check_result=f"failed; restored {restored} health {restored_health}",
+            backup_path=migration["backup"],
+            override_reason=override_note,
+            rollback=True,
+        )
 
-            write_marker(
-                {
-                    "transaction_id": self.transaction_id,
-                    "state": str(UpdateState.COMPLETED),
-                    "previous_version": current,
-                    "target_version": manifest.version,
-                    "release_id": manifest.release_id,
-                    "result": "completed",
-                    "migration_range": f"{migration['schema']}",
-                    "health_check_result": health,
-                    "backup_path": migration["backup"],
-                    "rollback_performed": False,
-                    "restart_required": manifest.restart_required,
-                }
+    def _rollback_failed_activation(
+        self,
+        base: Path,
+        manifest: ReleaseManifest,
+        channel: str,
+        current: str,
+        started_at: datetime,
+        migration: "MigrationResult",
+        override_note: str | None,
+        health: str,
+        error: Exception,
+    ) -> UpdateResultDto:
+        from trace_core.updates.migration import rollback_release
+        from trace_updater import updater as updater_mod
+
+        self.transition(UpdateState.ROLLING_BACK)
+        rollback_target = updater_mod.read_previous(base)
+        self._write_rollback_marker(UpdateState.ROLLING_BACK, rollback_target, migration["backup"])
+        try:
+            rollback_release(base, self.session_manager, migration["backup"], target=rollback_target)
+        except (OSError, UpdateError):
+            self.transition(UpdateState.RECOVERY_REQUIRED)
+            self._write_rollback_marker(UpdateState.RECOVERY_REQUIRED, rollback_target, migration["backup"])
+            return self._record(
+                current,
+                manifest,
+                channel,
+                started_at,
+                result=UpdateResult.FAILED,
+                failure_stage=UpdateFailureStage.ACTIVATION,
+                failure_reason=f"post-activation verification failed ({error}); rollback failed",
+                migration_range=f"{migration['schema']}",
+                health_check_result=health,
+                backup_path=migration["backup"],
+                override_reason=override_note,
             )
-            return dto
+        self.transition(UpdateState.ROLLED_BACK)
+        return self._record(
+            current,
+            manifest,
+            channel,
+            started_at,
+            result=UpdateResult.ROLLED_BACK,
+            failure_stage=UpdateFailureStage.ACTIVATION,
+            failure_reason=f"post-activation verification failed: {error}",
+            migration_range=f"{migration['schema']}",
+            health_check_result=f"passed; reverted after activation check failed: {error}",
+            backup_path=migration["backup"],
+            override_reason=override_note,
+            rollback=True,
+        )
+
+    def _finish_update(
+        self,
+        base: Path,
+        manifest: ReleaseManifest,
+        channel: str,
+        current: str,
+        started_at: datetime,
+        migration: "MigrationResult",
+        health: str,
+        override_note: str | None,
+    ) -> UpdateResultDto:
+        from trace_core.updates.marker import write_marker
+        from trace_updater import updater as updater_mod
+
+        # ponytail: keep_backups restates updater.RETENTION_BACKUPS; parameter stays for callers
+        updater_mod.prune_retention(base)
+        self.transition(UpdateState.COMPLETED)
+        dto = self._record(
+            current,
+            manifest,
+            channel,
+            started_at,
+            result=UpdateResult.SUCCESS,
+            migration_range=f"{migration['schema']}",
+            health_check_result=health,
+            backup_path=migration["backup"],
+            override_reason=override_note,
+            restart_required=manifest.restart_required,
+        )
+        write_marker(
+            {
+                "transaction_id": self.transaction_id,
+                "state": str(UpdateState.COMPLETED),
+                "previous_version": current,
+                "target_version": manifest.version,
+                "release_id": manifest.release_id,
+                "result": "completed",
+                "migration_range": f"{migration['schema']}",
+                "health_check_result": health,
+                "backup_path": migration["backup"],
+                "rollback_performed": False,
+                "restart_required": manifest.restart_required,
+            }
+        )
+        return dto

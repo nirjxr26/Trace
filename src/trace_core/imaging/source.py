@@ -125,10 +125,9 @@ class FileSource(_SourceBase):
 class BlockDeviceSource(_SourceBase):
     kind = "physical"
 
-    def __init__(self, node: str, expected_size: int) -> None:
+    def __init__(self, node: str) -> None:
         super().__init__()
         self.node = node
-        self._expected_size = expected_size
         self._identity: tuple[int, int] | None = None
 
     def _open(self, offset: int) -> BinaryIO:
@@ -187,7 +186,7 @@ class BlockDeviceSource(_SourceBase):
 
 def open_source(source: ImagingSource, expected_stat: os.stat_result | None = None) -> SourceReader:
     if source.kind is ImagingSourceKind.OS:
-        return BlockDeviceSource(source.node, source.size_bytes)
+        return BlockDeviceSource(source.node)
     if expected_stat is None:
         raise ImagingSourceUnavailableError("The fixture source has no recorded file identity.")
     return FileSource(Path(source.node), expected_stat)

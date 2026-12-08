@@ -10,6 +10,9 @@ _HTTP_PREFIX = "http://"  # NOSONAR
 _RETRYABLE_HTTP_CODES = frozenset({408, 429, 500, 502, 503, 504})
 _MAX_ATTEMPTS = 3
 _RETRY_BACKOFF_SECONDS = 1.0
+_CHUNK_BYTES = 1 << 20
+_DEFAULT_DOWNLOAD_TIMEOUT_SECONDS = 30.0
+_DEFAULT_MANIFEST_TIMEOUT_SECONDS = 10.0
 
 
 def is_http_url(url: str) -> bool:
@@ -48,22 +51,26 @@ class _NotModified(Exception):
     pass
 
 
+def _validate_redirect(old_url: str, new_url: str) -> None:
+    from urllib.parse import urlparse
+
+    from trace_core.updates.errors import UpdateError
+
+    if old_url.startswith(_HTTPS_PREFIX) and new_url.startswith(_HTTP_PREFIX):
+        raise UpdateError("refusing https-to-http redirect")
+    try:
+        old_host = (urlparse(old_url).hostname or "").lower()
+        new_host = (urlparse(new_url).hostname or "").lower()
+    except ValueError:
+        raise UpdateError(f"refusing redirect to {new_url!r}") from None
+    allowed_cross = _is_release_asset_host(old_host) and _is_release_asset_host(new_host)
+    if old_host and new_host and old_host != new_host and not allowed_cross:
+        raise UpdateError(f"refusing cross-host manifest redirect {old_host!r} -> {new_host!r}")
+
+
 class _HttpsRedirectGuard(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
-        from urllib.parse import urlparse
-
-        from trace_core.updates.errors import UpdateError
-
-        if req.full_url.startswith(_HTTPS_PREFIX) and newurl.startswith(_HTTP_PREFIX):
-            raise UpdateError("refusing https-to-http redirect")
-        try:
-            old_host = (urlparse(req.full_url).hostname or "").lower()
-            new_host = (urlparse(newurl).hostname or "").lower()
-        except ValueError:
-            raise UpdateError(f"refusing redirect to {newurl!r}") from None
-        allowed_cross = _is_release_asset_host(old_host) and _is_release_asset_host(new_host)
-        if old_host and new_host and old_host != new_host and not allowed_cross:
-            raise UpdateError(f"refusing cross-host manifest redirect {old_host!r} -> {new_host!r}")
+        _validate_redirect(req.full_url, newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -145,16 +152,37 @@ def _with_retries[T](op: Callable[[], T]) -> T:
             _handle_url_error(e, attempt)
 
 
+def _write_artifact_stream(
+    response: Any,
+    dest: Path,
+    max_bytes: int,
+    on_bytes: Callable[[int], None] | None,
+) -> None:
+    from trace_core.updates.errors import UpdateResponseRefused
+
+    written = 0
+    with dest.open("wb") as fout:
+        while True:
+            chunk = response.read(_CHUNK_BYTES)
+            if not chunk:
+                break
+            written += len(chunk)
+            if written > max_bytes:
+                raise UpdateResponseRefused(f"artifact exceeded {max_bytes} bytes")
+            fout.write(chunk)
+            if on_bytes is not None:
+                on_bytes(written)
+
+
 def stream_artifact_to_file(
     base_url: str,
     filename: str,
     dest_tmp: Path,
     max_bytes: int,
-    timeout: float = 30.0,
+    timeout: float = _DEFAULT_DOWNLOAD_TIMEOUT_SECONDS,
     on_bytes: Callable[[int], None] | None = None,
 ) -> Path:
     """Single source for artifact download. Streams in 1 MB chunks, never holds full bytes in RAM."""
-    from trace_core.updates.errors import UpdateResponseRefused
     from trace_core.updates.verifier import assert_safe_filename
 
     assert_safe_filename(filename)
@@ -165,18 +193,8 @@ def stream_artifact_to_file(
     request = urllib.request.Request(url, headers={"Accept": "application/octet-stream"})
 
     def _stream() -> Path:
-        written = 0
-        with opener.open(request, timeout=timeout) as response, dest_tmp.open("wb") as fout:
-            while True:
-                chunk = response.read(1 << 20)
-                if not chunk:
-                    break
-                written += len(chunk)
-                if written > max_bytes:
-                    raise UpdateResponseRefused(f"artifact exceeded {max_bytes} bytes")
-                fout.write(chunk)
-                if on_bytes is not None:
-                    on_bytes(written)
+        with opener.open(request, timeout=timeout) as response:
+            _write_artifact_stream(response, dest_tmp, max_bytes, on_bytes)
         return dest_tmp
 
     def _download() -> Path:
@@ -192,7 +210,12 @@ def stream_artifact_to_file(
 
 
 class HttpManifestSource(ManifestSource):
-    def __init__(self, base_url: str, timeout: float = 10.0, max_bytes: int | None = None):
+    def __init__(
+        self,
+        base_url: str,
+        timeout: float = _DEFAULT_MANIFEST_TIMEOUT_SECONDS,
+        max_bytes: int | None = None,
+    ):
         from trace_core.updates.manifest import MAX_MANIFEST_BYTES
 
         self.base_url = base_url.rstrip("/")

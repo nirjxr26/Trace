@@ -1,12 +1,13 @@
 """Lightweight schema migration management and version tracking."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import Column, Connection, Engine, Integer, MetaData, String, Table, insert, inspect, select, text
+from sqlalchemy.exc import SQLAlchemyError
 
 from trace_core.core.clock import now_utc
 from trace_core.core.database.base import Base, UTCDateTime
@@ -116,6 +117,15 @@ def _create_all(tables: tuple[str, ...]) -> str:
     return f"create_all:{','.join(tables)}"
 
 
+@contextmanager
+def _connected(bind: Engine | Connection) -> Iterator[Connection]:
+    if isinstance(bind, Connection):
+        yield bind
+        return
+    with bind.begin() as conn:
+        yield conn
+
+
 @register_migration(1, "001_initial_case_schema", operations=(_create_all(("*",)),))
 def _migration_001_initial_schema(bind: Engine | Connection) -> None:
     """Initial schema migration: creates core and case tables."""
@@ -152,14 +162,10 @@ def _apply_missing_columns(conn: Connection, existing_cols: set[str]) -> None:
 )
 def _migration_002_add_columns(bind: Engine | Connection) -> None:
     """Add closure metadata, archived_at, and OCC version columns to existing tables."""
-    inspector = inspect(bind)
-    if "cases" in inspector.get_table_names():
-        cols = {c["name"] for c in inspector.get_columns("cases")}
-        if isinstance(bind, Connection):
-            _apply_missing_columns(bind, cols)
-        else:
-            with bind.begin() as conn:
-                _apply_missing_columns(conn, cols)
+    with _connected(bind) as conn:
+        inspector = inspect(conn)
+        if "cases" in inspector.get_table_names():
+            _apply_missing_columns(conn, {c["name"] for c in inspector.get_columns("cases")})
 
     # Ensure any new tables (e.g. case_sequences) are created
     Base.metadata.create_all(bind=bind)
@@ -181,15 +187,10 @@ def _migration_003_case_sequences(bind: Engine | Connection) -> None:
 )
 def _migration_004_archived_by(bind: Engine | Connection) -> None:
     """Backfill archived_by for databases that applied 002 before it existed."""
-    inspector = inspect(bind)
-    if "cases" not in inspector.get_table_names():
-        return
-    ddl = "ALTER TABLE cases ADD COLUMN archived_by VARCHAR(255)"
-    if isinstance(bind, Connection):
-        _ensure_column(bind, "cases", "archived_by", ddl)
-    else:
-        with bind.begin() as conn:
-            _ensure_column(conn, "cases", "archived_by", ddl)
+    with _connected(bind) as conn:
+        if "cases" not in inspect(conn).get_table_names():
+            return
+        _ensure_column(conn, "cases", "archived_by", "ALTER TABLE cases ADD COLUMN archived_by VARCHAR(255)")
 
 
 @register_migration(
@@ -218,13 +219,17 @@ def _migration_005_audit(bind: Engine | Connection) -> None:
         _install_sqlite_audit_triggers(bind)
 
 
+_CASE_STATUS_VALUES_SQL = "'OPEN','UNDER_REVIEW','CLOSED'"
+_CASE_CHECK_DDL = (
+    f"ALTER TABLE cases ADD CHECK (status IN ({_CASE_STATUS_VALUES_SQL}))",
+    "ALTER TABLE cases ADD CHECK (version >= 1)",
+)
+
+
 @register_migration(
     6,
     "006_add_case_checks",
-    operations=(
-        "ALTER TABLE cases ADD CHECK (status IN ('OPEN','UNDER_REVIEW','CLOSED'))",
-        "ALTER TABLE cases ADD CHECK (version >= 1)",
-    ),
+    operations=_CASE_CHECK_DDL,
     verify=lambda conn: _verify_006_case_checks(conn),
 )
 def _migration_006_case_checks(bind: Engine | Connection) -> None:
@@ -234,20 +239,14 @@ def _migration_006_case_checks(bind: Engine | Connection) -> None:
     def _run(conn: Connection) -> None:
         if conn.dialect.name != "postgresql":
             return
-        for ddl in (
-            "ALTER TABLE cases ADD CHECK (status IN ('OPEN','UNDER_REVIEW','CLOSED'))",
-            "ALTER TABLE cases ADD CHECK (version >= 1)",
-        ):
+        for ddl in _CASE_CHECK_DDL:
             try:
                 conn.execute(text(ddl))
-            except Exception:
+            except SQLAlchemyError:
                 pass  # idempotent re-run; the verifier below is the honesty gate
 
-    if isinstance(bind, Connection):
-        _run(bind)
-    else:
-        with bind.begin() as conn:
-            _run(conn)
+    with _connected(bind) as conn:
+        _run(conn)
 
 
 def _verify_006_case_checks(conn: Connection) -> bool:
@@ -257,7 +256,7 @@ def _verify_006_case_checks(conn: Connection) -> bool:
         violations = conn.execute(
             text(
                 "SELECT count(*) FROM cases WHERE status IS NULL "
-                "OR status NOT IN ('OPEN','UNDER_REVIEW','CLOSED') "
+                f"OR status NOT IN ({_CASE_STATUS_VALUES_SQL}) "
                 "OR version IS NULL OR version < 1"
             )
         ).scalar()
@@ -265,40 +264,30 @@ def _verify_006_case_checks(conn: Connection) -> bool:
     count = conn.execute(
         text("SELECT count(*) FROM pg_constraint WHERE conrelid = 'cases'::regclass AND contype = 'c'")
     ).scalar()
-    return (count or 0) >= 2
+    return (count or 0) >= len(_CASE_CHECK_DDL)
+
+
+_PERF_INDEXES = (
+    ("cases", "CREATE INDEX IF NOT EXISTS idx_cases_lead_examiner_is_deleted ON cases (lead_examiner, is_deleted)"),
+    ("audit_events", "CREATE INDEX IF NOT EXISTS idx_audit_case_seq ON audit_events (subject_case_number, seq DESC)"),
+)
 
 
 @register_migration(
     7,
     "007_add_perf_indexes",
-    operations=(
-        "CREATE INDEX IF NOT EXISTS idx_cases_lead_examiner_is_deleted ON cases (lead_examiner, is_deleted)",
-        "CREATE INDEX IF NOT EXISTS idx_audit_case_seq ON audit_events (subject_case_number, seq DESC)",
-    ),
+    operations=tuple(ddl for _, ddl in _PERF_INDEXES),
 )
 def _migration_007_perf_indexes(bind: Engine | Connection) -> None:
     """Add perf indexes for audit case+seq and cases examiner. Idempotent."""
-
-    def _try_idx(conn: Connection, ddl: str) -> None:
-        try:
-            conn.execute(text(ddl))
-        except Exception:
-            pass
-
-    idx_cases = "CREATE INDEX IF NOT EXISTS idx_cases_lead_examiner_is_deleted ON cases (lead_examiner, is_deleted)"
-    idx_audit = "CREATE INDEX IF NOT EXISTS idx_audit_case_seq ON audit_events (subject_case_number, seq DESC)"
-    if isinstance(bind, Connection):
-        if "cases" in inspect(bind).get_table_names():
-            _try_idx(bind, idx_cases)
-        if "audit_events" in inspect(bind).get_table_names():
-            _try_idx(bind, idx_audit)
-    else:
-        with bind.begin() as conn:
-            tables = inspect(conn).get_table_names()
-            if "cases" in tables:
-                _try_idx(conn, idx_cases)
-            if "audit_events" in tables:
-                _try_idx(conn, idx_audit)
+    with _connected(bind) as conn:
+        tables = inspect(conn).get_table_names()
+        for table_name, ddl in _PERF_INDEXES:
+            if table_name in tables:
+                try:
+                    conn.execute(text(ddl))
+                except SQLAlchemyError:
+                    pass
 
 
 @register_migration(
@@ -313,13 +302,9 @@ def _migration_007_perf_indexes(bind: Engine | Connection) -> None:
 def _migration_008_audit_protection(bind: Engine | Connection) -> None:
     """Enforce the append-only ledger per backend: PostgreSQL trigger plus SQLite
     trigger self-heal (005 installed them; this guarantees them on every database)."""
-    if isinstance(bind, Connection):
-        _install_pg_audit_trigger(bind)
-        _install_sqlite_audit_triggers(bind)
-    else:
-        with bind.begin() as conn:
-            _install_pg_audit_trigger(conn)
-            _install_sqlite_audit_triggers(conn)
+    with _connected(bind) as conn:
+        _install_pg_audit_trigger(conn)
+        _install_sqlite_audit_triggers(conn)
 
 
 PG_AUDIT_TRUNCATE_TRIGGER_DDL = (
@@ -588,7 +573,7 @@ def get_pending_migrations(engine: Engine) -> list[tuple[int, str]]:
 
 
 @contextmanager
-def _migration_lock(engine: Engine):  # type: ignore[no-untyped-def]
+def _migration_lock(engine: Engine) -> Iterator[None]:
     """Serialize concurrent bootstraps: PG advisory lock, SQLite lockfile, else no-op."""
     if engine.dialect.name == "postgresql":
         with engine.begin() as conn:
@@ -618,7 +603,7 @@ def _sqlite_lock_path(url: str) -> str | None:
 
 
 @contextmanager
-def _file_lock(path: str):  # type: ignore[no-untyped-def]
+def _file_lock(path: str) -> Iterator[None]:
     """Blocking exclusive lockfile. Windows msvcrt, POSIX fcntl."""
     from trace_core.core.fs import file_lock
 
@@ -714,43 +699,33 @@ ROLE_DDL: tuple[str, ...] = (
 )
 
 
+_LEDGER_SIGNATURE_COLUMNS = (
+    ("key_id", "ALTER TABLE audit_events ADD COLUMN key_id VARCHAR(64)"),
+    ("signature", "ALTER TABLE audit_events ADD COLUMN signature VARCHAR(128)"),
+)
+
+
 @register_migration(
     10,
     "010_add_ledger_signature_columns",
-    operations=(
-        "ALTER TABLE audit_events ADD COLUMN key_id VARCHAR(64)",
-        "ALTER TABLE audit_events ADD COLUMN signature VARCHAR(128)",
-    ),
+    operations=tuple(ddl for _, ddl in _LEDGER_SIGNATURE_COLUMNS),
 )
 def _migration_010_signature(bind: Engine | Connection) -> None:
     """HMAC envelope columns for ledger authenticity (nullable: legacy rows verify chain-only)."""
-    cols = (
-        ("key_id", "ALTER TABLE audit_events ADD COLUMN key_id VARCHAR(64)"),
-        ("signature", "ALTER TABLE audit_events ADD COLUMN signature VARCHAR(128)"),
-    )
-    if isinstance(bind, Connection):
+    cols = _LEDGER_SIGNATURE_COLUMNS
+    with _connected(bind) as conn:
         for col_name, ddl in cols:
-            _ensure_column(bind, "audit_events", col_name, ddl)
-    else:
-        with bind.begin() as conn:
-            for col_name, ddl in cols:
-                _ensure_column(conn, "audit_events", col_name, ddl)
+            _ensure_column(conn, "audit_events", col_name, ddl)
 
 
 @register_migration(11, "011_create_least_privilege_roles", operations=ROLE_DDL, decommissioned=True)
 def _migration_011_roles(bind: Engine | Connection) -> None:
     """Create NOLOGIN app/reader/migrator roles and revoke ledger mutation. PostgreSQL only."""
-    if isinstance(bind, Connection):
-        if bind.dialect.name != "postgresql":
+    with _connected(bind) as conn:
+        if conn.dialect.name != "postgresql":
             return
         for stmt in ROLE_DDL:
-            bind.execute(text(stmt))
-    else:
-        with bind.begin() as conn:
-            if conn.dialect.name != "postgresql":
-                return
-            for stmt in ROLE_DDL:
-                conn.execute(text(stmt))
+            conn.execute(text(stmt))
 
 
 @register_migration(12, "012_create_operators_table", operations=(_create_all(("operators",)),))
@@ -780,56 +755,54 @@ def _migration_014_update_history(bind: Engine | Connection) -> None:
         Base.metadata.create_all(bind=bind, tables=[Base.metadata.tables["update_history"]])
 
 
+_UPDATE_PROVENANCE_COLUMNS = (
+    ("backup_path", "ALTER TABLE update_history ADD COLUMN backup_path TEXT"),
+    ("override_reason", "ALTER TABLE update_history ADD COLUMN override_reason TEXT"),
+)
+
+
 @register_migration(
     15,
     "015_update_history_provenance",
-    operations=(
-        "ALTER TABLE update_history ADD COLUMN backup_path TEXT",
-        "ALTER TABLE update_history ADD COLUMN override_reason TEXT",
-    ),
+    operations=tuple(ddl for _, ddl in _UPDATE_PROVENANCE_COLUMNS),
 )
 def _migration_015_update_provenance(bind: Engine | Connection) -> None:
-    for column, ddl in (
-        ("backup_path", "ALTER TABLE update_history ADD COLUMN backup_path TEXT"),
-        ("override_reason", "ALTER TABLE update_history ADD COLUMN override_reason TEXT"),
-    ):
-        if isinstance(bind, Connection):
-            if "update_history" in inspect(bind).get_table_names():
-                _ensure_column(bind, "update_history", column, ddl)
-        else:
-            with bind.begin() as conn:
-                if "update_history" in inspect(conn).get_table_names():
-                    _ensure_column(conn, "update_history", column, ddl)
+    with _connected(bind) as conn:
+        if "update_history" not in inspect(conn).get_table_names():
+            return
+        for column, ddl in _UPDATE_PROVENANCE_COLUMNS:
+            _ensure_column(conn, "update_history", column, ddl)
+
+
+_UPDATE_HISTORY_COLUMNS = (
+    ("artifact_sha256", "ALTER TABLE update_history ADD COLUMN artifact_sha256 VARCHAR(64)", False),
+    ("signing_key_id", "ALTER TABLE update_history ADD COLUMN signing_key_id VARCHAR(64)", False),
+    ("failure_reason", "ALTER TABLE update_history ADD COLUMN failure_reason TEXT", False),
+    ("restart_required", "ALTER TABLE update_history ADD COLUMN restart_required BOOLEAN", True),
+)
+_UPDATE_HISTORY_INDEXES = (
+    ("ix_update_history_transaction_id", "transaction_id"),
+    ("ix_update_history_started_at", "started_at"),
+)
 
 
 def _safe_nested_execute(conn: Connection, stmt: str) -> None:
     try:
         with conn.begin_nested():
             conn.execute(text(stmt))
-    except Exception:
+    except SQLAlchemyError:
         pass
 
 
 def _migration_016_ensure_columns(conn: Connection, cols: set[str]) -> None:
     bool_default = "FALSE" if conn.dialect.name == "postgresql" else "0"
-    for column, ddl in (
-        ("artifact_sha256", "ALTER TABLE update_history ADD COLUMN artifact_sha256 VARCHAR(64)"),
-        ("signing_key_id", "ALTER TABLE update_history ADD COLUMN signing_key_id VARCHAR(64)"),
-        ("failure_reason", "ALTER TABLE update_history ADD COLUMN failure_reason TEXT"),
-        (
-            "restart_required",
-            f"ALTER TABLE update_history ADD COLUMN restart_required BOOLEAN DEFAULT {bool_default}",
-        ),
-    ):
+    for column, ddl, needs_default in _UPDATE_HISTORY_COLUMNS:
         if column not in cols:
-            _safe_nested_execute(conn, ddl)
+            _safe_nested_execute(conn, f"{ddl} DEFAULT {bool_default}" if needs_default else ddl)
 
 
 def _migration_016_ensure_indexes(conn: Connection) -> None:
-    for idx_name, col in (
-        ("ix_update_history_transaction_id", "transaction_id"),
-        ("ix_update_history_started_at", "started_at"),
-    ):
+    for idx_name, col in _UPDATE_HISTORY_INDEXES:
         if not _index_exists(conn, "update_history", idx_name):
             _safe_nested_execute(conn, f"CREATE INDEX {idx_name} ON update_history ({col})")
 
@@ -849,22 +822,15 @@ def _run_migration_016(conn: Connection) -> None:
     16,
     "016_update_history_roundtrip",
     operations=(
-        "ALTER TABLE update_history ADD COLUMN artifact_sha256 VARCHAR(64)",
-        "ALTER TABLE update_history ADD COLUMN signing_key_id VARCHAR(64)",
-        "ALTER TABLE update_history ADD COLUMN failure_reason TEXT",
-        "ALTER TABLE update_history ADD COLUMN restart_required BOOLEAN",
+        *(ddl for _, ddl, _ in _UPDATE_HISTORY_COLUMNS),
         "backfill restart_required/rollback from NULL",
-        "CREATE INDEX ix_update_history_transaction_id ON update_history (transaction_id)",
-        "CREATE INDEX ix_update_history_started_at ON update_history (started_at)",
+        *(f"CREATE INDEX {idx_name} ON update_history ({col})" for idx_name, col in _UPDATE_HISTORY_INDEXES),
     ),
 )
 def _migration_016_update_roundtrip(bind: Engine | Connection) -> None:
     """History round-trip: transaction index + provenance columns for read DTO parity."""
-    if isinstance(bind, Connection):
-        _run_migration_016(bind)
-    else:
-        with bind.begin() as conn:
-            _run_migration_016(conn)
+    with _connected(bind) as conn:
+        _run_migration_016(conn)
 
 
 SUBJECT_TYPE_COLUMN = "subject_type"
@@ -993,11 +959,8 @@ def _verify_017_audit_subject_type(conn: Connection) -> bool:
 )
 def _migration_017_audit_subject_type(bind: Engine | Connection) -> None:
     """Give every audit row an explicit subject type and allow a subject with no case."""
-    if isinstance(bind, Connection):
-        _run_migration_017(bind)
-    else:
-        with bind.begin() as conn:
-            _run_migration_017(conn)
+    with _connected(bind) as conn:
+        _run_migration_017(conn)
 
 
 def _verify_018_device_fingerprints(conn: Connection) -> bool:
@@ -1080,11 +1043,8 @@ def _migration_019_device_fingerprints_case_link(bind: Engine | Connection) -> N
     this migration keeps its original identity: a deployed database already recorded it
     under this name and checksum, and renaming it is refused as drift [D29].
     """
-    if isinstance(bind, Connection):
-        _run_migration_019(bind)
-    else:
-        with bind.begin() as conn:
-            _run_migration_019(conn)
+    with _connected(bind) as conn:
+        _run_migration_019(conn)
 
 
 def _verify_020_case_devices(conn: Connection) -> bool:
@@ -1150,11 +1110,8 @@ def _migration_020_case_devices(bind: Engine | Connection) -> None:
     case cannot cascade into device records [D29]. Observations already carrying a case
     are moved across rather than dropped.
     """
-    if isinstance(bind, Connection):
-        _run_migration_020(bind)
-    else:
-        with bind.begin() as conn:
-            _run_migration_020(conn)
+    with _connected(bind) as conn:
+        _run_migration_020(conn)
 
 
 def _verify_021_device_lookup_indexes(conn: Connection) -> bool:
@@ -1187,11 +1144,8 @@ def _run_migration_021(conn: Connection) -> None:
     verify=lambda conn: _verify_021_device_lookup_indexes(conn),
 )
 def _migration_021_device_lookup_indexes(bind: Engine | Connection) -> None:
-    if isinstance(bind, Connection):
-        _run_migration_021(bind)
-    else:
-        with bind.begin() as conn:
-            _run_migration_021(conn)
+    with _connected(bind) as conn:
+        _run_migration_021(conn)
 
 
 def _verify_022_audit_device_serial(conn: Connection) -> bool:
@@ -1223,11 +1177,8 @@ def _run_migration_022(conn: Connection) -> None:
     verify=lambda conn: _verify_022_audit_device_serial(conn),
 )
 def _migration_022_audit_device_subject_serial(bind: Engine | Connection) -> None:
-    if isinstance(bind, Connection):
-        _run_migration_022(bind)
-    else:
-        with bind.begin() as conn:
-            _run_migration_022(conn)
+    with _connected(bind) as conn:
+        _run_migration_022(conn)
 
 
 ANCHOR_INTENT_UNIQUE_INDEX = "uq_anchor_intents_case_seq"
@@ -1275,11 +1226,8 @@ def _run_migration_023(conn: Connection) -> None:
 )
 def _migration_023_anchor_intents_unique(bind: Engine | Connection) -> None:
     """One anchor intent per (case, seq); duplicates refuse the upgrade instead of being deleted."""
-    if isinstance(bind, Connection):
-        _run_migration_023(bind)
-    else:
-        with bind.begin() as conn:
-            _run_migration_023(conn)
+    with _connected(bind) as conn:
+        _run_migration_023(conn)
 
 
 CHAIN_TIP_KEY_ADD = "ALTER TABLE audit_chain_state ADD COLUMN tip_key_id VARCHAR(64)"
@@ -1317,11 +1265,8 @@ def _run_migration_024(conn: Connection) -> None:
 )
 def _migration_024_chain_state_tip(bind: Engine | Connection) -> None:
     """Signed chain tip plus delete/rollback protection on the chain head row."""
-    if isinstance(bind, Connection):
-        _run_migration_024(bind)
-    else:
-        with bind.begin() as conn:
-            _run_migration_024(conn)
+    with _connected(bind) as conn:
+        _run_migration_024(conn)
 
 
 def _can_create_roles(conn: Connection) -> bool:
@@ -1361,11 +1306,8 @@ def _run_migration_025(conn: Connection) -> None:
 @register_migration(25, "025_least_privilege_roles_resilient", operations=ROLE_DDL)
 def _migration_025_roles_resilient(bind: Engine | Connection) -> None:
     """Create the NOLOGIN roles where privileges allow; warn and continue otherwise."""
-    if isinstance(bind, Connection):
-        _run_migration_025(bind)
-    else:
-        with bind.begin() as conn:
-            _run_migration_025(conn)
+    with _connected(bind) as conn:
+        _run_migration_025(conn)
 
 
 def _verify_026_imaging_operations(conn: Connection) -> bool:
@@ -1395,11 +1337,8 @@ def _migration_026_imaging_operations(bind: Engine | Connection) -> None:
     from trace_core.imaging.models import ImagingOperationModel
 
     table = Base.metadata.tables[ImagingOperationModel.__tablename__]
-    if isinstance(bind, Engine):
-        with bind.begin() as conn:
-            _create_imaging_operations(conn, table)
-    else:
-        _create_imaging_operations(bind, table)
+    with _connected(bind) as conn:
+        _create_imaging_operations(conn, table)
 
 
 def _create_imaging_operations(conn: Connection, table: Table) -> None:
@@ -1441,6 +1380,9 @@ _IMAGING_ACQUISITION_COLUMNS = (
 )
 
 
+_IMAGING_STATE_INDEX_DDL = "CREATE INDEX IF NOT EXISTS ix_imaging_operations_state on imaging_operations (state)"
+
+
 def _verify_027_imaging_acquisition(conn: Connection) -> bool:
     table = "imaging_operations"
     required = {name for name, _ in _IMAGING_ACQUISITION_COLUMNS}
@@ -1454,16 +1396,12 @@ def _verify_027_imaging_acquisition(conn: Connection) -> bool:
 @register_migration(
     27,
     "027_imaging_acquisition",
-    operations=tuple(ddl for _, ddl in _IMAGING_ACQUISITION_COLUMNS)
-    + ("CREATE INDEX IF NOT EXISTS ix_imaging_operations_state on imaging_operations (state)",),
+    operations=tuple(ddl for _, ddl in _IMAGING_ACQUISITION_COLUMNS) + (_IMAGING_STATE_INDEX_DDL,),
     verify=_verify_027_imaging_acquisition,
 )
 def _migration_027_imaging_acquisition(bind: Engine | Connection) -> None:
-    if isinstance(bind, Engine):
-        with bind.begin() as conn:
-            _run_migration_027(conn)
-    else:
-        _run_migration_027(bind)
+    with _connected(bind) as conn:
+        _run_migration_027(conn)
 
 
 def _run_migration_027(conn: Connection) -> None:
@@ -1471,7 +1409,7 @@ def _run_migration_027(conn: Connection) -> None:
         return
     for column, ddl in _IMAGING_ACQUISITION_COLUMNS:
         _ensure_column(conn, "imaging_operations", column, ddl)
-    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_imaging_operations_state on imaging_operations (state)"))
+    conn.execute(text(_IMAGING_STATE_INDEX_DDL))
 
 
 _IMAGING_BLOCKER_MODE_COLUMN = (
@@ -1493,11 +1431,8 @@ def _verify_028_imaging_blocker_mode(conn: Connection) -> bool:
     verify=_verify_028_imaging_blocker_mode,
 )
 def _migration_028_imaging_blocker_mode(bind: Engine | Connection) -> None:
-    if isinstance(bind, Engine):
-        with bind.begin() as conn:
-            _run_migration_028(conn)
-    else:
-        _run_migration_028(bind)
+    with _connected(bind) as conn:
+        _run_migration_028(conn)
 
 
 def _run_migration_028(conn: Connection) -> None:

@@ -18,8 +18,7 @@ from trace_core.imaging.domain import (
 )
 from trace_core.imaging.models import ImagingOperationModel
 
-_TERMINAL_STATES = frozenset(INACTIVE_STATES)
-_FAILURE_STATES = FAILURE_STATES
+_INACTIVE_VALUES = tuple(state.value for state in INACTIVE_STATES)
 
 
 def _to_dto(model: ImagingOperationModel) -> ImagingOperation:
@@ -77,9 +76,7 @@ class SqlAlchemyImagingRepository:
         return model
 
     def _has_blocking(self, case_id: UUID | None = None) -> bool:
-        statement = select(ImagingOperationModel.id).where(
-            ImagingOperationModel.state.not_in([state.value for state in _TERMINAL_STATES])
-        )
+        statement = select(ImagingOperationModel.id).where(ImagingOperationModel.state.not_in(_INACTIVE_VALUES))
         if case_id is not None:
             statement = statement.where(ImagingOperationModel.case_id == case_id)
         return self.session.scalar(statement.limit(1)) is not None
@@ -101,6 +98,8 @@ class SqlAlchemyImagingRepository:
         return _to_dto(model) if model is not None else None
 
     def _list(self, *, case_number: str | None = None, limit: int = 100) -> list[ImagingOperation]:
+        if limit <= 0:
+            return []
         statement = select(ImagingOperationModel)
         if case_number is not None:
             statement = statement.where(ImagingOperationModel.case_number == case_number)
@@ -201,7 +200,7 @@ class SqlAlchemyImagingRepository:
         failure: ImagingFailure,
         finished_at: datetime,
     ) -> ImagingOperation | None:
-        if target not in _FAILURE_STATES:
+        if target not in FAILURE_STATES:
             raise ImagingTransitionError("Only an interrupted, failed, or quarantined state can record a failure.")
         model = self._claim(operation_id, target)
         if model is None:
@@ -218,9 +217,8 @@ class SqlAlchemyImagingRepository:
         if model is None:
             return None
         current = ImagingState(model.state)
-        failure = None if current is ImagingState.PREPARING else ImagingFailure.INTERRUPTED
         finished_at = now_utc()
-        model.failure_category = None if failure is None else failure.value
+        model.failure_category = None if current is ImagingState.PREPARING else ImagingFailure.INTERRUPTED.value
         model.state = ImagingState.FAILED.value
         model.finished_at = finished_at
         model.updated_at = finished_at

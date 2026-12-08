@@ -43,17 +43,13 @@ def write_staged_record(staging_dir: str | Path, record: dict[str, Any]) -> Path
     if missing:
         raise UpdateError(f"incomplete staged record: {missing}")
     target = staged_record_path(staging_dir)
-    record = {**record, "staged_schema": STAGED_SCHEMA}
-    return atomic_write_lines(target, [json.dumps(record, indent=2)])
+    stamped = {**record, "staged_schema": STAGED_SCHEMA}
+    return atomic_write_lines(target, [json.dumps(stamped, indent=2)])
 
 
 def read_staged_record(staging_dir: str | Path) -> StagedRecordVerdict:
     path = staged_record_path(staging_dir)
-    try:
-        present = path.is_file()
-    except OSError:
-        present = False
-    if not present:
+    if not path.is_file():
         return StagedRecordVerdict(None, "staged record missing")
     data = read_json_record(path, root=staging_dir)
     if data is None:

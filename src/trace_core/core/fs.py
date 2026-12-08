@@ -18,6 +18,13 @@ from trace_core.core.logging import get_logger
 _USER_SID: str | None = None
 _TIGHTENED: dict[str, tuple[int, int]] = {}
 _RECORD_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+_TOKEN_QUERY = 0x0008
+_TOKEN_USER_CLASS = 1
+_SYSTEM_SID = "S-1-5-18"
+_ADMINISTRATORS_SID = "S-1-5-32-544"
+_EVERYONE_SID = "S-1-1-0"
+_USERS_SID = "S-1-5-32-545"
+_AUTHENTICATED_USERS_SID = "S-1-5-11"
 
 
 def _windows_token_sid() -> str:
@@ -42,7 +49,7 @@ def _windows_token_sid() -> str:
     advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_wchar_p)]
     advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
     token = wintypes.HANDLE()
-    if not kernel32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+    if not kernel32.OpenProcessToken(kernel32.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)):
         raise OSError("cannot open process token")
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.CloseHandle.restype = wintypes.BOOL
@@ -50,9 +57,9 @@ def _windows_token_sid() -> str:
     kernel32.LocalFree.restype = ctypes.c_void_p
     try:
         size = wintypes.DWORD()
-        advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))
+        advapi32.GetTokenInformation(token, _TOKEN_USER_CLASS, None, 0, ctypes.byref(size))
         buffer = ctypes.create_string_buffer(size.value)
-        if not advapi32.GetTokenInformation(token, 1, buffer, size.value, ctypes.byref(size)):
+        if not advapi32.GetTokenInformation(token, _TOKEN_USER_CLASS, buffer, size.value, ctypes.byref(size)):
             raise OSError("cannot read process token")
         sid_pointer = ctypes.c_void_p(struct.unpack_from("P", buffer.raw, 0)[0])
         sid_text = ctypes.c_wchar_p()
@@ -102,8 +109,6 @@ def _restrict_windows_acl(path: Path, *, directory: bool, recursive: bool = Fals
     marker = (info.st_dev, info.st_ino)
     if not force and _TIGHTENED.get(str(path)) == marker:
         return
-    import subprocess
-
     sid = _current_user_sid()
     rights = "(OI)(CI)F" if directory else "F"
     commands: list[tuple[list[str], bool]] = [
@@ -115,8 +120,8 @@ def _restrict_windows_acl(path: Path, *, directory: bool, recursive: bool = Fals
                 str(path),
                 "/grant:r",
                 f"*{sid}:{rights}",
-                f"*S-1-5-18:{rights}",
-                f"*S-1-5-32-544:{rights}",
+                f"*{_SYSTEM_SID}:{rights}",
+                f"*{_ADMINISTRATORS_SID}:{rights}",
             ],
             True,
         ),
@@ -130,9 +135,9 @@ def _restrict_windows_acl(path: Path, *, directory: bool, recursive: bool = Fals
                     "/C",
                     "/T",
                     "/remove:g",
-                    "*S-1-1-0",
-                    "*S-1-5-32-545",
-                    "*S-1-5-11",
+                    f"*{_EVERYONE_SID}",
+                    f"*{_USERS_SID}",
+                    f"*{_AUTHENTICATED_USERS_SID}",
                 ],
                 False,
             )
@@ -140,8 +145,6 @@ def _restrict_windows_acl(path: Path, *, directory: bool, recursive: bool = Fals
     for argv, fatal in commands:
         result = subprocess.run(argv, capture_output=True, text=True, check=False)
         if result.returncode != 0 and fatal:
-            from trace_core.core.logging import get_logger
-
             get_logger().warning("owner-only ACL not applied", path=str(path), error=result.stderr.strip())
             return
     _TIGHTENED[str(path)] = marker
@@ -197,6 +200,10 @@ def check_contained(path: str | Path, root: str | Path, *, what: str = "path") -
     return resolved
 
 
+def _refuse_device(what: str, reason: str) -> NoReturn:
+    raise ValueError(f"Refusing {what} {reason}")
+
+
 def check_device_contained(path: str | Path, root: str | Path = "/dev", *, what: str = "device") -> Path:
     """Containment for device nodes, where a symlink is legitimate identity [D17].
 
@@ -220,20 +227,20 @@ def check_device_contained(path: str | Path, root: str | Path = "/dev", *, what:
     try:
         base_real = base.resolve(strict=True)
     except OSError:
-        raise ValueError(f"Refusing {what} with unresolvable device root")
+        _refuse_device(what, "with unresolvable device root")
     if not base_real.is_dir():
-        raise ValueError(f"Refusing {what} with non-directory device root")
+        _refuse_device(what, "with non-directory device root")
     candidate = Path(path)
     try:
         resolved = candidate.resolve(strict=True)
     except OSError:
-        raise ValueError(f"Refusing {what} that does not exist")
+        _refuse_device(what, "that does not exist")
     if resolved == base_real:
-        raise ValueError(f"Refusing {what} that is the device root itself")
+        _refuse_device(what, "that is the device root itself")
     try:
         resolved.relative_to(base_real)
     except ValueError:
-        raise ValueError(f"Refusing {what} escaping the trusted device root")
+        _refuse_device(what, "escaping the trusted device root")
     return resolved
 
 
@@ -423,27 +430,27 @@ def _release(handle: int) -> None:
         get_logger().debug("file lock release failed", error=str(exc))
 
 
-def _open_lock_file(path: Path) -> tuple[IO[Any], bool]:
+def _open_lock_file(path: Path) -> IO[Any]:
     """Open a lock file without ever following a symlink.
 
     `open(path, "a+b")` follows symlinks, so a planted link at a lock path created the
     lock outside the intended directory — the opposite of atomic_write_lines' documented
     "never follows symlinks" contract, in the same module. O_NOFOLLOW makes an existing
-    symlink a hard error; the read-only probe tells us whether we are creating or opening.
+    symlink a hard error; the read-only probe opens an existing file without a create race.
     """
     flags = os.O_RDWR | os.O_CREAT
     nofollow = getattr(os, "O_NOFOLLOW", 0)
     if nofollow:
         try:
-            return os.fdopen(os.open(path, flags | nofollow, 0o600), "r+b", closefd=True), True
+            return os.fdopen(os.open(path, flags | nofollow, 0o600), "r+b", closefd=True)
         except OSError:
             # On platforms without O_NOFOLLOW (notably Windows) fall through to a
             # read-only probe so an existing file is opened without a create race.
             pass
     try:
-        return os.fdopen(os.open(path, os.O_RDONLY | nofollow), "r+b", closefd=True), False
+        return os.fdopen(os.open(path, os.O_RDONLY | nofollow), "r+b", closefd=True)
     except FileNotFoundError:
-        return os.fdopen(os.open(path, flags | nofollow, 0o600), "r+b", closefd=True), True
+        return os.fdopen(os.open(path, flags | nofollow, 0o600), "r+b", closefd=True)
 
 
 def file_lock(path: str | Path, *, blocking: bool = True, raise_on_fail: bool = True) -> AbstractContextManager[bool]:
@@ -458,14 +465,13 @@ def file_lock(path: str | Path, *, blocking: bool = True, raise_on_fail: bool = 
     def _lock() -> Iterator[bool]:
         target = Path(path)
         ensure_dir(target.parent)
-        handle, created = _open_lock_file(target)
+        handle = _open_lock_file(target)
         acquired = False
         try:
-            if created:
-                try:
-                    os.chmod(target, 0o600)
-                except OSError as exc:
-                    get_logger().debug("cannot restrict lock file permissions", path=str(target), error=str(exc))
+            try:
+                os.chmod(target, 0o600)
+            except OSError as exc:
+                get_logger().debug("cannot restrict lock file permissions", path=str(target), error=str(exc))
             acquired = _acquire(handle.fileno(), blocking)
             if not acquired and raise_on_fail:
                 raise OSError(f"cannot acquire lock {path}")

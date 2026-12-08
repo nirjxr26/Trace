@@ -108,6 +108,10 @@ def instrumented(ctx: ServerContext, label: str, kind: Literal["tool", "resource
         )
 
 
+def mapped_error(span: Span, exc: Exception) -> dict[str, Any]:
+    return span.mapped or map_error(exc, span.correlation_id)
+
+
 def execute(ctx: ServerContext, tool: str, operation: Callable[[], dict[str, Any]]) -> Any:
     span = Span()
     try:
@@ -115,5 +119,4 @@ def execute(ctx: ServerContext, tool: str, operation: Callable[[], dict[str, Any
             payload = operation()
         return result(payload)
     except Exception as exc:
-        mapped = span.mapped or map_error(exc, span.correlation_id)
-        return result(mapped, is_error=is_error_exception(exc))
+        return result(mapped_error(span, exc), is_error=is_error_exception(exc))

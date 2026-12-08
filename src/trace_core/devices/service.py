@@ -11,6 +11,7 @@ import re
 import sys
 from collections.abc import Callable
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy.orm import Session
 
@@ -29,7 +30,7 @@ from trace_core.cases.service import CaseService
 from trace_core.core.clock import now_utc
 from trace_core.core.database.session import DatabaseSessionManager
 from trace_core.core.domain import bound_actor
-from trace_core.core.errors import AuthorizationError, ValidationError
+from trace_core.core.errors import ApplicationError, AuthorizationError, ValidationError
 from trace_core.core.operators import current_identity, require_mutator
 from trace_core.core.service import BaseService, UnitOfWork
 from trace_core.core.settings import settings
@@ -60,7 +61,7 @@ _OVERRIDE_REASON = "accepted unverified source"
 _EMPTY_NODE_MESSAGE = "device node must not be empty"
 
 
-def _case_or_none(case_number: str | None, manager: DatabaseSessionManager | None) -> tuple[str, Any] | None:
+def _case_or_none(case_number: str | None, manager: DatabaseSessionManager | None) -> tuple[str, UUID | None] | None:
     """Validate a case link before it is written.
 
     An unresolvable case must fail loudly: a device observation filed under a case that
@@ -74,7 +75,7 @@ def _case_or_none(case_number: str | None, manager: DatabaseSessionManager | Non
         return cleaned, None
     try:
         case = CaseService(manager).get_case(cleaned)
-    except Exception as exc:
+    except ApplicationError as exc:
         raise ValidationError(f"unknown case {cleaned}: {exc}") from exc
     return case.number, case.id
 
@@ -122,7 +123,7 @@ class DeviceService(BaseService):
                 {
                     "node": device.node,
                     "kind": device.kind.value,
-                    "serial": observed[device.node].serial if device.node in observed else None,
+                    "serial": record.serial if (record := observed.get(device.node)) is not None else None,
                 }
                 for device in devices
             ]
@@ -266,20 +267,20 @@ class DeviceService(BaseService):
             raise ValidationError(_EMPTY_NODE_MESSAGE)
         devices = self.enumerator.list_block_devices()
         exact = [d for d in devices if d.node == cleaned]
-        if len(exact) == 1:
-            return self._permit(exact[0], node, allow_real_hardware)
+        if (match := _one(exact)) is not None:
+            return self._permit(match, node, allow_real_hardware)
         base = _node_name(cleaned)
         named = [d for d in devices if _node_name(d.node) == base]
-        if len(named) == 1:
-            return self._permit(named[0], node, allow_real_hardware)
-        if len(named) > 1:
+        if (match := _one(named)) is not None:
+            return self._permit(match, node, allow_real_hardware)
+        if named:
             raise _ambiguous(node)
         key = _pd_key(base)
         if key is not None:
             aliased = [d for d in devices if _pd_key(_node_name(d.node)) == key]
-            if len(aliased) == 1:
-                return self._permit(aliased[0], node, allow_real_hardware)
-            if len(aliased) > 1:
+            if (match := _one(aliased)) is not None:
+                return self._permit(match, node, allow_real_hardware)
+            if aliased:
                 raise _ambiguous(node)
         raise DeviceNotFoundError(f"device {node} is not in the current enumeration")
 
@@ -368,6 +369,10 @@ def _refusal_for(
 
 
 _PD_ALIAS = re.compile(r"(?:physicaldrive|pd)(\d+)$")
+
+
+def _one(candidates: list[DeviceInfo]) -> DeviceInfo | None:
+    return candidates[0] if len(candidates) == 1 else None
 
 
 def _ambiguous(node: str) -> DeviceNotFoundError:

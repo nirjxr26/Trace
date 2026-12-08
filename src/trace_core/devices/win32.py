@@ -16,16 +16,19 @@ serial echo complete the control.
 
 import ctypes
 import ctypes.wintypes as wintypes
-import json
 import sys
 from dataclasses import dataclass
 from typing import Any, Final, Literal, cast
 
+import structlog
+
 from trace_core.core.clock import now_utc
 from trace_core.devices._subprocess import (
     EACCES_DETAIL,
+    TIMEOUT_SECONDS,
     HelperFailure,
     clean_text,
+    decode_json,
     enrich_fingerprint,
     non_negative_int,
     run_capped,
@@ -46,12 +49,14 @@ from trace_core.devices.domain import (
     ProtectionCheck,
     ProtectionEvidence,
     UnknownCause,
+    probe_result,
     verdict_for,
 )
 from trace_core.devices.synthetic import absent_serial, is_synthetic_serial
 
 ADAPTER_VERSION: Final[str] = "win32-v1"
 PHYSICAL_DRIVE: Final[str] = r"\\.\PhysicalDrive"
+PHYSICAL_DRIVE_NAME: Final[str] = "physicaldrive"
 
 CHECK_EXISTENCE: Final[ProbeCheck] = ProbeCheck.EXISTS
 CHECK_IS_WRITABLE: Final[ProbeCheck] = ProbeCheck.IOCTL_IS_WRITABLE
@@ -77,6 +82,9 @@ ERROR_MORE_DATA: Final[int] = 234
 WINDOWS_PATH_BUFFER: Final[int] = 512
 DOS_DEVICE_BUFFER: Final[int] = 4096
 MAX_DOS_DEVICE_BUFFER: Final[int] = 1 << 20
+GEOMETRY_BUFFER_SIZE: Final[int] = 512
+DISK_SIZE_OFFSET: Final[int] = 24
+DISK_SIZE_WIDTH: Final[int] = 8
 
 IOCTL_STORAGE_QUERY_PROPERTY: Final[int] = 0x2D1400
 IOCTL_DISK_GET_DRIVE_GEOMETRY_EX: Final[int] = 0x000700A0
@@ -84,7 +92,7 @@ IOCTL_DISK_IS_WRITABLE: Final[int] = 0x00070024
 IOCTL_STORAGE_GET_DEVICE_NUMBER: Final[int] = 0x2D1080
 
 STORAGE_PROPERTY_QUERY: Final[int] = 0
-StorageDeviceProperty: Final[int] = 0
+STORAGE_DEVICE_PROPERTY: Final[int] = 0
 PROPERTY_QUERY_SIZE: Final[int] = 64
 QUERY_BUFFER_SIZE: Final[int] = 1024
 QUERY_INPUT_SIZE: Final[int] = 12
@@ -204,13 +212,10 @@ class Win32Device:
                     "-Command",
                     "Get-CimInstance Win32_DiskDrive | Select-Object DeviceID,Model,SerialNumber,Size | ConvertTo-Json -Compress",
                 ],
-                timeout=15,
+                timeout=TIMEOUT_SECONDS,
             )
+            document = decode_json(raw, tool="powershell", cause=UnknownCause.UNKNOWN_OTHER)
         except HelperFailure:
-            return {}
-        try:
-            document = json.loads(raw.decode("utf-8", errors="replace"))
-        except ValueError:
             return {}
         rows = document if isinstance(document, list) else [document]
         enriched: dict[int, dict[str, Any]] = {}
@@ -252,22 +257,25 @@ class Win32Device:
 
     def _probe(self, index: int | None) -> tuple[tuple[ProtectionCheck, ...], UnknownCause | None]:
         if index is None:
-            return (ProtectionCheck(name=CHECK_EXISTENCE, result="False"),), UnknownCause.DEVICE_DISAPPEARED
+            return (ProtectionCheck(name=CHECK_EXISTENCE, result=probe_result(False)),), UnknownCause.DEVICE_DISAPPEARED
         boot = _boot_disk_check(index)
         handle, error = _try_open(self._node(index))
         if handle is None:
             if error == ERROR_ACCESS_DENIED:
                 return (
-                    ProtectionCheck(name=CHECK_EXISTENCE, result="True"),
+                    ProtectionCheck(name=CHECK_EXISTENCE, result=probe_result(True)),
                     boot,
                     ProtectionCheck(name=CHECK_IS_WRITABLE, result=UnknownCause.EACCES.value, detail=EACCES_DETAIL),
                 ), UnknownCause.EACCES
-            return (ProtectionCheck(name=CHECK_EXISTENCE, result="False"), boot), UnknownCause.DEVICE_DISAPPEARED
+            return (
+                ProtectionCheck(name=CHECK_EXISTENCE, result=probe_result(False)),
+                boot,
+            ), UnknownCause.DEVICE_DISAPPEARED
         try:
             checks, cause = _writable_checks(handle)
         finally:
             _close(handle)
-        return (ProtectionCheck(name=CHECK_EXISTENCE, result="True"), boot, *checks), cause
+        return (ProtectionCheck(name=CHECK_EXISTENCE, result=probe_result(True)), boot, *checks), cause
 
 
 def _denied_drive(index: int, row: dict[str, Any]) -> _Drive:
@@ -285,7 +293,7 @@ def _denied_drive(index: int, row: dict[str, Any]) -> _Drive:
 def _writable_checks(handle: int) -> tuple[tuple[ProtectionCheck, ...], UnknownCause | None]:
     outcome = _is_writable(handle)
     if isinstance(outcome, bool):
-        return (ProtectionCheck(name=CHECK_IS_WRITABLE, result=str(outcome)),), None
+        return (ProtectionCheck(name=CHECK_IS_WRITABLE, result=probe_result(outcome)),), None
     if outcome is None:
         return (ProtectionCheck(name=CHECK_IS_WRITABLE, result="unsupported"),), UnknownCause.IOCTL_FAILURE
     if outcome == ERROR_ACCESS_DENIED:
@@ -299,18 +307,19 @@ def _writable_checks(handle: int) -> tuple[tuple[ProtectionCheck, ...], UnknownC
 
 def _index_of(node: str) -> int | None:
     name = str(node).replace("/", "\\").rsplit("\\", 1)[-1]
-    if not name.lower().startswith("physicaldrive"):
+    if not name.lower().startswith(PHYSICAL_DRIVE_NAME):
         return None
-    digits = name[len("physicaldrive") :]
+    digits = name[len(PHYSICAL_DRIVE_NAME) :]
     if not digits.isdigit():
         return None
     index = int(digits)
     return index if 0 <= index < MAX_DRIVES else None
 
 
-def _windll():  # type: ignore[no-untyped-def]
-
-    return ctypes.windll.kernel32 if sys.platform == "win32" else None
+def _windll() -> Any:
+    if sys.platform != "win32":
+        return None
+    return getattr(ctypes, "windll").kernel32
 
 
 def _query_dos_devices() -> set[str]:
@@ -352,19 +361,25 @@ def _system_volume_letters() -> tuple[str, ...]:
     return tuple(letters)
 
 
-def _volume_disk_number(letter: str) -> int | None:
+def _open_node(node: str, access: int) -> tuple[int | None, int]:
     kernel = _windll()
     if kernel is None:
-        return None
-
+        return None, 0
     create_file = kernel.CreateFileW
     create_file.restype = wintypes.HANDLE
     kernel.SetLastError(0)
-    handle = create_file(ctypes.c_wchar_p(rf"\\.\{letter}"), 0, SHARE_MODE, None, OPEN_EXISTING, 0, None)
+    handle = create_file(ctypes.c_wchar_p(node), access, SHARE_MODE, None, OPEN_EXISTING, 0, None)
     if not handle or handle == INVALID_HANDLE_VALUE:
+        return None, int(kernel.GetLastError())
+    return int(handle), 0
+
+
+def _volume_disk_number(letter: str) -> int | None:
+    handle, _ = _open_node(rf"\\.\{letter}", 0)
+    if handle is None:
         return None
-    result = _device_ioctl(int(handle), IOCTL_STORAGE_GET_DEVICE_NUMBER, 0, 0, STORAGE_DEVICE_NUMBER_SIZE)
-    _close(int(handle))
+    result = _device_ioctl(handle, IOCTL_STORAGE_GET_DEVICE_NUMBER, 0, 0, STORAGE_DEVICE_NUMBER_SIZE)
+    _close(handle)
     if result is None:
         return None
     buffer, returned = result
@@ -381,9 +396,9 @@ def _boot_disk_check(index: int) -> ProtectionCheck:
     mapping = _system_volume_numbers()
     hosts = sorted(letter for letter, number in mapping.items() if number == index)
     if hosts:
-        return ProtectionCheck(name=CHECK_BOOT_DISK, result=ProbeResult.TRUE, detail=f"hosts {', '.join(hosts)}")
+        return ProtectionCheck(name=CHECK_BOOT_DISK, result=probe_result(True), detail=f"hosts {', '.join(hosts)}")
     if mapping and all(number is not None for number in mapping.values()):
-        return ProtectionCheck(name=CHECK_BOOT_DISK, result=ProbeResult.FALSE)
+        return ProtectionCheck(name=CHECK_BOOT_DISK, result=probe_result(False))
     return ProtectionCheck(name=CHECK_BOOT_DISK, result="unknown", detail="could not map the running system's volumes")
 
 
@@ -393,25 +408,7 @@ def _try_open(node: str) -> tuple[int | None, int]:
     The handle asks only for GENERIC_READ, so sharing write and delete permits nothing
     through this handle; it only stops another process's open from failing because of us.
     """
-    kernel = _windll()
-    if kernel is None:
-        return None, 0
-
-    create_file = kernel.CreateFileW
-    create_file.restype = wintypes.HANDLE
-    kernel.SetLastError(0)
-    handle = create_file(
-        ctypes.c_wchar_p(node),
-        GENERIC_READ,
-        SHARE_MODE,
-        None,
-        OPEN_EXISTING,
-        0,
-        None,
-    )
-    if not handle or handle == INVALID_HANDLE_VALUE:
-        return None, int(kernel.GetLastError())
-    return int(handle), 0
+    return _open_node(node, GENERIC_READ)
 
 
 def _close(handle: int) -> None:
@@ -427,8 +424,6 @@ def _close(handle: int) -> None:
         return
 
     if not kernel.CloseHandle(wintypes.HANDLE(handle)):
-        import structlog
-
         structlog.get_logger().warning("CloseHandle failed", handle=handle, win32_error=int(kernel.GetLastError()))
 
 
@@ -453,15 +448,15 @@ def _device_ioctl(handle: int, code: int, in_buffer: int, in_size: int, out_size
 
 
 def _geometry_size(handle: int) -> int | None:
-    result = _device_ioctl(handle, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, 0, 0, 512)
+    result = _device_ioctl(handle, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, 0, 0, GEOMETRY_BUFFER_SIZE)
     if result is None:
         return None
     buffer, _ = result
-    return int.from_bytes(buffer[24:32], "little", signed=True) or None
+    disk_size = buffer[DISK_SIZE_OFFSET : DISK_SIZE_OFFSET + DISK_SIZE_WIDTH]
+    return int.from_bytes(disk_size, "little", signed=True) or None
 
 
-def _query_text(handle: int, key: str) -> str | None:
-
+def _descriptor(handle: int) -> bytes | None:
     query = _property_query()
     if query is None:
         return None
@@ -471,12 +466,17 @@ def _query_text(handle: int, key: str) -> str | None:
     if result is None:
         return None
     buffer, returned = result
-    if returned < DESCRIPTOR_HEADER:
+    return bytes(buffer[:returned])
+
+
+def _query_text(handle: int, key: str) -> str | None:
+    raw = _descriptor(handle)
+    if raw is None or len(raw) < DESCRIPTOR_HEADER:
         return None
-    return _decode(bytes(buffer[:returned]), key)
+    return _decode(raw, key)
 
 
-def _property_query():  # type: ignore[no-untyped-def]
+def _property_query() -> Any:
     """Query buffer for StorageDeviceProperty. The buffer object itself, not its address.
 
     The address of a temporary is only valid while something holds it; the old code
@@ -487,7 +487,7 @@ def _property_query():  # type: ignore[no-untyped-def]
         return None
 
     query = ctypes.create_string_buffer(PROPERTY_QUERY_SIZE)
-    ctypes.memmove(query, bytes([0, STORAGE_PROPERTY_QUERY, StorageDeviceProperty, 0, 0, 0, 0, 0]), 8)
+    ctypes.memmove(query, bytes([0, STORAGE_PROPERTY_QUERY, STORAGE_DEVICE_PROPERTY, 0, 0, 0, 0, 0]), 8)
     return query
 
 
@@ -534,19 +534,10 @@ def _decode(raw: bytes, key: str) -> str | None:
 
 
 def _interface(handle: int) -> DeviceInterface:
-
-    query = _property_query()
-    if query is None:
+    raw = _descriptor(handle)
+    if raw is None or len(raw) < OFF_BUS_TYPE + 1:
         return DeviceInterface.UNKNOWN
-    result = _device_ioctl(
-        handle, IOCTL_STORAGE_QUERY_PROPERTY, ctypes.addressof(query), QUERY_INPUT_SIZE, QUERY_BUFFER_SIZE
-    )
-    if result is None:
-        return DeviceInterface.UNKNOWN
-    buffer, returned = result
-    if returned < OFF_BUS_TYPE + 1:
-        return DeviceInterface.UNKNOWN
-    return INTERFACE_BUS_TYPES.get(bytes(buffer[:returned])[OFF_BUS_TYPE], DeviceInterface.UNKNOWN)
+    return INTERFACE_BUS_TYPES.get(raw[OFF_BUS_TYPE], DeviceInterface.UNKNOWN)
 
 
 def _is_writable(handle: int) -> bool | int | None:

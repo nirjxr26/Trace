@@ -127,7 +127,7 @@ def update_install(
         )
         display.begin_update()
         if bypass_minimum:
-            bypass_note = minimum_bypass_note(plan.current, plan.manifest) or ""
+            bypass_note = minimum_bypass_note(plan.current, plan.manifest)
             if bypass_note:
                 console.print(f"[yellow]Override: {safe_text(bypass_note)}[/yellow]")
         _confirm_install(yes)

@@ -33,8 +33,9 @@ Serial = Annotated[str, Field(min_length=1, max_length=255)]
 Node = Annotated[str, Field(min_length=1, max_length=4096)]
 HistoryLimit = Annotated[int, Field(ge=1, le=50)]
 LinkLimit = Annotated[int, Field(ge=1, le=100)]
-ConfirmValue = Annotated[str, Field(min_length=1, max_length=64)]
-ConfirmText = Annotated[str | None, Field(max_length=64)]
+_CONFIRM_MAX = 64
+ConfirmValue = Annotated[str, Field(min_length=1, max_length=_CONFIRM_MAX)]
+ConfirmText = Annotated[str | None, Field(max_length=_CONFIRM_MAX)]
 TargetVersion = Annotated[str, Field(min_length=1, max_length=64)]
 KeyLabel = Annotated[str, Field(min_length=1, max_length=64)]
 KeyConfirm = Annotated[str, Field(min_length=1, max_length=128)]
@@ -127,7 +128,7 @@ class BundleArgs(StrictModel):
     @field_validator("filename")
     @classmethod
     def validate_filename(cls, value: str) -> str:
-        if not _FILENAME_RE.fullmatch(value) or value in {".", ".."} or value.endswith(".."):
+        if not _FILENAME_RE.fullmatch(value) or value.endswith(".."):
             raise ValueError("filename must be a simple file name without separators or traversal.")
         return value
 

@@ -6,6 +6,8 @@ from typing import Any
 
 from trace_core.core.formatting import format_bytes
 
+_GENERIC_ITEM_LIMIT = 20
+
 
 def _compact(payload: object) -> str:
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
@@ -149,6 +151,49 @@ def _verify_text(payload: dict[str, Any]) -> str:
     return f"Ledger INVALID · mismatch at {payload.get('first_mismatch_seq')} ({payload.get('mismatch_type')})"
 
 
+def _device_link_row(link: dict[str, Any]) -> str:
+    return (
+        f"  {link.get('case_number')} · {link.get('node')} · serial {link.get('serial') or '-'} · "
+        f"{_stamp(link.get('linked_at'))} by {link.get('linked_by')}"
+    )
+
+
+def _device_items_text(items: list[dict[str, Any]], payload: dict[str, Any]) -> str:
+    if not items:
+        return "No items."
+    first = items[0]
+    if "node" in first and "kind" in first:
+        lines = [f"Devices · {len(items)}"]
+        for device in items:
+            opt_in = " · real-hardware opt-in" if device.get("requires_real_hardware_opt_in") else ""
+            lines.append(
+                f"  {device.get('node')} · {device.get('kind')} · {format_bytes(device.get('size_bytes'))} · "
+                f"{device.get('model_hint') or '-'}{opt_in}"
+            )
+        return "\n".join(lines)
+    if "linked_at" in first:
+        lines = [f"Case-device links · {len(items)}"]
+        lines.extend(_device_link_row(link) for link in items)
+        return "\n".join(lines)
+    if "inspected_at" in first:
+        lines = [f"Observations · {len(items)}"]
+        for row in items:
+            lines.append(
+                f"  {row.get('node')} · {row.get('serial')} · {row.get('model')} · {_stamp(row.get('inspected_at'))}"
+            )
+        return "\n".join(lines)
+    return _generic_text(payload)
+
+
+def _observed_text(payload: dict[str, Any]) -> str:
+    lines = [f"Observed devices · {len(payload)}"]
+    for node, record in payload.items():
+        lines.append(
+            f"  {node} · {record.get('serial')} · {record.get('model')} · {format_bytes(record.get('capacity_bytes'))}"
+        )
+    return "\n".join(lines)
+
+
 def _device_text(payload: dict[str, Any]) -> str:
     if "linked_at" in payload:
         return (
@@ -158,41 +203,9 @@ def _device_text(payload: dict[str, Any]) -> str:
     if "unlinked" in payload:
         return f"{payload.get('case_number')} · {payload.get('node')} · unlinked"
     if "items" in payload:
-        items = payload.get("items") or []
-        if items and "node" in items[0] and "kind" in items[0]:
-            lines = [f"Devices · {len(items)}"]
-            for device in items:
-                opt_in = " · real-hardware opt-in" if device.get("requires_real_hardware_opt_in") else ""
-                lines.append(
-                    f"  {device.get('node')} · {device.get('kind')} · {format_bytes(device.get('size_bytes'))} · "
-                    f"{device.get('model_hint') or '-'}{opt_in}"
-                )
-            return "\n".join(lines)
-        if not items:
-            return "No items."
-        if items and "linked_at" in items[0]:
-            lines = [f"Case-device links · {len(items)}"]
-            for link in items:
-                lines.append(
-                    f"  {link.get('case_number')} · {link.get('node')} · serial {link.get('serial') or '-'} · "
-                    f"{_stamp(link.get('linked_at'))} by {link.get('linked_by')}"
-                )
-            return "\n".join(lines)
-        if items and "inspected_at" in items[0]:
-            lines = [f"Observations · {len(items)}"]
-            for row in items:
-                lines.append(
-                    f"  {row.get('node')} · {row.get('serial')} · {row.get('model')} · {_stamp(row.get('inspected_at'))}"
-                )
-            return "\n".join(lines)
-        return _generic_text(payload)
+        return _device_items_text(payload.get("items") or [], payload)
     if payload and all(isinstance(value, dict) and "serial" in value for value in payload.values()):
-        lines = [f"Observed devices · {len(payload)}"]
-        for node, record in payload.items():
-            lines.append(
-                f"  {node} · {record.get('serial')} · {record.get('model')} · {format_bytes(record.get('capacity_bytes'))}"
-            )
-        return "\n".join(lines)
+        return _observed_text(payload)
     return _generic_text(payload)
 
 
@@ -220,7 +233,7 @@ def _generic_text(payload: dict[str, Any]) -> str:
                     lines.append(f"  {child_key}: {_clip(child)}")
         elif isinstance(value, list):
             lines.append(f"{key}: {len(value)} item(s)")
-            for item in value[:20]:
+            for item in value[:_GENERIC_ITEM_LIMIT]:
                 lines.append(f"  {_clip(item)}")
         else:
             lines.append(f"{key}: {_clip(value)}")

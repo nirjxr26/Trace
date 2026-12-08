@@ -3,7 +3,7 @@ import os
 import uuid
 from contextlib import redirect_stdout
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from trace_core.audit.service import AuditService
 from trace_core.core.database.session import DatabaseSessionManager
@@ -11,6 +11,9 @@ from trace_core.core.operators import require_admin
 from trace_core.mcp.errors import ToolFailure
 
 _PASSPHRASE_MISSING = "TRACE_EXPORT_PASSPHRASE is not set on this MCP server."
+
+if TYPE_CHECKING:
+    from trace_core.audit.helpers import BundleReceipt
 
 
 def _export_root() -> Path:
@@ -24,6 +27,16 @@ def _passphrase() -> str | None:
     return os.environ.get("TRACE_EXPORT_PASSPHRASE") or None
 
 
+def _bundle_payload(receipt: "BundleReceipt") -> dict[str, Any]:
+    return {
+        "name": Path(receipt.path).name,
+        "rows": receipt.rows,
+        "size_bytes": receipt.size_bytes,
+        "sha256": receipt.sha256,
+        "sealed": receipt.sealed,
+    }
+
+
 def export_bundle(manager: DatabaseSessionManager, filename: str, encrypt: bool, overwrite: bool) -> dict[str, Any]:
     from trace_core.audit.helpers import do_export
     from trace_core.core.fs import check_contained
@@ -34,13 +47,7 @@ def export_bundle(manager: DatabaseSessionManager, filename: str, encrypt: bool,
     if encrypt and passphrase is None:
         raise ToolFailure("VALIDATION", _PASSPHRASE_MISSING)
     receipt = do_export(AuditService(manager), str(target), passphrase, force=overwrite)
-    return {
-        "name": Path(receipt.path).name,
-        "rows": receipt.rows,
-        "size_bytes": receipt.size_bytes,
-        "sha256": receipt.sha256,
-        "sealed": receipt.sealed,
-    }
+    return _bundle_payload(receipt)
 
 
 def decrypt_bundle(filename: str, overwrite: bool) -> dict[str, Any]:
@@ -54,13 +61,7 @@ def decrypt_bundle(filename: str, overwrite: bool) -> dict[str, Any]:
     if passphrase is None:
         raise ToolFailure("VALIDATION", _PASSPHRASE_MISSING)
     receipt = do_decrypt(str(source), str(destination), passphrase, force=overwrite)
-    return {
-        "name": Path(receipt.path).name,
-        "rows": receipt.rows,
-        "size_bytes": receipt.size_bytes,
-        "sha256": receipt.sha256,
-        "sealed": False,
-    }
+    return _bundle_payload(receipt)
 
 
 def keys_init(manager: DatabaseSessionManager, label: str) -> dict[str, Any]:
@@ -72,7 +73,7 @@ def keys_init(manager: DatabaseSessionManager, label: str) -> dict[str, Any]:
 
 def keys_rotate(manager: DatabaseSessionManager, label: str, confirm_key_id: str) -> dict[str, Any]:
     _require_admin(manager, "rotate signing keys")
-    from trace_core.audit.signing import active_key_id
+    from trace_core.audit.signing import active_key_id, rotate_keys
 
     if active_key_id() != confirm_key_id:
         raise ToolFailure("VALIDATION", "confirm must repeat the current active key id.")
@@ -81,8 +82,6 @@ def keys_rotate(manager: DatabaseSessionManager, label: str, confirm_key_id: str
             "INVALID_STATE",
             "HMAC-signed ledger rows exist. Rotating now would make them read as tampered.",
         )
-    from trace_core.audit.signing import rotate_keys
-
     return {"key_id": rotate_keys(label), "status": "active"}
 
 

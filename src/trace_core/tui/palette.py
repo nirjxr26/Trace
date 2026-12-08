@@ -22,81 +22,56 @@ class _PaletteRow(NamedTuple):
     value: str
 
 
-COMMANDS: list[tuple[str, str, str]] = [
-    # (command id, label, hint)
-    ("tab-cases", "Cases", "case table + dossier"),
-    ("tab-devices", "Devices", "enumeration + gate"),
-    ("tab-audit", "Audit", "ledger + verification"),
-    ("tab-settings", "Settings", "database + updates"),
-    ("tab-imaging", "Imaging", "RAW acquisition"),
-    ("case-create", "New case", "guided form"),
-    ("case-edit", "Edit case", "diff + reason"),
-    ("case-review", "Review case", "to/from under review"),
-    ("case-close", "Close case", f"seal; type number, {_CONFIRM_HINT}"),
-    ("case-archive", "Archive case", _CONFIRM_HINT),
-    ("case-purge", "Purge case", "type number, irreversible"),
-    ("case-restore", "Restore case", _CONFIRM_HINT),
-    ("case-recent", "Recent cases", "5 most updated"),
-    ("audit-export", "Export audit", "header + JSONL"),
-    ("audit-anchor", "Check anchor", "tail check"),
-    ("device-inspect", "Inspect device", "fingerprint"),
-    ("device-check", "Check device", "write-protection gate"),
-    ("device-link", "Link device", "file under case"),
-    ("device-unlink", "Unlink device", "ledger recorded"),
-    ("device-history", "Device history", "newest first"),
-    ("device-export", "Export devices", "JSONL"),
-    ("imaging-reserve", "Reserve image", "bound to case"),
-    ("imaging-acquire", "Acquire image", "fixture or resume"),
-    ("imaging-acquire-physical", "Acquire physical", "write-protection gate"),
-    ("imaging-verify", "Verify image", "whole + piece hashes"),
-    ("imaging-seal", "Seal image", "passphrase"),
-    ("imaging-unseal", "Unseal image", "decrypt + verify"),
-    ("imaging-change-case", "Choose case", "case picker"),
-    ("imaging-progress-preview", "Preview progress", "static layout"),
-    ("app-status", "Settings", "db · updates · audit"),
-]
+class _CommandSpec(NamedTuple):
+    command: str
+    label: str
+    hint: str
+    group: str
+    key: str
 
-COMMAND_META: dict[str, tuple[str, str]] = {
-    "tab-cases": ("Navigate", "1"),
-    "tab-devices": ("Navigate", "2"),
-    "tab-imaging": ("Navigate", "3"),
-    "tab-audit": ("Navigate", "4"),
-    "tab-settings": ("Navigate", "5"),
-    "case-create": ("Cases", "c"),
-    "case-edit": ("Cases", "e"),
-    "case-review": ("Cases", "w"),
-    "case-close": ("Cases", "x"),
-    "case-archive": ("Cases", "a"),
-    "case-purge": ("Cases", "p"),
-    "case-restore": ("Cases", "u"),
-    "case-recent": ("Cases", "r"),
-    "audit-export": ("Audit", "e"),
-    "audit-anchor": ("Audit", "a"),
-    "device-inspect": ("Devices", "i"),
-    "device-check": ("Devices", "c"),
-    "device-link": ("Devices", "l"),
-    "device-unlink": ("Devices", "u"),
-    "device-history": ("Devices", ""),
-    "device-export": ("Devices", ""),
-    "imaging-reserve": ("Imaging", "n"),
-    "imaging-acquire": ("Imaging", "a"),
-    "imaging-acquire-physical": ("Imaging", "p"),
-    "imaging-verify": ("Imaging", "v"),
-    "imaging-seal": ("Imaging", "s"),
-    "imaging-unseal": ("Imaging", "u"),
-    "imaging-change-case": ("Imaging", "c"),
-    "imaging-progress-preview": ("Imaging", "Ctrl+G"),
-    "app-status": ("Settings", "s"),
-}
 
-_BY_ID = {command: (label, hint) for command, label, hint in COMMANDS}
-_SHORTCUT_OVERRIDES = {"audit-export": "ctrl+x l", "audit-anchor": "ctrl+x n"}
+_COMMAND_SPECS: tuple[_CommandSpec, ...] = (
+    _CommandSpec("tab-cases", "Cases", "case table + dossier", "Navigate", "1"),
+    _CommandSpec("tab-devices", "Devices", "enumeration + gate", "Navigate", "2"),
+    _CommandSpec("tab-audit", "Audit", "ledger + verification", "Navigate", "4"),
+    _CommandSpec("tab-settings", "Settings", "database + updates", "Navigate", "5"),
+    _CommandSpec("tab-imaging", "Imaging", "RAW acquisition", "Navigate", "3"),
+    _CommandSpec("case-create", "New case", "guided form", "Cases", "c"),
+    _CommandSpec("case-edit", "Edit case", "diff + reason", "Cases", "e"),
+    _CommandSpec("case-review", "Review case", "to/from under review", "Cases", "w"),
+    _CommandSpec("case-close", "Close case", f"seal; type number, {_CONFIRM_HINT}", "Cases", "x"),
+    _CommandSpec("case-archive", "Archive case", _CONFIRM_HINT, "Cases", "a"),
+    _CommandSpec("case-purge", "Purge case", "type number, irreversible", "Cases", "p"),
+    _CommandSpec("case-restore", "Restore case", _CONFIRM_HINT, "Cases", "u"),
+    _CommandSpec("case-recent", "Recent cases", "5 most updated", "Cases", "r"),
+    _CommandSpec("audit-export", "Export audit", "header + JSONL", "Audit", "ctrl+x l"),
+    _CommandSpec("audit-anchor", "Check anchor", "tail check", "Audit", "ctrl+x n"),
+    _CommandSpec("device-inspect", "Inspect device", "fingerprint", "Devices", "i"),
+    _CommandSpec("device-check", "Check device", "write-protection gate", "Devices", "c"),
+    _CommandSpec("device-link", "Link device", "file under case", "Devices", "l"),
+    _CommandSpec("device-unlink", "Unlink device", "ledger recorded", "Devices", "u"),
+    _CommandSpec("device-history", "Device history", "newest first", "Devices", ""),
+    _CommandSpec("device-export", "Export devices", "JSONL", "Devices", ""),
+    _CommandSpec("imaging-reserve", "Reserve image", "bound to case", "Imaging", "n"),
+    _CommandSpec("imaging-acquire", "Acquire image", "fixture or resume", "Imaging", "a"),
+    _CommandSpec("imaging-acquire-physical", "Acquire physical", "write-protection gate", "Imaging", "p"),
+    _CommandSpec("imaging-verify", "Verify image", "whole + piece hashes", "Imaging", "v"),
+    _CommandSpec("imaging-seal", "Seal image", "passphrase", "Imaging", "s"),
+    _CommandSpec("imaging-unseal", "Unseal image", "decrypt + verify", "Imaging", "u"),
+    _CommandSpec("imaging-change-case", "Choose case", "case picker", "Imaging", "c"),
+    _CommandSpec("imaging-progress-preview", "Preview progress", "static layout", "Imaging", "Ctrl+G"),
+    _CommandSpec("app-status", "Settings", "db · updates · audit", "Settings", "s"),
+)
+
+COMMANDS: list[tuple[str, str, str]] = [(spec.command, spec.label, spec.hint) for spec in _COMMAND_SPECS]
+
+COMMAND_META: dict[str, tuple[str, str]] = {spec.command: (spec.group, spec.key) for spec in _COMMAND_SPECS}
+
+_BY_ID = {spec.command: (spec.label, spec.hint) for spec in _COMMAND_SPECS}
 
 
 def shortcut_label(command: str) -> str:
     key = COMMAND_META[command][1]
-    if command in _SHORTCUT_OVERRIDES:
-        return _SHORTCUT_OVERRIDES[command]
     return f"ctrl+x {key}" if len(key) == 1 else key
 
 
@@ -248,8 +223,6 @@ class KeysModal(_BaseModal, ModalScreen[None]):
 
     @staticmethod
     def _view_keys(view: type[Widget]) -> tuple[tuple[str, str], ...]:
-        from textual.binding import Binding
-
         return tuple(
             (binding.key, str(binding.description).lower())
             for binding in view.BINDINGS

@@ -7,6 +7,7 @@ silently dropped.
 """
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import Field
 
@@ -54,7 +55,7 @@ class FingerprintDto(BaseDto):
     firmware: str | None = None
     interface: DeviceInterface
     wwn: str | None = None
-    source: str
+    source: Literal["os", "smartctl", "synthetic"]
 
     @classmethod
     def from_domain(cls, fingerprint: DeviceFingerprint) -> "FingerprintDto":
@@ -120,9 +121,9 @@ class ObservationDto(BaseDto):
     model: str
     capacity_bytes: int
     firmware: str | None = None
-    interface: str
+    interface: DeviceInterface
     wwn: str | None = None
-    source: str
+    source: Literal["os", "smartctl", "synthetic"]
     inspected_at: datetime
     inspected_by: str
     verdict: WpVerdict | None = None
@@ -137,7 +138,7 @@ class ObservationDto(BaseDto):
             model=fp.model,
             capacity_bytes=fp.capacity_bytes,
             firmware=fp.firmware,
-            interface=str(fp.interface),
+            interface=fp.interface,
             wwn=fp.wwn,
             source=fp.source,
             inspected_at=stored.inspected_at,
