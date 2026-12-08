@@ -44,7 +44,10 @@ def apply_rows[T](
     for offset, item in enumerate(incoming):
         index = start + offset
         if patch:
+            unchanged = items[index] == item
             items[index] = item
+            if unchanged and index != cursor:
+                continue
         write(index, item, index == cursor)
     if not extend and items:
         table.move_cursor(row=min(cursor, len(items) - 1))

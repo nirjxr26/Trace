@@ -181,4 +181,4 @@ def verify_image_with_pieces(
 
 def relative_locator(root: Path, path: Path) -> str:
     resolved = check_contained(path, root, what="imaging artifact")
-    return resolved.relative_to(Path(root).resolve()).as_posix()
+    return resolved.relative_to(Path(root).absolute()).as_posix()

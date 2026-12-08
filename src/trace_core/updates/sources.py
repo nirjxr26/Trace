@@ -2,6 +2,7 @@ import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -72,6 +73,15 @@ class _HttpsRedirectGuard(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> Any:
         _validate_redirect(req.full_url, newurl)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+@lru_cache(maxsize=1)
+def _opener_for(builder: Callable[..., urllib.request.OpenerDirector]) -> urllib.request.OpenerDirector:
+    return builder(_HttpsRedirectGuard)
+
+
+def _opener() -> urllib.request.OpenerDirector:
+    return _opener_for(urllib.request.build_opener)
 
 
 def _validate_https_url(url: str) -> None:
@@ -189,7 +199,7 @@ def stream_artifact_to_file(
     base = base_url.rstrip("/")
     url = f"{base}/{filename}"
     _validate_https_url(url)
-    opener = urllib.request.build_opener(_HttpsRedirectGuard)
+    opener = _opener()
     request = urllib.request.Request(url, headers={"Accept": "application/octet-stream"})
 
     def _stream() -> Path:
@@ -226,7 +236,7 @@ class HttpManifestSource(ManifestSource):
         url = f"{self.base_url}/{channel}{_JSON_SUFFIX}"
         _validate_https_url(url)
 
-        opener = urllib.request.build_opener(_HttpsRedirectGuard)
+        opener = _opener()
         headers = {"Accept": "application/json"}
         if etag:
             headers["If-None-Match"] = etag

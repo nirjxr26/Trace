@@ -143,9 +143,10 @@ _CASE_COLUMN_DEFINITIONS = (
 )
 
 
-def _ensure_column(conn: Connection, table: str, column: str, ddl: str) -> None:
+def _ensure_column(conn: Connection, table: str, column: str, ddl: str, existing: set[str] | None = None) -> None:
     """Add a column via DDL when it does not exist yet. Shared by backfill paths."""
-    if column not in _column_names(conn, table):
+    columns = existing if existing is not None else _column_names(conn, table)
+    if column not in columns:
         conn.execute(text(ddl))
 
 
@@ -337,17 +338,21 @@ def _install_pg_audit_trigger(conn: Connection) -> None:
     conn.execute(text(PG_AUDIT_TRUNCATE_TRIGGER_DDL))
 
 
-def _verify_008_audit_protection(conn: Connection) -> bool:
+def _verify_008_audit_protection(conn: Connection, sqlite_triggers: dict[str, set[str]] | None = None) -> bool:
     """Confirm append-only protection exists on the current backend."""
     if conn.dialect.name == "postgresql":
         count = conn.execute(
             text("SELECT count(*) FROM pg_trigger WHERE tgrelid = 'audit_events'::regclass AND NOT tgisinternal")
         ).scalar()
         return (count or 0) >= 1
-    rows = conn.execute(
-        text("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'audit_events'")
-    ).fetchall()
-    return {"audit_events_no_update", "audit_events_no_delete"} <= {r[0] for r in rows}
+    if sqlite_triggers is None:
+        rows = conn.execute(
+            text("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'audit_events'")
+        ).fetchall()
+        names = {r[0] for r in rows}
+    else:
+        names = sqlite_triggers.get("audit_events", set())
+    return {"audit_events_no_update", "audit_events_no_delete"} <= names
 
 
 def _seed_audit_chain_state(conn: Connection) -> None:
@@ -376,7 +381,7 @@ def _install_sqlite_audit_triggers(conn: Connection) -> None:
         raise RuntimeError("sqlite append-only triggers did not install; refusing to continue")
 
 
-def _verify_chain_state_protection(conn: Connection) -> bool:
+def _verify_chain_state_protection(conn: Connection, sqlite_triggers: dict[str, set[str]] | None = None) -> bool:
     """Confirm the chain head can only move forward or be read."""
     if conn.dialect.name == "postgresql":
         rows = conn.execute(
@@ -385,10 +390,13 @@ def _verify_chain_state_protection(conn: Connection) -> bool:
         names = {r[0] for r in rows}
         expected = {"audit_chain_state_no_delete", "audit_chain_state_no_truncate", "audit_chain_state_no_rollback"}
         return expected <= names and "audit_chain_state_no_update_delete" not in names
-    rows = conn.execute(
-        text("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'audit_chain_state'")
-    ).fetchall()
-    names = {r[0] for r in rows}
+    if sqlite_triggers is None:
+        rows = conn.execute(
+            text("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'audit_chain_state'")
+        ).fetchall()
+        names = {r[0] for r in rows}
+    else:
+        names = sqlite_triggers.get("audit_chain_state", set())
     expected = {"audit_chain_state_no_delete", "audit_chain_state_no_rollback"}
     return expected <= names and "audit_chain_state_no_update_delete" not in names
 
@@ -519,7 +527,7 @@ def _column_names(conn: Connection, table: str) -> set[str]:
     return {c["name"] for c in inspect(conn).get_columns(table)}
 
 
-def ensure_migration_table(engine: Engine) -> None:
+def ensure_migration_table(engine: Engine) -> set[str]:
     """Create schema_migrations tracking table if it does not exist."""
     existing = set(get_table_names(engine))
     if existing and "schema_migrations" not in existing:
@@ -527,24 +535,31 @@ def ensure_migration_table(engine: Engine) -> None:
             "Refusing to initialize this database: it already contains tables that Trace did not "
             "create. Point TRACE_DATABASE_URL at an empty database or an existing Trace database."
         )
-    schema_migrations.create(bind=engine, checkfirst=True)
     with engine.begin() as conn:
+        if "schema_migrations" not in existing:
+            schema_migrations.create(bind=conn)
+        columns = _column_names(conn, "schema_migrations")
         _ensure_column(
-            conn, "schema_migrations", "checksum", "ALTER TABLE schema_migrations ADD COLUMN checksum VARCHAR(64)"
+            conn,
+            "schema_migrations",
+            "checksum",
+            "ALTER TABLE schema_migrations ADD COLUMN checksum VARCHAR(64)",
+            existing=columns,
         )
         _ensure_column(
             conn,
             "schema_migrations",
             "checksum_scheme",
             "ALTER TABLE schema_migrations ADD COLUMN checksum_scheme VARCHAR(32)",
+            existing=columns,
         )
+    return columns
 
 
 def get_applied_migrations(engine: Engine) -> list[dict[str, Any]]:
     """Return list of all applied migration records."""
-    ensure_migration_table(engine)
+    cols = ensure_migration_table(engine)
     with engine.connect() as conn:
-        cols = _column_names(conn, "schema_migrations")
         has_checksum = "checksum" in cols
         has_scheme = "checksum_scheme" in cols
         selected = [schema_migrations.c.version, schema_migrations.c.name, schema_migrations.c.applied_at]
@@ -566,10 +581,14 @@ def get_applied_migrations(engine: Engine) -> list[dict[str, Any]]:
         ]
 
 
+def pending_from_applied(applied: list[dict[str, Any]]) -> list[tuple[int, str]]:
+    applied_versions = {m["version"] for m in applied}
+    return [(v, name) for v, name, _ in MIGRATIONS if v not in applied_versions]
+
+
 def get_pending_migrations(engine: Engine) -> list[tuple[int, str]]:
     """Return list of migrations not yet applied to the database."""
-    applied_versions = {m["version"] for m in get_applied_migrations(engine)}
-    return [(v, name) for v, name, _ in MIGRATIONS if v not in applied_versions]
+    return pending_from_applied(get_applied_migrations(engine))
 
 
 @contextmanager
@@ -613,15 +632,27 @@ def _file_lock(path: str) -> Iterator[None]:
 
 def _reassert_audit_protection(engine: Engine) -> None:
     with engine.begin() as conn:
-        tables = set(inspect(conn).get_table_names())
-        if "audit_events" in tables and not _verify_008_audit_protection(conn):
+        if conn.dialect.name == "sqlite":
+            rows = conn.execute(
+                text("SELECT type, name, tbl_name FROM sqlite_master WHERE type IN ('table', 'trigger')")
+            ).fetchall()
+            tables = {row[1] for row in rows if row[0] == "table"}
+            found: dict[str, set[str]] = {}
+            for kind, name, table in rows:
+                if kind == "trigger":
+                    found.setdefault(table, set()).add(name)
+            triggers: dict[str, set[str]] | None = found
+        else:
+            tables = set(inspect(conn).get_table_names())
+            triggers = None
+        if "audit_events" in tables and not _verify_008_audit_protection(conn, triggers):
             _install_pg_audit_trigger(conn)
             _install_sqlite_audit_triggers(conn)
             if not _verify_008_audit_protection(conn):
                 raise RuntimeError(
                     "audit_events append-only protection is missing and could not be reinstalled; refusing to start"
                 )
-        if "audit_chain_state" in tables and not _verify_chain_state_protection(conn):
+        if "audit_chain_state" in tables and not _verify_chain_state_protection(conn, triggers):
             _install_pg_chain_state_trigger(conn)
             _install_sqlite_chain_state_triggers(conn)
             if not _verify_chain_state_protection(conn):
@@ -653,7 +684,6 @@ def _apply_one_migration(engine: Engine, version: int, name: str, action: Migrat
 def apply_migrations(engine: Engine) -> list[str]:
     """Apply all pending migrations sequentially within transaction boundaries."""
     with _migration_lock(engine):
-        ensure_migration_table(engine)
         applied_versions = {m["version"] for m in verify_migration_checksums(engine)}
         applied_names: list[str] = []
 

@@ -240,13 +240,15 @@ class Win32Device:
                 )
             return None
         try:
+            size_bytes = _geometry_size(handle)
+            descriptor = _descriptor(handle)
             return _Drive(
                 index=index,
-                size_bytes=_geometry_size(handle),
-                serial=_query_text(handle, "serial"),
-                model=_query_text(handle, "model"),
-                firmware=_query_text(handle, "firmware"),
-                interface=_interface(handle),
+                size_bytes=size_bytes,
+                serial=_query_text(descriptor, "serial"),
+                model=_query_text(descriptor, "model"),
+                firmware=_query_text(descriptor, "firmware"),
+                interface=_interface(descriptor),
             )
         finally:
             _close(handle)
@@ -333,7 +335,7 @@ def _query_dos_devices() -> set[str]:
         buffer = ctypes.create_unicode_buffer(size)
         needed = kernel.QueryDosDeviceW(None, buffer, size)
         if needed:
-            return {name for name in "".join(buffer[:needed]).split("\x00") if name}
+            return {name for name in ctypes.wstring_at(buffer, needed).split("\x00") if name}
         if kernel.GetLastError() not in (ERROR_INSUFFICIENT_BUFFER, ERROR_MORE_DATA) or size >= MAX_DOS_DEVICE_BUFFER:
             return set()
         size *= 2
@@ -351,8 +353,8 @@ def _system_volume_letters() -> tuple[str, ...]:
         return ()
 
     letters: list[str] = []
+    buffer = ctypes.create_unicode_buffer(WINDOWS_PATH_BUFFER)
     for query in (kernel.GetWindowsDirectoryW, kernel.GetSystemDirectoryW):
-        buffer = ctypes.create_unicode_buffer(WINDOWS_PATH_BUFFER)
         if not query(buffer, WINDOWS_PATH_BUFFER):
             continue
         letter = _drive_of(buffer.value)
@@ -469,8 +471,7 @@ def _descriptor(handle: int) -> bytes | None:
     return bytes(buffer[:returned])
 
 
-def _query_text(handle: int, key: str) -> str | None:
-    raw = _descriptor(handle)
+def _query_text(raw: bytes | None, key: str) -> str | None:
     if raw is None or len(raw) < DESCRIPTOR_HEADER:
         return None
     return _decode(raw, key)
@@ -533,8 +534,7 @@ def _decode(raw: bytes, key: str) -> str | None:
     return raw[start:].split(b"\x00", 1)[0].decode("utf-8", errors="ignore").strip() or None
 
 
-def _interface(handle: int) -> DeviceInterface:
-    raw = _descriptor(handle)
+def _interface(raw: bytes | None) -> DeviceInterface:
     if raw is None or len(raw) < OFF_BUS_TYPE + 1:
         return DeviceInterface.UNKNOWN
     return INTERFACE_BUS_TYPES.get(raw[OFF_BUS_TYPE], DeviceInterface.UNKNOWN)

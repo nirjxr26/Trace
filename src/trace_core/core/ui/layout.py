@@ -40,8 +40,8 @@ def get_breakpoint(width: int | None = None) -> str:
 
 def breakpoint_width(width: int | None = None) -> tuple[str, int]:
     """Return (breakpoint_name, actual_width)."""
-    bp = get_breakpoint(width)
-    return bp, _width(width)
+    resolved = _width(width)
+    return get_breakpoint(resolved), resolved
 
 
 def is_compact_height(height: int | None = None) -> bool:

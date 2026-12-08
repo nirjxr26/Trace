@@ -158,7 +158,6 @@ def _load_json_for_write(path: Path) -> dict:
 
 
 def _write_json(path: Path, data: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_lines(path, [json.dumps(data, indent=2, ensure_ascii=False) + "\n"])
 
 
@@ -177,16 +176,20 @@ def _mapping_or_none(data: dict, key: str) -> dict | None:
 
 def _add_json_entry(path: Path, key: str, name: str, entry: dict) -> None:
     data = _load_json_for_write(path)
-    _ensure_mapping(data, key)[name] = entry
+    servers = _ensure_mapping(data, key)
+    if servers.get(name) == entry:
+        return
+    servers[name] = entry
     _write_json(path, data)
 
 
 def _remove_json_entry(path: Path, key: str, name: str) -> None:
     data = _load_json_for_write(path)
     servers = _mapping_or_none(data, key)
-    if servers is not None:
-        servers.pop(name, None)
-        _write_json(path, data)
+    if servers is None or name not in servers:
+        return
+    servers.pop(name)
+    _write_json(path, data)
 
 
 def _opencode_config_path() -> Path:
@@ -285,11 +288,8 @@ def _each_json_target(done: list[str], status: str, action: Callable[[Path, str]
 
 def _register_json_hosts(done: list[str]) -> None:
     _write_host_config("claude-desktop", done, "ok", lambda: _set_desktop("trace", disabled=False))
-    _each_json_target(
-        done,
-        "ok",
-        lambda path, key: _add_json_entry(path, key, "trace", {"command": trace_exe(), "args": server_args()}),
-    )
+    entry = {"command": trace_exe(), "args": server_args()}
+    _each_json_target(done, "ok", lambda path, key: _add_json_entry(path, key, "trace", entry))
 
 
 def setup(on_progress: Callable[[str], None] | None = None) -> list[str]:

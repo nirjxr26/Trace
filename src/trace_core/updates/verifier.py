@@ -1,9 +1,9 @@
+import hashlib
 from pathlib import Path
 
-from trace_core.core.fs import sha256_file
 from trace_core.updates.errors import UpdateVerificationError
 from trace_core.updates.manifest import ManifestArtifact, ReleaseManifest
-from trace_core.updates.signing import verify_artifact_signature_file, verify_manifest_signature
+from trace_core.updates.signing import verify_artifact_signature, verify_manifest_signature
 
 
 def is_safe_filename(name: str) -> bool:
@@ -46,10 +46,11 @@ def verify_artifact_content(path: Path, artifact: ManifestArtifact) -> None:
     size = path.stat().st_size
     if size != artifact.size:
         raise UpdateVerificationError(f"size mismatch: {size} != {artifact.size}")
-    digest = sha256_file(path)
+    data = path.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
     if digest != artifact.sha256:
         raise UpdateVerificationError(f"sha256 mismatch: {digest} != {artifact.sha256}")
-    verify_artifact_signature_file(path, artifact.signature, artifact.signing_key_id)
+    verify_artifact_signature(data, artifact.signature, artifact.signing_key_id)
 
 
 def verify_named_artifact(path: Path, artifact: ManifestArtifact) -> None:

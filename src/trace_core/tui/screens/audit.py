@@ -11,7 +11,7 @@ from textual.widgets import DataTable, Input, Static
 
 from trace_core.audit.dto import AuditEventDto, AuditEventSummaryDto, AuditFilterDto
 from trace_core.audit.events import parse_details
-from trace_core.audit.renderers import action_title, subject_case_label
+from trace_core.audit.renderers import action_title, short_action_label, subject_case_label
 from trace_core.audit.service import AuditService
 from trace_core.core.database.session import DatabaseSessionManager
 from trace_core.core.ui.renderers import sanitize_terminal
@@ -21,6 +21,7 @@ from trace_core.tui.design.text import format_enum_label, kv_row, section_head
 from trace_core.tui.design.tokens import LABEL_SM
 from trace_core.tui.design.widgets import ListDetailConfig, ListDetailPane, unknown_command
 from trace_core.tui.forms import RawModal, TextInputModal
+from trace_core.tui.theme import SELECT_PREFIX, UNSELECTED_PREFIX
 from trace_core.tui.widgets import DossierScroll, TablePane
 
 if TYPE_CHECKING:
@@ -118,16 +119,15 @@ class AuditView(TablePane[AuditEventSummaryDto]):
             return
         self._exhausted = len(rows) < PAGE_ROWS
         self._capped = False
+        self._total = self._total_ledger(len(rows))
         self.fill_table(rows, [str(e.seq) for e in rows])
-        self._total = self._total_ledger()
-        self._update_header()
 
-    def _total_ledger(self) -> int:
+    def _total_ledger(self, fallback: int | None = None) -> int:
         try:
             return self._svc.count_events(self._filter())
         except Exception as exc:  # boundary: the stream still loads, but a wrong total is never silent
             self.app.notify(f"Audit total unavailable: {exc}", severity="warning")
-            return len(self._items)
+            return len(self._items) if fallback is None else fallback
 
     def _near_stream_end(self, table: DataTable) -> bool:
         at_last_row = table.cursor_row is not None and table.cursor_row >= len(self._items) - 1
@@ -170,9 +170,6 @@ class AuditView(TablePane[AuditEventSummaryDto]):
         return self._detail
 
     def row_cells(self, event: AuditEventSummaryDto, selected: bool) -> list:  # type: ignore[no-untyped-def]
-        from trace_core.audit.renderers import short_action_label
-        from trace_core.tui.theme import SELECT_PREFIX, UNSELECTED_PREFIX
-
         prefix = SELECT_PREFIX if selected else UNSELECTED_PREFIX
         return [f"{prefix}{event.seq}", short_action_label(event.action)]
 

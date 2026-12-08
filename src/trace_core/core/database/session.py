@@ -12,6 +12,14 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from trace_core.core.settings import settings
 
+_SCHEMA_READY_KEY = "trace_schema_ready"
+
+
+def _schema_head() -> int:
+    from trace_core.core.database.migrations import MIGRATIONS
+
+    return MIGRATIONS[-1][0] if MIGRATIONS else 0
+
 
 def create_db_engine(database_url: str | None = None) -> Engine:
     """Create a configured SQLAlchemy engine."""
@@ -32,7 +40,8 @@ def create_db_engine(database_url: str | None = None) -> Engine:
         def set_sqlite_pragma(dbapi_connection: Any, _connection_record: Any) -> None:
             dbapi_connection.isolation_level = "IMMEDIATE"
             cursor = dbapi_connection.cursor()
-            cursor.execute("PRAGMA journal_mode=WAL")
+            if ":memory:" not in url:
+                cursor.execute("PRAGMA journal_mode=WAL")
             cursor.execute("PRAGMA busy_timeout=30000")
             cursor.execute("PRAGMA foreign_keys=ON")
             cursor.close()
@@ -71,6 +80,7 @@ class DatabaseSessionManager:
         # Unique per manager instance: completion caches keyed by URL alone leak
         # across distinct same-URL databases (e.g. per-test :memory: DBs).
         self._instance_key = uuid.uuid4().hex[:12]
+        self._identity = f"{sanitized_db_identity(self._url)}|{self._instance_key}"
 
     @property
     def url(self) -> str:
@@ -79,7 +89,7 @@ class DatabaseSessionManager:
     @property
     def identity(self) -> str:
         """Credential-free URL plus the per-instance key. Safe as a cache key."""
-        return f"{sanitized_db_identity(self._url)}|{self._instance_key}"
+        return self._identity
 
     @property
     def engine(self) -> Engine:
@@ -113,9 +123,14 @@ class DatabaseSessionManager:
 
     def init_schema(self) -> None:
         """Create database tables and apply pending migrations."""
+        self._apply_schema()
+
+    def _apply_schema(self) -> None:
         from trace_core.core.database.migrations import apply_migrations
 
         apply_migrations(self.engine)
+        with self.engine.connect() as conn:
+            conn.info[_SCHEMA_READY_KEY] = _schema_head()
 
     def ensure_ready(self) -> None:
         from trace_core.updates.errors import UpdateInProgressError
@@ -141,11 +156,16 @@ class DatabaseSessionManager:
         # Correctness still relies on migrations._migration_lock serializing bootstraps.
         if not memory and self._ready:
             return
-        from trace_core.core.database.migrations import apply_migrations
+        head = _schema_head()
+        with self.engine.connect() as conn:
+            if conn.info.get(_SCHEMA_READY_KEY) == head:
+                from trace_core.core.database.migrations import _reassert_audit_protection
 
-        apply_migrations(self.engine)
-        if not memory:
-            self._ready = True
+                _reassert_audit_protection(self.engine)
+                self._ready = True
+                return
+        self._apply_schema()
+        self._ready = True
 
     @contextmanager
     def session(self) -> Generator[Session, None, None]:

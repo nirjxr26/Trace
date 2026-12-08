@@ -8,6 +8,12 @@ if sys.argv[1:] == ["tui"]:
     run_tui()
     raise SystemExit(0)
 
+if sys.argv[1:] in (["--version"], ["-v"]):
+    from trace_core import __version__
+
+    print(f"Trace v{__version__}")
+    raise SystemExit(0)
+
 import typer
 
 from trace_core.core.cli.catalog import feature_apps

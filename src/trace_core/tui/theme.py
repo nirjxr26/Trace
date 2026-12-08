@@ -6,7 +6,8 @@ from typing import Any
 from rich.text import Text
 from textual.theme import Theme
 
-from trace_core.core.ui.renderers import get_status_style_and_label, plural
+from trace_core.core.ui.status import get_status_style_and_label
+from trace_core.core.ui.text import plural
 from trace_core.core.ui.theme import THEME_HEX, THEME_TOKENS
 
 TRACE_THEME = Theme(

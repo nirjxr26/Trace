@@ -151,14 +151,17 @@ def apply_migrations_with_installed_code(database_url: str | None = None) -> lis
     raise UpdateError("database migration reported no applied-migration result")
 
 
-def verify_compatibility(manager: DatabaseSessionManager, schema_min: int | None, schema_target: int | None) -> None:
+def _verify_compatibility(current: int, schema_min: int | None, schema_target: int | None) -> None:
     from trace_core.updates.manifest import schema_range_declared
 
     if not schema_range_declared(schema_min, schema_target):
         raise MigrationCompatibilityError("schema_min and schema_target must both be declared or both absent")
-    current = current_schema_version(manager)
     if schema_min is not None and current < schema_min:
         raise MigrationCompatibilityError(f"schema {current} below minimum {schema_min}")
+
+
+def verify_compatibility(manager: DatabaseSessionManager, schema_min: int | None, schema_target: int | None) -> None:
+    _verify_compatibility(current_schema_version(manager), schema_min, schema_target)
 
 
 def _confine_backup_path(backup_path: str | Path) -> Path:
@@ -561,7 +564,7 @@ def _run_updater_migration_locked(request: MigrationRequest) -> MigrationResult:
         current = current_schema_version(manager)
         would_advance = request.schema_target is not None and request.schema_target > current
         backup_path = _migration_backup(request, would_advance)
-        verify_compatibility(manager, request.schema_min, request.schema_target)
+        _verify_compatibility(current, request.schema_min, request.schema_target)
         migrations_started = True
         applied = _apply_migrations(manager, request.use_installed_code)
         after = current_schema_version(manager)

@@ -3,6 +3,7 @@ import json
 import os
 import re
 import shutil
+import stat
 from collections.abc import Callable
 from functools import wraps
 from pathlib import Path
@@ -55,9 +56,10 @@ def previous_path(base: str | Path) -> Path:
 
 
 def _read_pointer(path: Path) -> str | None:
-    if not path.exists():
+    try:
+        return path.read_text(encoding="utf-8").strip() or None
+    except FileNotFoundError:
         return None
-    return path.read_text(encoding="utf-8").strip() or None
 
 
 def read_active(base: str | Path) -> str | None:
@@ -99,6 +101,8 @@ def _resume_offset(src: Path, staging_dir: Path, tmp: Path, expected_sha256: str
     if not tmp.exists():
         return 0
     prior = _read_binding(staging_dir, src.name)
+    src_size = src.stat().st_size
+    tmp_size = tmp.stat().st_size
     # Resume only when binding matches; large partials restart to bound disk use.
     if (
         prior is None
@@ -106,13 +110,13 @@ def _resume_offset(src: Path, staging_dir: Path, tmp: Path, expected_sha256: str
         or prior.get("transaction_id") != binding.get("transaction_id")
         or prior.get("release_id") != binding.get("release_id")
         or prior.get("expected_sha256") != expected_sha256
-        or prior.get("expected_size") != src.stat().st_size
-        or tmp.stat().st_size > MAX_PARTIAL_RESUME_BYTES
+        or prior.get("expected_size") != src_size
+        or tmp_size > MAX_PARTIAL_RESUME_BYTES
     ):
         tmp.unlink(missing_ok=True)
         _binding_path(staging_dir, src.name).unlink(missing_ok=True)
         return 0
-    return tmp.stat().st_size
+    return tmp_size
 
 
 def _hash_prefix(path: Path, digest: "hashlib._Hash") -> None:
@@ -233,13 +237,11 @@ def _prune_staging(staging: Path, cutoff: float) -> None:
     except OSError:
         return
     for child in children:
-        if not child.is_dir():
-            continue
         try:
-            expired = child.stat().st_mtime < cutoff
+            info = child.stat()
         except OSError:
             continue
-        if expired:
+        if stat.S_ISDIR(info.st_mode) and info.st_mtime < cutoff:
             shutil.rmtree(child, ignore_errors=True)
 
 
@@ -247,10 +249,12 @@ def _prune_backups(backups: Path, keep_backups: int) -> None:
     if not backups.is_dir():
         return
     try:
-        files = sorted([p for p in backups.iterdir() if p.is_file()], key=lambda p: p.stat().st_mtime, reverse=True)
+        with os.scandir(backups) as entries:
+            dated = [(entry.stat().st_mtime, Path(entry.path)) for entry in entries if entry.is_file()]
     except OSError:
         return
-    for stale in files[keep_backups:]:
+    dated.sort(key=lambda item: item[0], reverse=True)
+    for _, stale in dated[keep_backups:]:
         try:
             stale.unlink(missing_ok=True)
         except OSError:
@@ -266,7 +270,7 @@ def prune_retention(base: str | Path, keep_backups: int = RETENTION_BACKUPS) -> 
 def read_release_meta(base: str | Path, version: str) -> dict | None:
     if not isinstance(version, str) or not _VERSION_DIR_RE.fullmatch(version):
         return None
-    root = releases_root(base)
+    root = Path(base) / "releases"
     return read_json_record(root / version / "release.json", root=root)
 
 

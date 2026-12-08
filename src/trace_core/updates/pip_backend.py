@@ -57,9 +57,13 @@ def venv_python() -> Path | None:
     return exe
 
 
+def _layout_for(artifact_path: str | Path, python: Path | None) -> bool:
+    return Path(artifact_path).suffix == ".whl" and python is not None
+
+
 def pip_layout_for(artifact_path: str | Path) -> bool:
     """True when the staged artifact upgrades via pip: a wheel inside a venv."""
-    return Path(artifact_path).suffix == ".whl" and venv_python() is not None
+    return _layout_for(artifact_path, venv_python())
 
 
 @dataclass(frozen=True)
@@ -121,9 +125,12 @@ def pip_health(manifest: ReleaseManifest, staged: Path | None) -> bool:
     A flipped pointer over stale code is a lying update, so a version mismatch
     here must fail the health gate in the lifecycle.
     """
-    if staged is None or not pip_layout_for(staged):
+    if staged is None:
         return True
-    return pip_installed_version() == manifest.version
+    python = venv_python()
+    if not _layout_for(staged, python):
+        return True
+    return pip_installed_version(python) == manifest.version
 
 
 def restore_release(base: str | Path, version: str) -> bool:

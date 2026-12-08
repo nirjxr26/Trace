@@ -42,7 +42,7 @@ def test_settings_construction_does_not_touch_storage() -> None:
 
 def test_settings_storage_error_logging() -> None:
     """Verify ensure_storage logs a warning on OSError rather than crashing."""
-    with patch("pathlib.Path.mkdir", side_effect=OSError("Permission denied")):
+    with patch("trace_core.core.fs.ensure_dir", side_effect=OSError("Permission denied")):
         with patch("trace_core.core.settings.logger.warning") as mock_warning:
             Settings().ensure_storage()
             storage_warnings = [call for call in mock_warning.call_args_list if "storage" in str(call)]

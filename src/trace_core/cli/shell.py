@@ -57,22 +57,21 @@ HELP_GRID_SYNTAX_WIDTH = 36
 HELP_GRID_ALIAS_WIDTH = 16
 
 
-def _print_help_row(syntax: str, alias: str, desc: str) -> None:
-    """Print one manual row shared by feature and console listings. Stacked on XS."""
-    from trace_core.core.ui.renderers import breakpoint_width, fit_text
+def _help_row_lines(syntax: str, alias: str, desc: str, bp: str, term_w: int) -> list[str]:
+    """One manual row shared by feature and console listings. Stacked on XS."""
+    from trace_core.core.ui.renderers import fit_text
 
-    bp, term_w = breakpoint_width()
     alias_str = f"({alias})" if alias else ""
     if bp == "XS":
-        console.print(f"    [{THEME_TOKENS['value']}]{fit_text(syntax, max(20, term_w - 6))}[/{THEME_TOKENS['value']}]")
+        lines = [f"    [{THEME_TOKENS['value']}]{fit_text(syntax, max(20, term_w - 6))}[/{THEME_TOKENS['value']}]"]
         if alias_str:
-            console.print(f"    [{THEME_TOKENS['muted']}]{alias_str}[/{THEME_TOKENS['muted']}]")
-        console.print(f"    [{THEME_TOKENS['label']}]{fit_text(desc, max(20, term_w - 6))}[/{THEME_TOKENS['label']}]")
-        return
+            lines.append(f"    [{THEME_TOKENS['muted']}]{alias_str}[/{THEME_TOKENS['muted']}]")
+        lines.append(f"    [{THEME_TOKENS['label']}]{fit_text(desc, max(20, term_w - 6))}[/{THEME_TOKENS['label']}]")
+        return lines
     syntax_shown = fit_text(syntax, HELP_GRID_SYNTAX_WIDTH)
-    console.print(
+    return [
         f"    [{THEME_TOKENS['value']}]{syntax_shown:<{HELP_GRID_SYNTAX_WIDTH}}[/{THEME_TOKENS['value']}] [{THEME_TOKENS['muted']}]{alias_str:<{HELP_GRID_ALIAS_WIDTH}}[/{THEME_TOKENS['muted']}] [{THEME_TOKENS['label']}]{desc}[/{THEME_TOKENS['label']}]"
-    )
+    ]
 
 
 CONSOLE_HELP_ENTRIES: tuple[tuple[str, str, str], ...] = (
@@ -346,23 +345,25 @@ class InteractiveShell:
 
     def show_help(self) -> None:
         """Render clean 3-tier grouped command listing."""
-        console.print("")
-        console.print(Text("  Trace Command Manual\n", style=THEME_TOKENS["title"]))
+        from rich.console import Group
+
+        bp, term_w = breakpoint_width()
+        lines: list[Any] = ["", Text("  Trace Command Manual\n", style=THEME_TOKENS["title"])]
 
         # Registered feature commands
         for handler in self.registry.all_handlers():
             entries = handler.get_help_entries()
             if entries:
-                console.print(Text(f"  {handler.command_name.capitalize()}", style=THEME_TOKENS["accent"]))
+                lines.append(Text(f"  {handler.command_name.capitalize()}", style=THEME_TOKENS["accent"]))
                 for syntax, alias, desc in entries:
-                    _print_help_row(syntax, alias, desc)
-                console.print("")
+                    lines.extend(_help_row_lines(syntax, alias, desc, bp, term_w))
+                lines.append("")
 
         # Global session commands
-        console.print(Text("  Console", style=THEME_TOKENS["accent"]))
+        lines.append(Text("  Console", style=THEME_TOKENS["accent"]))
         for syntax, alias, desc in CONSOLE_HELP_ENTRIES:
-            _print_help_row(syntax, alias, desc)
-        console.print("")
+            lines.extend(_help_row_lines(syntax, alias, desc, bp, term_w))
+        lines.append("")
         try:
             from trace_core.updates.checker import peek_cached_update
 
@@ -370,13 +371,14 @@ class InteractiveShell:
         except Exception:
             pending = None
         if pending:
-            console.print(
+            lines.append(
                 Text(
                     f"  ↑ Update {pending['target']} available. Run `trace update install`.",
                     style=THEME_TOKENS["warning"],
                 )
             )
-            console.print("")
+            lines.append("")
+        console.print(Group(*lines))
 
     def show_status(self) -> None:
         """Display frameless system and connection diagnostics."""

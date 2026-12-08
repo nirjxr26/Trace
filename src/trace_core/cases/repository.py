@@ -31,6 +31,7 @@ class CaseRepository(Protocol):
     def create(self, entity: Case) -> Case: ...
     def get_by_id(self, entity_id: uuid.UUID) -> Case | None: ...
     def get_by_number(self, number: str) -> Case | None: ...
+    def number_exists(self, number: str) -> bool: ...
     def resolve(self, identifier: str) -> Case | None: ...
     def list_cases(self, filters: CaseFilterDto | None = None) -> list[Case]: ...
     def count_cases(self, filters: CaseFilterDto | None = None) -> int: ...
@@ -118,6 +119,10 @@ class SqlAlchemyCaseRepository(SqlAlchemyBaseRepository[CaseModel, Case, uuid.UU
         """Check the tombstone without hydrating. Single source for create/allocator guards."""
         return self.session.get(PurgedNumberModel, normalize_number(number)) is not None
 
+    def number_exists(self, number: str) -> bool:
+        stmt = select(CaseModel.id).where(CaseModel.number == normalize_number(number)).limit(1)
+        return self.session.scalar(stmt) is not None
+
     def record_purge(self, number: str) -> None:
         """Tombstone a purged number in the same transaction. Never re-register."""
         self.session.add(PurgedNumberModel(number=normalize_number(number)))
@@ -129,10 +134,11 @@ class SqlAlchemyCaseRepository(SqlAlchemyBaseRepository[CaseModel, Case, uuid.UU
         if parsed is None:
             return
         year, _, sequence = parsed
-        row = self.session.scalar(select(CaseSequenceModel).where(CaseSequenceModel.year == year))
-        if row is not None and sequence > row.last_sequence:
-            row.last_sequence = sequence
-            self.session.flush()
+        self.session.execute(
+            update(CaseSequenceModel)
+            .where(CaseSequenceModel.year == year, CaseSequenceModel.last_sequence < sequence)
+            .values(last_sequence=sequence)
+        )
 
     def resolve(self, identifier: str) -> Case | None:
         """Dual-key lookup: resolve by UUID or by canonical case number."""
@@ -244,7 +250,6 @@ class SqlAlchemyCaseRepository(SqlAlchemyBaseRepository[CaseModel, Case, uuid.UU
 
         purged_number = str(model.number)
         self.session.delete(model)
-        self.session.flush()
         self.record_purge(purged_number)
         return True
 
@@ -319,6 +324,6 @@ class SqlAlchemyCaseRepository(SqlAlchemyBaseRepository[CaseModel, Case, uuid.UU
             self.session.flush()
             candidate = format_case_number(current_year, "CR", seq_record.last_sequence)
             # Candidate must be unused and not tombstoned.
-            if self.get_by_number(candidate) is None and not self.is_purged(candidate):
+            if not self.number_exists(candidate) and not self.is_purged(candidate):
                 return candidate
         raise ValueError(f"Case sequence exhausted for year {current_year} (check for manual number crowding).")

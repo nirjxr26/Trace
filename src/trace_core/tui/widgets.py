@@ -20,12 +20,10 @@ from textual.events import Resize
 from textual.timer import Timer
 from textual.widget import Widget
 from textual.widgets import DataTable, Input, Static, TabbedContent
-from thothspinner import MessageComponent, SpinnerComponent
 
 from trace_core.core.ui.theme import THEME_HEX, THEME_TOKENS
 from trace_core.tui.table_rows import apply_rows, write_row
 from trace_core.tui.theme import table_head_text
-from trace_core.updates.renderers import SHIMMER_HIGHLIGHT, SHIMMER_SPEED, SHIMMER_WIDTH
 
 
 class SearchDebounce:
@@ -62,7 +60,7 @@ class DossierScroll(VerticalScroll):
     """Scrollable dossier pane with live-width muted dividers. Single source."""
 
     def rule_width(self) -> int:
-        from trace_core.core.ui.renderers import rule_width
+        from trace_core.core.ui.layout import rule_width
 
         try:
             width = self.scrollable_content_region.width
@@ -76,8 +74,8 @@ class DossierScroll(VerticalScroll):
 
 
 def active_tab(view: Widget) -> str | None:
-    tabs = list(view.app.query(TabbedContent))
-    return tabs[0].active if tabs else None
+    tabs = next(iter(view.app.query(TabbedContent)), None)
+    return tabs.active if tabs is not None else None
 
 
 def mount_header_table(view: Widget, table_id: str, header_id: str, columns: Sequence[tuple[str, int]]) -> DataTable:
@@ -132,7 +130,10 @@ def selected_item[T](table: DataTable, items: Sequence[T]) -> T | None:
 
 
 def matches_query(query: str, *values: str | None) -> bool:
-    return any(query in (value or "").lower() for value in values)
+    for value in values:
+        if value and query in value.lower():
+            return True
+    return False
 
 
 class PagedTable(DataTable):
@@ -190,6 +191,10 @@ class ThothSpinner(Static):
     """
 
     def __init__(self, text: str = "", *, interval: float = 0.08, id: str | None = None) -> None:
+        from thothspinner import MessageComponent, SpinnerComponent
+
+        from trace_core.updates.renderers import SHIMMER_HIGHLIGHT, SHIMMER_SPEED, SHIMMER_WIDTH
+
         super().__init__(id=id)
         self._tick_timer: Timer | None = None
         self._interval = interval
@@ -241,6 +246,9 @@ class TablePane[T](Vertical):
         self._keys: list[str] = []
         self._search = SearchDebounce(self)
         self._last_cursor: int | None = None
+        self._table_widget: DataTable | None = None
+        self._header_widget: Static | None = None
+        self._header_count: int | None = None
 
     def row_cells(self, item: T, selected: bool) -> Sequence[Any]:
         raise NotImplementedError
@@ -249,7 +257,9 @@ class TablePane[T](Vertical):
         raise NotImplementedError
 
     def _table(self) -> DataTable:
-        return self.query_one(f"#{self.TABLE_ID}", DataTable)
+        if self._table_widget is None:
+            self._table_widget = self.query_one(f"#{self.TABLE_ID}", DataTable)
+        return self._table_widget
 
     def on_mount(self) -> None:
         mount_header_table(self, self.TABLE_ID, self.HEADER_ID, self.COLUMNS)
@@ -285,7 +295,13 @@ class TablePane[T](Vertical):
     def _update_header(self) -> None:
         from trace_core.tui.theme import header_with_count
 
-        self.query_one(f"#{self.HEADER_ID}", Static).update(header_with_count(self.COLUMNS, self.displayed_count()))
+        count = self.displayed_count()
+        if count == self._header_count:
+            return
+        self._header_count = count
+        if self._header_widget is None:
+            self._header_widget = self.query_one(f"#{self.HEADER_ID}", Static)
+        self._header_widget.update(header_with_count(self.COLUMNS, count))
 
     def fill_table(self, rows: Sequence[T], keys: Sequence[str]) -> None:
         """Replace the table body and restore the cursor onto the same row index.

@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from trace_core.audit.domain import AUDIT_LEDGER_NOT_INITIALIZED_MESSAGE, AuditAction
 from trace_core.audit.dto import AuditEventDto, AuditEventSummaryDto, AuditFilterDto, VerifyResultDto
@@ -152,7 +152,26 @@ class AuditService(BaseService):
 
     def verify(self, on_progress=None) -> VerifyResultDto:  # type: ignore[no-untyped-def]
         with _ledger_session(self.session_manager) as session:
-            stmt = select(AuditEventModel).order_by(AuditEventModel.seq.asc())
+            stmt = (
+                select(AuditEventModel)
+                .options(
+                    load_only(
+                        AuditEventModel.seq,
+                        AuditEventModel.ts,
+                        AuditEventModel.action,
+                        AuditEventModel.actor,
+                        AuditEventModel.subject_case_number,
+                        AuditEventModel.subject_device_serial,
+                        AuditEventModel.payload_json,
+                        AuditEventModel.payload_hash,
+                        AuditEventModel.prev_chain,
+                        AuditEventModel.chain_hash,
+                        AuditEventModel.key_id,
+                        AuditEventModel.signature,
+                    )
+                )
+                .order_by(AuditEventModel.seq.asc())
+            )
             from trace_core.audit.helpers import bind_head_to_tail
             from trace_core.audit.verifier import verify_rows
 

@@ -29,6 +29,17 @@ def _format_table_cells(row: list[Any]) -> list[Any]:
     return [cell if isinstance(cell, Text) else str(cell) for cell in row]
 
 
+_HEADER_BOXES: dict[str, box.Box] = {}
+
+
+def _header_box(rule_char: str) -> box.Box:
+    cached = _HEADER_BOXES.get(rule_char)
+    if cached is None:
+        cached = box.Box(f"    \n    \n{rule_char * 4}\n    \n    \n    \n    \n    \n")
+        _HEADER_BOXES[rule_char] = cached
+    return cached
+
+
 def render_minimalist_table(
     title: str,
     columns: list[tuple[str, dict[str, Any]]],
@@ -60,8 +71,7 @@ def render_minimalist_table(
         Text(count_label, style=THEME_TOKENS["muted"]),
     )
 
-    rule_char = get_rule_char()
-    header_box = box.Box(f"    \n    \n{rule_char * 4}\n    \n    \n    \n    \n    \n")
+    header_box = _header_box(get_rule_char())
 
     table_kwargs: dict[str, Any] = {
         "box": header_box,

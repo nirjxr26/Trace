@@ -151,6 +151,13 @@ class ImagingProgressModal(_BaseModal):
         self._started = monotonic()
         self._preview_target = 4_992_899_481
         self._preview_total = 8_053_063_680
+        self._note_widget: Static
+        self._bytes_widget: Static
+        self._bar_widget: SegmentedProgress
+        self._status_widget: Static
+        self._elapsed_widget: Static
+        self._speed_widget: Static
+        self._bad_widget: Static
 
     def compose(self) -> ComposeResult:
         with ModalFrame(widget_id="progress-box", elevated=True):
@@ -182,7 +189,14 @@ class ImagingProgressModal(_BaseModal):
                 yield Static("", id="progress-note")
 
     def on_mount(self) -> None:
-        self.query_one("#progress-note", Static).display = False
+        self._note_widget = self.query_one("#progress-note", Static)
+        self._bytes_widget = self.query_one("#progress-bytes", Static)
+        self._bar_widget = self.query_one("#progress-bar", SegmentedProgress)
+        self._status_widget = self.query_one("#progress-status", Static)
+        self._elapsed_widget = self.query_one("#progress-elapsed", Static)
+        self._speed_widget = self.query_one("#progress-speed", Static)
+        self._bad_widget = self.query_one("#progress-bad", Static)
+        self._note_widget.display = False
         self.update_progress(0, self._preview_total if self._preview else 1)
         if self._preview:
             self._timer = self.set_interval(0.02, self._preview_tick)
@@ -203,9 +217,8 @@ class ImagingProgressModal(_BaseModal):
     def set_stage(self, stage: str, note: str = "") -> None:
         self._stage = stage if stage in _STAGES else "acquiring"
         self._note = note
-        note_widget = self.query_one("#progress-note", Static)
-        note_widget.update(note)
-        note_widget.display = bool(note)
+        self._note_widget.update(note)
+        self._note_widget.display = bool(note)
         self.update_progress(self._done, self._total)
 
     def update_progress(self, done: int, total: int) -> None:
@@ -227,14 +240,13 @@ class ImagingProgressModal(_BaseModal):
         stage = _STAGES.get(self._stage, _STAGES["acquiring"])
         status = stage.status.format(percent=percent) if stage.status else f"{percent}% | ETA: {eta}s"
         color = stage.tone
-        self.query_one("#progress-bytes", Static).update(f"{format_bytes(done)} / {format_bytes(total)}")
-        self.query_one("#progress-bar", SegmentedProgress).set_progress(done / total if total else 0.0, color)
-        status_widget = self.query_one("#progress-status", Static)
-        status_widget.update(status)
-        status_widget.styles.color = color
-        self.query_one("#progress-elapsed", Static).update(f"{elapsed // 60:02d}:{elapsed % 60:02d}")
-        self.query_one("#progress-speed", Static).update(speed)
-        self.query_one("#progress-bad", Static).update(bad)
+        self._bytes_widget.update(f"{format_bytes(done)} / {format_bytes(total)}")
+        self._bar_widget.set_progress(done / total if total else 0.0, color)
+        self._status_widget.update(status)
+        self._status_widget.styles.color = color
+        self._elapsed_widget.update(f"{elapsed // 60:02d}:{elapsed % 60:02d}")
+        self._speed_widget.update(speed)
+        self._bad_widget.update(bad)
 
 
 class _Verdicts(NamedTuple):
@@ -355,6 +367,7 @@ class ImagingView(TablePane[ImagingOperation]):
         self._advanced = False
         self._manifest_error_id: UUID | None = None
         self._dossier_manifest: dict[str, object] = {}
+        self._manifest_cache: dict[UUID, dict[str, object]] = {}
 
     @property
     def _service(self) -> ImagingService:
@@ -403,6 +416,7 @@ class ImagingView(TablePane[ImagingOperation]):
         return len(self._items)
 
     def refresh_data(self) -> None:
+        self._manifest_cache.clear()
         try:
             operations = (
                 self._service.list_for_case(self._case_number) if self._case_number else self._service.list_recent()
@@ -869,6 +883,9 @@ class ImagingView(TablePane[ImagingOperation]):
         self._advanced_diagnostics(body, operation, manifest)
 
     def _manifest_for_render(self, operation: ImagingOperation) -> dict[str, object]:
+        cached = self._manifest_cache.get(operation.id)
+        if cached is not None:
+            return cached
         try:
             manifest = self._service.manifest_for(operation.id)
         except Exception as exc:
@@ -877,6 +894,7 @@ class ImagingView(TablePane[ImagingOperation]):
                 self.app.notify(f"Manifest unavailable: {exc}", severity="error")
             return {}
         self._manifest_error_id = None
+        self._manifest_cache[operation.id] = manifest
         return manifest
 
     def action_change_case(self) -> None:

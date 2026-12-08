@@ -43,12 +43,10 @@ _BADGE_PADDING = 4
 
 def render_status_badge_panel(status: Any, is_deleted: bool = False) -> Panel:
     """Reusable rounded status pill panel for dossier headers."""
-    badge = format_status_badge(status, is_deleted)
-    _, _, border = get_status_style_and_label(status, is_deleted)
-    label = badge.plain.strip().strip("[]")
+    label, style, border = get_status_style_and_label(status, is_deleted)
     width = max(_BADGE_MIN_WIDTH, len(label) + _BADGE_PADDING)
     return Panel(
-        Text(f" {label} ", style=badge.style, justify="center"),
+        Text(f" {label} ", style=style, justify="center"),
         box=box.ROUNDED,
         border_style=border,
         padding=(0, 0),

@@ -1,5 +1,5 @@
 import hashlib
-from collections.abc import Callable, Iterator
+from collections.abc import Buffer, Callable, Iterator
 from typing import BinaryIO, Protocol
 
 from trace_core.imaging.domain import ImagingBadRegion, ImagingInterruptedError, ImagingSourceReadError
@@ -16,7 +16,7 @@ class RawSource(Protocol):
 
 
 class HashLike(Protocol):
-    def update(self, data: bytes) -> None: ...
+    def update(self, data: Buffer) -> None: ...
 
     def hexdigest(self) -> str: ...
 
@@ -68,12 +68,13 @@ def _next_chunk(
 
 
 def _write_chunk(chunk: bytes, destination: BinaryIO, digest: HashLike) -> int:
+    view = memoryview(chunk)
     written_total = 0
-    while written_total < len(chunk):
-        written = destination.write(chunk[written_total:])
-        if written is None or written <= 0 or written > len(chunk) - written_total:
+    while written_total < len(view):
+        written = destination.write(view[written_total:])
+        if written is None or written <= 0 or written > len(view) - written_total:
             raise OSError("Destination did not accept the requested bytes.")
-        digest.update(chunk[written_total : written_total + written])
+        digest.update(view[written_total : written_total + written])
         written_total += written
     return written_total
 
@@ -128,11 +129,11 @@ def _chunks(stream: BinaryIO, size: int) -> Iterator[bytes]:
         yield chunk
 
 
-def hash_stream(stream: BinaryIO) -> str:
-    digest = hashlib.sha256()
+def hash_stream(stream: BinaryIO, digest: HashLike | None = None) -> str:
+    hasher = digest if digest is not None else hashlib.sha256()
     for chunk in _chunks(stream, CHUNK_SIZE):
-        digest.update(chunk)
-    return digest.hexdigest()
+        hasher.update(chunk)
+    return hasher.hexdigest()
 
 
 def verify_raw_with_pieces(

@@ -458,6 +458,7 @@ class CasePicker(_BaseModal):
         self._load = load
         self._title = title
         self._rows: list[tuple[str, str]] = []
+        self._rendered_rows: list[tuple[str, str]] | None = None
         self._pending = ""
         self._search = SearchDebounce(self)
 
@@ -482,10 +483,15 @@ class CasePicker(_BaseModal):
             self._rows = self._load(term.strip())
         except Exception as exc:  # boundary: a failed lookup must not kill the modal
             self._rows = []
+            self._rendered_rows = None
             self.query_one(CASE_PICK_LIST_SELECTOR, ListView).clear()
             self.query_one("#case-pick-empty", Static).update(f"  {exc}")
             return
         listing = self.query_one(CASE_PICK_LIST_SELECTOR, ListView)
+        if self._rows == self._rendered_rows:
+            listing.index = 0 if self._rows else None
+            return
+        self._rendered_rows = list(self._rows)
         listing.clear()
         for number, title in self._rows:
             listing.append(ListItem(Label(f"{number:<22}{title}".rstrip())))

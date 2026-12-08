@@ -6,11 +6,12 @@ in Subpart 5 has one testable home in the service.
 """
 
 import uuid
+from collections.abc import Collection, Sequence
 from typing import Literal, Protocol, cast
 from uuid import UUID
 
-from sqlalchemy import Select, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import Select, delete, select
+from sqlalchemy.orm import Session, aliased, load_only
 
 from trace_core.core.canonical import canonical_json
 from trace_core.core.database.repository import SqlAlchemyBaseRepository
@@ -55,7 +56,7 @@ class DeviceRepository(Protocol):
         """Every case a device is filed under. Works before any inspection exists."""
         ...
 
-    def observed_devices(self) -> dict[str, ObservedDevice]:
+    def observed_devices(self, nodes: Collection[str] | None = None) -> dict[str, ObservedDevice]:
         """What the newest observation recorded per node. Lets `device list` name a
         serial to `device history` and a dossier describe a device, neither of which
         should require the device to be attached now."""
@@ -136,27 +137,40 @@ class SqlAlchemyDeviceRepository(
             )
         )
 
-    def _observations(self, serial: str, limit: int) -> Select[tuple[DeviceFingerprintModel]]:
+    def _observations(self, serial: str, limit: int, *, full: bool = True) -> Select[tuple[DeviceFingerprintModel]]:
         """Newest-first rows for one identity. Single source for latest and history reads."""
-        return (
+        stmt = (
             select(DeviceFingerprintModel)
             .where(DeviceFingerprintModel.serial.in_(synthetic_serial_variants(serial)))
             .order_by(DeviceFingerprintModel.inspected_at.desc())
             .limit(max(limit, 0))
         )
+        if not full:
+            stmt = stmt.options(
+                load_only(
+                    DeviceFingerprintModel.serial,
+                    DeviceFingerprintModel.model,
+                    DeviceFingerprintModel.capacity_bytes,
+                    DeviceFingerprintModel.firmware,
+                    DeviceFingerprintModel.interface,
+                    DeviceFingerprintModel.wwn,
+                    DeviceFingerprintModel.source,
+                )
+            )
+        return stmt
 
-    def _newest(self, serial: str) -> DeviceFingerprintModel | None:
-        return self.session.scalars(self._observations(serial, 1)).first()
+    def _newest(self, serial: str, *, full: bool = True) -> DeviceFingerprintModel | None:
+        return self.session.scalars(self._observations(serial, 1, full=full)).first()
 
-    def _history(self, serial: str, limit: int) -> list[DeviceFingerprintModel]:
-        return list(self.session.scalars(self._observations(serial, limit)).all())
+    def _history(self, serial: str, limit: int, *, full: bool = True) -> Sequence[DeviceFingerprintModel]:
+        return self.session.scalars(self._observations(serial, limit, full=full)).all()
 
     def latest_for(self, serial: str) -> DeviceFingerprint | None:
-        row = self._newest(serial)
+        row = self._newest(serial, full=False)
         return None if row is None else self._to_domain(row)
 
     def history_for(self, serial: str, limit: int = 10) -> list[DeviceFingerprint]:
-        return [self._to_domain(row) for row in self._history(serial, limit)]
+        return [self._to_domain(row) for row in self._history(serial, limit, full=False)]
 
     def latest_observation(self, serial: str) -> StoredObservation | None:
         row = self._newest(serial)
@@ -182,23 +196,30 @@ class SqlAlchemyDeviceRepository(
         stmt = select(CaseDeviceModel).where(CaseDeviceModel.node == node).order_by(CaseDeviceModel.case_number)
         return [_to_link(row) for row in self.session.scalars(stmt).all()]
 
-    def observed_devices(self) -> dict[str, ObservedDevice]:
-        ranked = select(
-            DeviceFingerprintModel.node,
-            DeviceFingerprintModel.serial,
-            DeviceFingerprintModel.model,
-            DeviceFingerprintModel.capacity_bytes,
-            func.row_number()
-            .over(
-                partition_by=DeviceFingerprintModel.node,
-                order_by=(DeviceFingerprintModel.inspected_at.desc(), DeviceFingerprintModel.id.asc()),
-            )
-            .label("rank"),
-        ).subquery()
+    def observed_devices(self, nodes: Collection[str] | None = None) -> dict[str, ObservedDevice]:
+        latest = aliased(DeviceFingerprintModel)
+        node_query = select(DeviceFingerprintModel.node)
+        if nodes is not None:
+            node_query = node_query.where(DeviceFingerprintModel.node.in_(nodes))
+        distinct_nodes = node_query.distinct().subquery()
+        newest_id = (
+            select(latest.id)
+            .where(latest.node == distinct_nodes.c.node)
+            .order_by(latest.inspected_at.desc(), latest.id.asc())
+            .limit(1)
+            .correlate(distinct_nodes)
+            .scalar_subquery()
+        )
         stmt = (
-            select(ranked.c.node, ranked.c.serial, ranked.c.model, ranked.c.capacity_bytes)
-            .where(ranked.c.rank == 1)
-            .order_by(ranked.c.node)
+            select(
+                DeviceFingerprintModel.node,
+                DeviceFingerprintModel.serial,
+                DeviceFingerprintModel.model,
+                DeviceFingerprintModel.capacity_bytes,
+            )
+            .join(distinct_nodes, DeviceFingerprintModel.node == distinct_nodes.c.node)
+            .where(DeviceFingerprintModel.id == newest_id)
+            .order_by(DeviceFingerprintModel.node)
         )
         return {
             node: ObservedDevice(serial, model, capacity_bytes)
@@ -219,12 +240,10 @@ class SqlAlchemyDeviceRepository(
         )
 
     def remove_link(self, case_number: str, node: str) -> bool:
-        stmt = select(CaseDeviceModel).where(CaseDeviceModel.case_number == case_number, CaseDeviceModel.node == node)
-        row = self.session.scalars(stmt).first()
-        if row is None:
-            return False
-        self.session.delete(row)
-        return True
+        result = self.session.execute(
+            delete(CaseDeviceModel).where(CaseDeviceModel.case_number == case_number, CaseDeviceModel.node == node)
+        )
+        return bool(getattr(result, "rowcount", 0))
 
 
 def _to_link(row: CaseDeviceModel) -> CaseDeviceLink:

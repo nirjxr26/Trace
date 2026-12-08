@@ -1,5 +1,6 @@
 """Reusable completion core: ranking, preview, fuzzy, cache, limit 8, no SQLAlchemy."""
 
+import heapq
 from collections.abc import Callable, Iterable
 from typing import Any
 
@@ -65,8 +66,8 @@ def _fetch_cases(case_service: Any, include_deleted: bool = False) -> list[Any]:
 
 def _distinct_terms(values: Iterable[Any], label: str, limit: int) -> list[tuple[str, str]]:
     """Sorted unique non-empty terms with preview labels. Single source for tag/search/actor lists."""
-    terms = sorted({t for t in values if t})
-    return [(t, f"{label} · {t}") for t in terms][:limit]
+    terms = heapq.nsmallest(limit, {t for t in values if t})
+    return [(t, f"{label} · {t}") for t in terms]
 
 
 def _is_subsequence(s: str, q: str) -> bool:
@@ -98,16 +99,34 @@ def filter_completions(
     if not query:
         return candidates[:limit]
     q = query.lower()
-    prefix = [c for c in candidates if c[0].lower().startswith(q)]
-    if len(prefix) >= limit:
-        return prefix[:limit]
-    substr = [c for c in candidates if q in c[0].lower() and c not in prefix]
-    merged = prefix + substr
-    if len(merged) >= limit:
-        return merged[:limit]
+    prefix: list[tuple[str, str]] = []
+    prefix_seen: set[tuple[str, str]] = set()
+    for candidate in candidates:
+        if candidate[0].lower().startswith(q):
+            prefix.append(candidate)
+            prefix_seen.add(candidate)
+            if len(prefix) >= limit:
+                return prefix[:limit]
+
+    merged = list(prefix)
+    for candidate in candidates:
+        if len(merged) >= limit:
+            return merged[:limit]
+        if candidate in prefix_seen:
+            continue
+        if q in candidate[0].lower():
+            merged.append(candidate)
 
     # fuzzy: all chars of query appear in order in candidate
-    fuzzy = [c for c in candidates if _is_subsequence(c[0], q) and c not in merged]
+    merged_seen = set(merged)
+    fuzzy: list[tuple[str, str]] = []
+    for candidate in candidates:
+        if len(merged) + len(fuzzy) >= limit:
+            break
+        if candidate in merged_seen:
+            continue
+        if _is_subsequence(candidate[0], q):
+            fuzzy.append(candidate)
     merged = (merged + fuzzy)[:limit]
     if len(merged) < limit and len(q) > 3:
         _extend_with_transpositions(candidates, q, merged, limit)
@@ -120,17 +139,17 @@ def complete_paths(prefix: str, limit: int = _COMPLETION_LIMIT) -> list[tuple[st
 
     raw = Path(prefix or ".")
     parent = raw.parent
-    stem = raw.name
+    stem = raw.name.lower()
     try:
-        entries = sorted(parent.iterdir(), key=lambda e: (not e.is_dir(), e.name.lower()))
+        entries = [(entry, entry.is_dir()) for entry in parent.iterdir()]
     except OSError:
         return []
+    entries.sort(key=lambda pair: (not pair[1], pair[0].name.lower()))
     out: list[tuple[str, str]] = []
-    for entry in entries:
-        if stem and not entry.name.lower().startswith(stem.lower()):
+    for entry, is_dir in entries:
+        if stem and not entry.name.lower().startswith(stem):
             continue
-        value = str(entry)
-        out.append((value + (os.sep if entry.is_dir() else ""), "dir" if entry.is_dir() else "file"))
+        out.append((str(entry) + (os.sep if is_dir else ""), "dir" if is_dir else "file"))
         if len(out) >= limit:
             break
     return out
@@ -177,7 +196,9 @@ def complete_from_audit(audit_service: Any, limit: int = _COMPLETION_LIMIT) -> l
     """Seq completions with preview, cached 2s, limit 8."""
 
     def _load() -> list[tuple[str, str]]:
-        evts = audit_service.list_event_summaries()[:20]
+        from trace_core.audit.dto import AuditFilterDto
+
+        evts = audit_service.list_event_summaries(AuditFilterDto(limit=20))
         out = []
         for e in evts:
             preview = f"Seq {e.seq} · {e.action.value} · {e.subject_case_number}"

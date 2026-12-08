@@ -125,6 +125,7 @@ class PaletteModal(_BaseModal, ModalScreen[str | None]):
     def __init__(self, active_tab: str = "cases") -> None:
         super().__init__()
         self._active_tab = active_tab
+        self._rows: list[_PaletteRow] = []
 
     def compose(self) -> ComposeResult:
         with Vertical(id="palette-box"):
@@ -183,8 +184,10 @@ class PaletteModal(_BaseModal, ModalScreen[str | None]):
                 _PaletteRow("command", "app-status"),
             ]
         view = self.query_one(PALETTE_LIST_SELECTOR, ListView)
-        await view.clear()
-        self._append_rows(view, rows)
+        if rows != self._rows:
+            self._rows = rows
+            await view.clear()
+            self._append_rows(view, rows)
         view.index = next((index for index, item in enumerate(view.children) if not item.disabled), None)
 
     def action_list_down(self) -> None:

@@ -6,6 +6,7 @@ validation the service already performs.
 """
 
 import json
+from collections.abc import Collection
 from pathlib import Path
 
 from trace_core.audit.domain import AuditAction
@@ -62,16 +63,18 @@ def do_enumerate(
     service = _service(session_manager)
     devices = service.list_devices(kind, audit_recognition=audit_recognition)
     if observed is None:
-        observed = service.observed_devices()
+        observed = service.observed_devices([device.node for device in devices])
     return _to_dtos(devices, observed)
 
 
 do_list = do_enumerate
 
 
-def do_observed_devices(session_manager: DatabaseSessionManager | None) -> dict[str, ObservedDevice]:
+def do_observed_devices(
+    session_manager: DatabaseSessionManager | None, nodes: Collection[str] | None = None
+) -> dict[str, ObservedDevice]:
     """Newest recorded identity per node, keyed by node. Backs the case dossier."""
-    return _service(session_manager).observed_devices()
+    return _service(session_manager).observed_devices(nodes)
 
 
 def do_change_token(session_manager: DatabaseSessionManager | None) -> tuple[str, ...]:

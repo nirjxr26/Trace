@@ -9,8 +9,21 @@ from pydantic import BaseModel
 from trace_core.mcp import MAX_RESPONSE_BYTES
 from trace_core.mcp.errors import ToolFailure
 
+_JSON_SCALARS = (str, int, float, bool, type(None))
+
+
+def _json_native(value: Any) -> bool:
+    kind = type(value)
+    if kind is dict:
+        return all(type(key) is str and _json_native(item) for key, item in value.items())
+    if kind is list:
+        return all(_json_native(item) for item in value)
+    return kind in _JSON_SCALARS
+
 
 def json_safe(value: Any) -> Any:
+    if _json_native(value):
+        return value
     if isinstance(value, BaseModel):
         return json_safe(value.model_dump(mode="json"))
     if isinstance(value, Enum):
@@ -37,7 +50,9 @@ def encode_payload(value: Any, *, pretty: bool = False) -> str:
 
 def size_guard(payload: dict[str, Any]) -> dict[str, Any]:
     encoded = encode_payload(payload)
-    if len(encoded.encode("utf-8")) > MAX_RESPONSE_BYTES:
+    if len(encoded) > MAX_RESPONSE_BYTES or (
+        not encoded.isascii() and len(encoded.encode("utf-8")) > MAX_RESPONSE_BYTES
+    ):
         raise ToolFailure(
             "RESPONSE_TOO_LARGE",
             f"The result exceeds the {MAX_RESPONSE_BYTES // 1024} KiB MCP limit. "

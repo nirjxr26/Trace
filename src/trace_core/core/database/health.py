@@ -63,8 +63,8 @@ def fetch_db_snapshot(mgr: DatabaseSessionManager | None = None) -> DbSnapshot:
     """Check connection + tables + migrations. Never raises on connection failure."""
     from trace_core.core.database.migrations import (
         get_applied_migrations,
-        get_pending_migrations,
         get_table_names,
+        pending_from_applied,
     )
     from trace_core.core.database.session import db_manager, sanitized_db_url
     from trace_core.core.settings import settings
@@ -73,15 +73,9 @@ def fetch_db_snapshot(mgr: DatabaseSessionManager | None = None) -> DbSnapshot:
     try:
         healthy, message = manager.check_connection()
         tables = get_table_names(manager.engine) if healthy else []
-        applied = (
-            [
-                AppliedMigration(m["version"], m["name"], m.get("applied_at"))
-                for m in get_applied_migrations(manager.engine)
-            ]
-            if healthy
-            else []
-        )
-        pending = [PendingMigration(*row) for row in get_pending_migrations(manager.engine)] if healthy else []
+        applied_records = get_applied_migrations(manager.engine) if healthy else []
+        applied = [AppliedMigration(m["version"], m["name"], m.get("applied_at")) for m in applied_records]
+        pending = [PendingMigration(*row) for row in pending_from_applied(applied_records)] if healthy else []
     except Exception as exc:
         get_logger().warning("database health snapshot failed", error=str(exc))
         healthy, message = False, "Database health check failed. Check the database service and TRACE_DATABASE_URL."

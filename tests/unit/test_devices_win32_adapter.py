@@ -392,8 +392,9 @@ def test_inspect_closes_its_handle(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(win32, "_try_open", lambda node: (9, 0))
     monkeypatch.setattr(win32, "_close", closed.append)
     monkeypatch.setattr(win32, "_geometry_size", lambda handle: 77)
-    monkeypatch.setattr(win32, "_query_text", lambda handle, key: f"{key}-val")
-    monkeypatch.setattr(win32, "_interface", lambda handle: win32.DeviceInterface.NVME)
+    monkeypatch.setattr(win32, "_descriptor", lambda handle: b"descriptor")
+    monkeypatch.setattr(win32, "_query_text", lambda raw, key: f"{key}-val")
+    monkeypatch.setattr(win32, "_interface", lambda raw: win32.DeviceInterface.NVME)
     inspection = win32.Win32Device().inspect(_info())
     assert closed == [9]
     assert inspection.fingerprint.capacity_bytes == 77
@@ -510,8 +511,9 @@ def test_oversized_hardware_strings_are_bounded_not_trusted(monkeypatch: pytest.
     monkeypatch.setattr(win32, "_try_open", lambda node: (3, 0))
     monkeypatch.setattr(win32, "_close", lambda handle: None)
     monkeypatch.setattr(win32, "_geometry_size", lambda handle: 10)
-    monkeypatch.setattr(win32, "_query_text", lambda handle, key: hostile if key == "model" else "S")
-    monkeypatch.setattr(win32, "_interface", lambda handle: win32.DeviceInterface.USB)
+    monkeypatch.setattr(win32, "_descriptor", lambda handle: b"descriptor")
+    monkeypatch.setattr(win32, "_query_text", lambda raw, key: hostile if key == "model" else "S")
+    monkeypatch.setattr(win32, "_interface", lambda raw: win32.DeviceInterface.USB)
     monkeypatch.setattr(
         win32, "run_capped", lambda argv, **k: (_ for _ in ()).throw(HelperFailure(UnknownCause.TOOL_MISSING, "x"))
     )
@@ -815,9 +817,10 @@ def test_query_text_reads_through_the_descriptor(monkeypatch: pytest.MonkeyPatch
     query = _ctypes.create_string_buffer(64)
     monkeypatch.setattr(win32, "_property_query", lambda: query)
     monkeypatch.setattr(win32, "_device_ioctl", lambda handle, code, query, in_size, size: (buffer, len(raw)))
-    assert win32._query_text(7, "model") == "Samsung SSD 870"
-    assert win32._query_text(7, "serial") == "S12345"
-    assert win32._query_text(7, "firmware") == "FW1"
+    descriptor = win32._descriptor(7)
+    assert win32._query_text(descriptor, "model") == "Samsung SSD 870"
+    assert win32._query_text(descriptor, "serial") == "S12345"
+    assert win32._query_text(descriptor, "firmware") == "FW1"
 
 
 def test_property_query_memory_survives_into_the_ioctl(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -832,7 +835,7 @@ def test_property_query_memory_survives_into_the_ioctl(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(win32, "_property_query", lambda: query)
     monkeypatch.setattr(win32, "_device_ioctl", _capture)
-    win32._query_text(7, "model")
+    win32._descriptor(7)
     assert seen == [bytes([0, 0, 0, 0, 0, 0, 0, 0])]
 
 
@@ -853,20 +856,12 @@ def test_property_query_memory_survives_into_the_ioctl(monkeypatch: pytest.Monke
         (0xFF, win32.DeviceInterface.UNKNOWN),
     ],
 )
-def test_interface_comes_from_the_bus_type(monkeypatch: pytest.MonkeyPatch, bus: int, expected) -> None:
-    import ctypes as _ctypes
-
-    raw = _descriptor(bus=bus)
-    buffer = _ctypes.create_string_buffer(raw, len(raw))
-    query = _ctypes.create_string_buffer(64)
-    monkeypatch.setattr(win32, "_property_query", lambda: query)
-    monkeypatch.setattr(win32, "_device_ioctl", lambda handle, code, query, in_size, size: (buffer, len(raw)))
-    assert win32._interface(7) is expected
+def test_interface_comes_from_the_bus_type(bus: int, expected) -> None:
+    assert win32._interface(_descriptor(bus=bus)) is expected
 
 
-def test_interface_is_unknown_when_the_descriptor_is_unreadable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(win32, "_property_query", lambda: None)
-    assert win32._interface(7) is win32.DeviceInterface.UNKNOWN
+def test_interface_is_unknown_when_the_descriptor_is_unreadable() -> None:
+    assert win32._interface(None) is win32.DeviceInterface.UNKNOWN
 
 
 def test_the_property_query_declares_its_input_size(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -884,6 +879,7 @@ def test_the_property_query_declares_its_input_size(monkeypatch: pytest.MonkeyPa
 
     monkeypatch.setattr(win32, "_property_query", lambda: query)
     monkeypatch.setattr(win32, "_device_ioctl", _capture)
-    assert win32._query_text(7, "model") == "Samsung SSD 870"
+    raw_descriptor = win32._descriptor(7)
+    assert win32._query_text(raw_descriptor, "model") == "Samsung SSD 870"
     assert (win32.IOCTL_STORAGE_QUERY_PROPERTY, win32.QUERY_INPUT_SIZE) in seen
     assert win32.QUERY_INPUT_SIZE > 0
