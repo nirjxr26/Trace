@@ -7,10 +7,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from rich.text import Text
 from textual.pilot import Pilot
 from textual.widgets import DataTable
 
+from tests.helpers import TickClock, _settle, _text
 from trace_core.cases.dto import CaseCreateDto
 from trace_core.cases.service import CaseService
 from trace_core.core.database.session import DatabaseSessionManager
@@ -22,19 +22,9 @@ pytestmark = [pytest.mark.unit, pytest.mark.anyio]
 @pytest.fixture
 def seeded_manager(session_manager: DatabaseSessionManager) -> DatabaseSessionManager:
     """Two cases (one edited) in the shared in-memory database."""
-    from datetime import UTC, datetime, timedelta
-
     from trace_core.core.clock import reset_clock, set_clock
 
-    class _TickClock:
-        def __init__(self) -> None:
-            self.now_value = datetime(2026, 1, 1, tzinfo=UTC)
-
-        def now(self) -> datetime:
-            self.now_value += timedelta(seconds=1)
-            return self.now_value
-
-    set_clock(_TickClock())
+    set_clock(TickClock())
     try:
         svc = CaseService(session_manager)
         svc.create_case(CaseCreateDto(title="Alpha", lead_examiner="Ex"))
@@ -45,20 +35,6 @@ def seeded_manager(session_manager: DatabaseSessionManager) -> DatabaseSessionMa
         return session_manager
     finally:
         reset_clock()
-
-
-def _text(widget) -> str:  # type: ignore[no-untyped-def]
-    renderable = widget.render()
-    return renderable.plain if isinstance(renderable, Text) else str(renderable)
-
-
-async def _settle(app: TraceApp, pilot, tries: int = 100) -> None:  # type: ignore[no-untyped-def]
-    for _ in range(tries):
-        await pilot.pause()
-        if not app.workers:
-            return
-        await app.workers.wait_for_complete()
-    raise AssertionError("background refresh did not settle")
 
 
 async def test_tui_pilot_flow(seeded_manager: DatabaseSessionManager) -> None:

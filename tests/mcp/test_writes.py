@@ -1,6 +1,6 @@
 import json
 
-from conftest import ClientHarness  # type: ignore[import-not-found]
+from harness import ClientHarness  # type: ignore[import-not-found]
 
 from trace_core.core.database.session import DatabaseSessionManager
 

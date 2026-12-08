@@ -1,7 +1,7 @@
 from datetime import datetime
 from pathlib import Path
 
-from conftest import ClientHarness  # type: ignore[import-not-found]
+from harness import ClientHarness  # type: ignore[import-not-found]
 
 from trace_core.audit.service import AuditService
 from trace_core.cases.dto import CaseCreateDto
@@ -61,7 +61,7 @@ def test_extra_arguments_are_rejected(mcp_client: ClientHarness) -> None:
 
 
 def test_missing_operator_is_denied(tmp_path: Path) -> None:
-    from conftest import ClientHarness  # type: ignore[import-not-found]
+    from harness import ClientHarness  # type: ignore[import-not-found]
 
     from trace_core.mcp.server import build_server
 

@@ -2,6 +2,8 @@
 
 import pytest
 
+from tests.helpers import _settle
+
 pytestmark = pytest.mark.unit
 
 _ROWS = [("2026-CR-0001", "Contract Tampering"), ("2026-CR-0002", "Missing Person")]
@@ -18,15 +20,6 @@ def case(session_manager):
 
 
 SEEN: list[str] = []
-
-
-async def _settle(app, pilot, tries: int = 100) -> None:  # type: ignore[no-untyped-def]
-    for _ in range(tries):
-        await pilot.pause()
-        if not app.workers:
-            return
-        await app.workers.wait_for_complete()
-    raise AssertionError("background refresh did not settle")
 
 
 def _load_cases(term: str) -> list[tuple[str, str]]:

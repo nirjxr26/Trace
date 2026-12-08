@@ -1,6 +1,5 @@
 import json
-import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler
 
 import pytest
 
@@ -14,23 +13,6 @@ pytestmark = pytest.mark.unit
 def manifest_bytes(signed_release):
     manifest, _, _, _ = signed_release()
     return manifest.model_dump_json(by_alias=True).encode()
-
-
-@pytest.fixture
-def serve():
-    servers = []
-
-    def _serve(handler):
-        server = HTTPServer(("127.0.0.1", 0), handler)
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        servers.append(server)
-        return f"http://127.0.0.1:{server.server_port}"
-
-    yield _serve
-    for server in servers:
-        server.shutdown()
-        server.server_close()
 
 
 def _handler(body, content_type="application/json", code=200, location=None):

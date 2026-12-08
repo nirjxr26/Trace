@@ -60,13 +60,6 @@ def setup_test_environment(tmp_path_factory: pytest.TempPathFactory) -> None:
 
 
 @pytest.fixture
-def temp_storage(temp_storage_root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Provide an isolated temporary evidence storage directory."""
-    monkeypatch.setenv("TRACE_STORAGE_ROOT", str(temp_storage_root))
-    return temp_storage_root
-
-
-@pytest.fixture
 def device_box(tmp_path: Path) -> Path:
     """Two seeded synthetic disks. Single source for every device-suite file adapter."""
     from trace_core.devices import synthetic
@@ -181,7 +174,14 @@ def temp_storage_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     storage_root = tmp_path / "storage"
     storage_root.mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(settings, "storage_root", storage_root)
+    monkeypatch.setenv("TRACE_STORAGE_ROOT", str(storage_root))
     return storage_root
+
+
+@pytest.fixture
+def temp_storage(temp_storage_root: Path) -> Path:
+    """Provide an isolated temporary evidence storage directory."""
+    return temp_storage_root
 
 
 @pytest.fixture(params=["asyncio"])

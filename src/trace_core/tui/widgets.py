@@ -23,6 +23,7 @@ from textual.widgets import DataTable, Input, Static, TabbedContent
 from thothspinner import MessageComponent, SpinnerComponent
 
 from trace_core.core.ui.theme import THEME_HEX, THEME_TOKENS
+from trace_core.tui.table_rows import apply_rows, write_row
 from trace_core.tui.theme import table_head_text
 from trace_core.updates.renderers import SHIMMER_HIGHLIGHT, SHIMMER_SPEED, SHIMMER_WIDTH
 
@@ -296,41 +297,21 @@ class TablePane[T](Vertical):
 
     def _apply_rows(self, rows: Sequence[T], keys: Sequence[str], *, extend: bool = False) -> None:
         table = self._table()
-        new_items = list(rows)
-        new_keys = list(keys)
-        patch = not extend and bool(new_keys) and new_keys == self._keys
-        if extend:
-            start = len(self._items)
-            self._items.extend(new_items)
-            self._keys.extend(new_keys)
-        else:
-            start = 0
-            if not patch:
-                self._items = new_items
-                self._keys = new_keys
-                table.clear()
-        cursor = table.cursor_row if table.cursor_row is not None else 0
-        for offset, item in enumerate(new_items):
-            index = start + offset
-            if patch:
-                self._items[index] = item
-            self._write_row(table, index, item, index == cursor)
-        if not extend and self._items:
-            table.move_cursor(row=min(cursor, len(self._items) - 1))
-        self._last_cursor = table.cursor_row if table.cursor_row is not None else 0
+        self._last_cursor = apply_rows(
+            table,
+            self._items,
+            self._keys,
+            rows,
+            keys,
+            lambda index, item, selected: self._write_row(table, index, item, selected),
+            extend=extend,
+        )
         self._update_header()
         if not extend:
             self.render_detail()
 
     def _write_row(self, table: DataTable, index: int, item: T, selected: bool) -> None:
-        cells = self.row_cells(item, selected)
-        if index < table.row_count:
-            for col, value in enumerate(cells):
-                coordinate = Coordinate(index, col)
-                if table.is_valid_coordinate(coordinate):
-                    table.update_cell_at(coordinate, value)
-            return
-        table.add_row(*cells, key=self._keys[index])
+        write_row(table, index, self._keys[index], self.row_cells(item, selected))
 
     def clear_rows(self) -> None:
         self._apply_rows((), ())

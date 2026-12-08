@@ -1,12 +1,6 @@
-import hashlib
-import json
-import os
-from datetime import datetime
 from pathlib import Path
-from typing import BinaryIO, NamedTuple, Protocol
 from uuid import UUID
 
-from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
 from trace_core.audit.builder import for_imaging_event, for_imaging_reservation
@@ -15,12 +9,11 @@ from trace_core.audit.service import AuditService
 from trace_core.cases.domain import normalize_number, require_no_active_imaging
 from trace_core.cases.repository import SqlAlchemyCaseRepository
 from trace_core.cases.service import CaseNotFoundError, InvalidCaseStateError, as_invalid_state
-from trace_core.core.canonical import canonical_json
 from trace_core.core.clock import now_utc
 from trace_core.core.database.session import DatabaseSessionManager
 from trace_core.core.domain import InvariantViolationError, bound_actor
-from trace_core.core.errors import AuthorizationError, NotFoundError
-from trace_core.core.fs import check_contained, ensure_dir
+from trace_core.core.errors import NotFoundError
+from trace_core.core.fs import check_contained
 from trace_core.core.operators import (
     ROLE_ADMIN,
     ROLE_AUDITOR,
@@ -29,92 +22,44 @@ from trace_core.core.operators import (
     require_mutator,
     require_role,
 )
-from trace_core.core.service import BaseService
 from trace_core.core.settings import settings
-from trace_core.devices.domain import DeviceInfo, DeviceInspection, WpVerdict
 from trace_core.devices.service import DeviceService
-from trace_core.devices.synthetic import synthetic_serial
-from trace_core.imaging.destination import (
-    checkpoint_path,
-    discard_checkpoint,
-    open_partial,
-    partial_path,
-    publish_image,
-    read_checkpoint,
-    relative_locator,
-    verify_image_with_pieces,
-    write_checkpoint,
-    write_manifest,
-)
+from trace_core.imaging.acquisition import AcquisitionWorkflow
+from trace_core.imaging.destination import read_checkpoint, verify_image_with_pieces
 from trace_core.imaging.domain import (
-    BASE_MANIFEST_LIMITATIONS,
-    INACTIVE_STATES,
-    NO_BLOCKER_LIMITATION,
-    SHA256_HEX_LENGTH,
-    BlockerMode,
     EvidenceClass,
-    ImagingAcquisitionError,
-    ImagingBadRegion,
     ImagingDestinationError,
-    ImagingDestinationExistsError,
-    ImagingEncryption,
     ImagingFailure,
-    ImagingInterruptedError,
-    ImagingManifest,
     ImagingOperation,
-    ImagingPiecewise,
-    ImagingPublishError,
-    ImagingReadbackError,
     ImagingSource,
-    ImagingSourceChangedError,
-    ImagingSourceKind,
-    ImagingSourceReadError,
     ImagingSourceUnavailableError,
     ImagingState,
     ImagingTransitionError,
     require_eligible_case,
 )
-from trace_core.imaging.repository import SqlAlchemyImagingRepository
-from trace_core.imaging.software_block import preflight_software_write_block
-from trace_core.imaging.source import SourceReader, open_source
-from trace_core.imaging.stream import (
-    CHUNK_SIZE,
-    PIECE_SIZE,
-    Cancelled,
-    HashLike,
-    Progress,
-    ProgressWithDigest,
-    copy_raw_with_regions,
-    hash_stream,
+from trace_core.imaging.paths import (
+    _IMAGING_OPERATION,
+    OperationPaths,
+    checkpoint_regions,
+    evidence_class,
+    manifest_matches,
+    operation_paths,
+    read_manifest_payload,
+    start_details,
 )
-from trace_core.imaging.vault import ALGORITHM, open_sealed, seal_file
+from trace_core.imaging.repository import SqlAlchemyImagingRepository
+from trace_core.imaging.sealing import SealingWorkflow
+from trace_core.imaging.stream import Cancelled, Progress
 from trace_core.updates.lock import update_lock
 
-_CHECKPOINT_BYTES = 64 * 1024 * 1024
 _VIEW_IMAGING = "view imaging operations"
-_IMAGING_OPERATION = "Imaging operation"
-_PARTIAL_MISMATCH = "The partial image does not match the resume checkpoint."
 
 
 def _require_viewer(session: Session, action: str = _VIEW_IMAGING) -> None:
     require_role(session, ROLE_ADMIN, ROLE_AUDITOR, ROLE_INVESTIGATOR, action=action)
 
 
-class HardwareOptInDevice(Protocol):
-    requires_real_hardware_opt_in: bool
-
-
-class OperationPaths(NamedTuple):
-    case_dir: Path
-    partial: Path
-    checkpoint: Path
-    image: Path
-    manifest: Path
-    image_relpath: str
-    manifest_relpath: str
-
-
-class ImagingService(BaseService):
+class ImagingService(AcquisitionWorkflow, SealingWorkflow):
     def __init__(
         self,
         session_manager: DatabaseSessionManager | None = None,
@@ -151,7 +96,7 @@ class ImagingService(BaseService):
             if operation.manifest_relpath is None:
                 raise ImagingDestinationError("The operation has no recorded manifest.")
             manifest = check_contained(root / operation.manifest_relpath, root, what="imaging manifest")
-        return self._read_manifest_payload(manifest)
+        return read_manifest_payload(manifest)
 
     def reserve(self, case_identifier: str) -> ImagingOperation:
         with update_lock(), self.transaction() as uow:
@@ -192,7 +137,7 @@ class ImagingService(BaseService):
                 raise ImagingDestinationError("The operation has no recorded image artifacts.")
             manifest_path = check_contained(root / operation.manifest_relpath, root, what="imaging manifest")
             image_path = check_contained(root / operation.image_relpath, root, what="imaging artifact")
-            payload = self._read_manifest_payload(manifest_path)
+            payload = read_manifest_payload(manifest_path)
             expected_bytes = payload.get("expected_bytes")
             expected_sha256 = payload.get("acquisition_sha256")
             if not isinstance(expected_bytes, int) or not isinstance(expected_sha256, str):
@@ -205,7 +150,7 @@ class ImagingService(BaseService):
             if recorded_mode is not None and recorded_mode != operation.blocker_mode.value:
                 raise ImagingDestinationError("The manifest write-blocker mode does not match the imaging operation.")
             verified, pieces = verify_image_with_pieces(image_path, expected_bytes, expected_sha256)
-            if not self._manifest_matches(payload, expected_bytes, expected_sha256, pieces):
+            if not manifest_matches(payload, expected_bytes, expected_sha256, pieces):
                 verified = False
             uow.before_commit(
                 AuditService(self.session_manager).record_hook(
@@ -220,118 +165,6 @@ class ImagingService(BaseService):
                 )
             )
             return verified
-
-    @staticmethod
-    def _seal_inputs(operation: ImagingOperation | None, operation_id: UUID) -> tuple[ImagingOperation, str, str]:
-        if operation is None:
-            raise NotFoundError(_IMAGING_OPERATION, str(operation_id))
-        if operation.state is not ImagingState.BYTE_VERIFIED or operation.image_relpath is None:
-            raise InvalidCaseStateError("Only a byte-verified image can be sealed.")
-        digest = operation.acquisition_sha256
-        if not digest:
-            raise ImagingDestinationError("The operation has no acquisition digest.")
-        return operation, digest, operation.image_relpath
-
-    @staticmethod
-    def _cleanup_seal_files(sealed: Path | None, seal_meta: Path | None) -> None:
-        if sealed is not None:
-            sealed.unlink(missing_ok=True)
-        if seal_meta is not None:
-            seal_meta.unlink(missing_ok=True)
-
-    def seal_image(self, operation_id: UUID, passphrase: str) -> ImagingEncryption:
-        root = Path(settings.storage_root)
-        sealed: Path | None = None
-        seal_meta: Path | None = None
-        created_files = False
-        try:
-            with self.transaction() as uow:
-                require_mutator(uow.session, action="seal an image")
-                operation = SqlAlchemyImagingRepository(uow.session).get(operation_id)
-                operation, digest, image_relpath = self._seal_inputs(operation, operation_id)
-                paths = self._operation_paths(operation.case_number, operation.id)
-                sealed = paths.image.with_name("image.raw.sealed")
-                seal_meta = paths.case_dir / "seal.json"
-                if seal_meta.exists() or sealed.exists():
-                    raise ImagingDestinationError("This image is already sealed.")
-                image_path = check_contained(root / image_relpath, root, what="imaging artifact")
-                created_files = True
-                sealed_size, header = seal_file(image_path, sealed, passphrase, digest)
-                if header.get("alg") != ALGORITHM:
-                    raise ImagingDestinationError("The sealed image algorithm is not supported.")
-                encryption = ImagingEncryption(
-                    algorithm=ALGORITHM,
-                    sealed_relpath=relative_locator(root, sealed),
-                    plaintext_sha256=digest,
-                    sealed_size_bytes=sealed_size,
-                )
-                write_manifest(
-                    seal_meta,
-                    canonical_json({"encryption": encryption.model_dump(mode="json")}) + b"\n",
-                )
-                uow.before_commit(
-                    AuditService(self.session_manager).record_hook(
-                        lambda: for_imaging_event(
-                            AuditAction.IMAGING_SEALED,
-                            operation.case_number,
-                            operation.case_id,
-                            operation.id,
-                            {"sealed_relpath": encryption.sealed_relpath, "algorithm": encryption.algorithm},
-                        ),
-                        self._actor(),
-                    )
-                )
-                return encryption
-        except BaseException:
-            if created_files:
-                self._cleanup_seal_files(sealed, seal_meta)
-            raise
-
-    def open_sealed_image(self, operation_id: UUID, passphrase: str, out: str | Path) -> Path:
-        root = Path(settings.storage_root)
-        target = Path(out).expanduser()
-        created = False
-        try:
-            with self.transaction() as uow:
-                require_mutator(uow.session, action="unseal an image")
-                operation = SqlAlchemyImagingRepository(uow.session).get(operation_id)
-                if operation is None:
-                    raise NotFoundError(_IMAGING_OPERATION, str(operation_id))
-                if operation.state is not ImagingState.BYTE_VERIFIED:
-                    raise InvalidCaseStateError("Only a byte-verified image can be unsealed.")
-                seal_meta = self._operation_paths(operation.case_number, operation.id).case_dir / "seal.json"
-                if not seal_meta.is_file():
-                    raise ImagingDestinationError("This image has no sealed copy.")
-                payload = self._read_manifest_payload(seal_meta)
-                try:
-                    encryption = ImagingEncryption.model_validate(payload["encryption"])
-                except (ValueError, KeyError) as exc:
-                    raise ImagingDestinationError("The sealed image metadata is malformed.") from exc
-                sealed = check_contained(root / encryption.sealed_relpath, root, what="sealed image")
-                if target.exists() and not target.is_file():
-                    raise ImagingDestinationError("The unseal destination must be a regular file path.")
-                ensure_dir(target.parent)
-                created = not target.exists()
-                digest = open_sealed(sealed, target, passphrase)
-                if digest != operation.acquisition_sha256:
-                    raise ImagingReadbackError("Unsealed image does not match the operation digest.")
-                uow.before_commit(
-                    AuditService(self.session_manager).record_hook(
-                        lambda: for_imaging_event(
-                            AuditAction.IMAGING_UNSEALED,
-                            operation.case_number,
-                            operation.case_id,
-                            operation.id,
-                            {"digest": digest, "out": str(target)},
-                        ),
-                        self._actor(),
-                    )
-                )
-                return target
-        except BaseException:
-            if created:
-                target.unlink(missing_ok=True)
-            raise
 
     def abandon(self, operation_id: UUID) -> ImagingOperation:
         with update_lock(), self.transaction() as uow:
@@ -392,7 +225,7 @@ class ImagingService(BaseService):
                 attest_hardware_write_block,
                 no_write_blocker,
             )
-            paths = self._operation_paths(operation.case_number, operation.id)
+            paths = operation_paths(operation.case_number, operation.id)
             if operation.state is ImagingState.PREPARING:
                 claimed = self._claim(operation, source, paths)
                 return self._finish_copy(claimed, source, source_stat, paths, 0, progress, cancelled)
@@ -408,668 +241,7 @@ class ImagingService(BaseService):
                     verifying = self._mark_verifying(operation, offset, digest, bad_regions)
                     return self._verify_and_publish(verifying, source, paths, bad_regions)
                 return self._finish_copy(operation, source, source_stat, paths, offset, progress, cancelled)
-            return self._verify_and_publish(operation, source, paths, self._checkpoint_regions(paths))
-
-    def _finish_copy(
-        self,
-        operation: ImagingOperation,
-        source: ImagingSource,
-        source_stat: os.stat_result | None,
-        paths: OperationPaths,
-        offset: int,
-        progress: Progress | None,
-        cancelled: Cancelled | None,
-    ) -> ImagingOperation:
-        verifying, bad_regions = self._acquire_bytes(
-            operation, source, source_stat, paths, offset, progress=progress, cancelled=cancelled
-        )
-        return self._verify_and_publish(verifying, source, paths, bad_regions)
-
-    def _load_acquirable(self, operation_id: UUID) -> ImagingOperation:
-        with self.transaction() as uow:
-            require_mutator(uow.session, action="acquire an image")
-            operation = SqlAlchemyImagingRepository(uow.session).get(operation_id)
-            if operation is None:
-                raise NotFoundError(_IMAGING_OPERATION, str(operation_id))
-            if operation.state not in {
-                ImagingState.PREPARING,
-                ImagingState.INTERRUPTED,
-                ImagingState.ACQUIRING,
-                ImagingState.VERIFYING,
-            }:
-                raise InvalidCaseStateError("Only an unresolved imaging operation can start acquisition.")
-            return operation
-
-    def _device_service_for(
-        self, fixture_root: str | Path | None, source_node: str, allow_real_hardware: bool
-    ) -> DeviceService:
-        if self._device_service is not None:
-            return self._device_service
-        from trace_core.devices.file_device import FileDevice
-        from trace_core.devices.service import DeviceService
-
-        if allow_real_hardware:
-            return DeviceService(self.session_manager)
-        root = Path(fixture_root) if fixture_root is not None else Path(source_node).expanduser().absolute().parent
-        adapter = FileDevice(root)
-        return DeviceService(self.session_manager, enumerator=adapter, inspector=adapter, probe=adapter)
-
-    @staticmethod
-    def _require_write_block_opt_ins(
-        device: HardwareOptInDevice,
-        source_node: str,
-        allow_real_hardware: bool,
-        allow_software_write_block: bool,
-        attest_hardware_write_block: bool,
-        no_write_blocker: bool,
-    ) -> None:
-        if device.requires_real_hardware_opt_in and not allow_real_hardware:
-            raise AuthorizationError(f"{source_node} is real hardware; pass --physical to proceed")
-        if allow_software_write_block and not allow_real_hardware:
-            raise AuthorizationError("Software write blocking applies only to physical acquisitions; pass --physical")
-        if attest_hardware_write_block and not allow_real_hardware:
-            raise AuthorizationError("Hardware write blocking applies only to physical acquisitions; pass --physical")
-        if allow_software_write_block and attest_hardware_write_block:
-            raise AuthorizationError("Select either software or hardware write blocking, not both")
-        if no_write_blocker and (allow_software_write_block or attest_hardware_write_block):
-            raise AuthorizationError("Select one write-blocker mode, not both")
-
-    @staticmethod
-    def _resolve_source_device(devices: list[DeviceInfo], source_node: str) -> DeviceInfo:
-        cleaned = str(source_node).strip()
-        exact = [device for device in devices if device.node == cleaned]
-        if not exact:
-            requested = Path(cleaned).expanduser()
-            if requested.name == cleaned:
-                exact = [device for device in devices if Path(device.node).name == cleaned]
-            else:
-                exact = [device for device in devices if Path(device.node).absolute() == requested.absolute()]
-        if len(exact) != 1:
-            raise ImagingSourceUnavailableError("The source is absent or ambiguous. Refresh the device list and retry.")
-        return exact[0]
-
-    @staticmethod
-    def _fixture_source_stat(device: DeviceInfo) -> os.stat_result:
-        try:
-            stat = os.stat(device.node)
-        except OSError as exc:
-            raise ImagingSourceUnavailableError(
-                "The fixture source could not be inspected before acquisition."
-            ) from exc
-        if stat.st_size != device.size_bytes:
-            raise ImagingSourceChangedError("The fixture source changed size before acquisition.")
-        return stat
-
-    def _preflight(
-        self,
-        device_service: DeviceService,
-        source_node: str,
-        allow_real_hardware: bool,
-        operation: ImagingOperation | None,
-        allow_software_write_block: bool = False,
-        attest_hardware_write_block: bool = False,
-        no_write_blocker: bool = False,
-    ) -> tuple[ImagingSource, os.stat_result | None]:
-        devices = device_service.list_devices()
-        device = self._resolve_source_device(devices, source_node)
-        self._require_write_block_opt_ins(
-            device,
-            source_node,
-            allow_real_hardware,
-            allow_software_write_block,
-            attest_hardware_write_block,
-            no_write_blocker,
-        )
-        inspection = device_service.inspect_device(device.node, allow_real_hardware=allow_real_hardware)
-        gate = device_service.check_device(device.node, inspection=inspection, allow_real_hardware=allow_real_hardware)
-        if gate.verdict is not WpVerdict.READ_ONLY:
-            raise ImagingSourceUnavailableError("The source did not pass the read-only gate.")
-        software_write_block = preflight_software_write_block(device.node) if allow_software_write_block else None
-        if device.size_bytes is None:
-            raise ImagingSourceUnavailableError("The source does not report a byte size.")
-        self._require_resume_identity(operation, inspection, device)
-        kind = ImagingSourceKind(device.kind.value)
-        source_stat: os.stat_result | None = None
-        if kind is ImagingSourceKind.FILE:
-            source_stat = self._fixture_source_stat(device)
-        source = ImagingSource(
-            node=device.node,
-            kind=kind,
-            serial=inspection.fingerprint.serial.value,
-            model=inspection.fingerprint.model,
-            size_bytes=device.size_bytes,
-            protection=gate.verdict.value,
-            adapter=gate.evidence.adapter_version,
-            synthetic=gate.evidence.platform == "fake",
-            inspected_at=inspection.inspected_at,
-            software_write_block=software_write_block,
-            hardware_write_block=attest_hardware_write_block,
-            blocker_mode=BlockerMode.HARDWARE if attest_hardware_write_block else BlockerMode.NONE,
-        )
-        return source, source_stat
-
-    @staticmethod
-    def _require_resume_identity(
-        operation: ImagingOperation | None, inspection: DeviceInspection, device: DeviceInfo
-    ) -> None:
-        if operation is None:
-            return
-        if inspection.fingerprint.serial.value != operation.source_serial:
-            raise ImagingSourceChangedError("The resumed source is not the device that was originally selected.")
-        if device.size_bytes != operation.expected_bytes:
-            raise ImagingSourceChangedError("The resumed source changed size since the original acquisition.")
-
-    def _operation_paths(self, case_number: str, operation_id: UUID) -> OperationPaths:
-        root = Path(settings.storage_root)
-        case_dir = root / "cases" / case_number / "imaging" / str(operation_id)
-        check_contained(case_dir, root, what="imaging operation directory")
-        image = case_dir / "image.raw"
-        manifest = case_dir / "manifest.json"
-        return OperationPaths(
-            case_dir=case_dir,
-            partial=partial_path(case_dir),
-            checkpoint=checkpoint_path(case_dir),
-            image=image,
-            manifest=manifest,
-            image_relpath=relative_locator(root, image),
-            manifest_relpath=relative_locator(root, manifest),
-        )
-
-    def _claim(self, operation: ImagingOperation, source: ImagingSource, paths: OperationPaths) -> ImagingOperation:
-        image_relpath, manifest_relpath = paths.image_relpath, paths.manifest_relpath
-        with self.transaction() as uow:
-            require_mutator(uow.session, action="start an imaging acquisition")
-            cases = SqlAlchemyCaseRepository(uow.session)
-            case = cases.lock_for_imaging(operation.case_id)
-            if case is None:
-                raise CaseNotFoundError(operation.case_number)
-            try:
-                require_eligible_case(case.status, case.is_deleted)
-            except ImagingTransitionError as exc:
-                raise as_invalid_state(exc) from exc
-            imaging = SqlAlchemyImagingRepository(uow.session)
-            current = imaging.get(operation.id)
-            if current is None:
-                raise NotFoundError(_IMAGING_OPERATION, str(operation.id))
-            if current.state is not ImagingState.PREPARING:
-                raise InvalidCaseStateError("Only a preparing imaging reservation can start acquisition.")
-            claimed = imaging.claim_for_acquisition(
-                operation.id,
-                source,
-                source.size_bytes,
-                image_relpath,
-                manifest_relpath,
-                now_utc(),
-                source.blocker_mode,
-            )
-            if claimed is None:
-                raise NotFoundError(_IMAGING_OPERATION, str(operation.id))
-            actor = self._actor()
-            uow.before_commit(
-                AuditService(self.session_manager).record_hook(
-                    lambda: for_imaging_event(
-                        AuditAction.IMAGING_STARTED,
-                        case.number,
-                        case.id,
-                        operation.id,
-                        self._start_details(source, paths, resumed=False),
-                    ),
-                    actor,
-                )
-            )
-            return claimed
-
-    def _checkpoint_payload(self, operation: ImagingOperation, paths: OperationPaths) -> dict[str, object]:
-        payload = read_checkpoint(paths.checkpoint)
-        if payload is None or not paths.case_dir.is_dir() or not paths.partial.is_file():
-            raise ImagingDestinationError("No usable resume checkpoint exists for this operation.")
-        if payload.get("source_serial") != operation.source_serial:
-            raise ImagingSourceChangedError("The resume checkpoint belongs to a different source.")
-        if payload.get("expected_bytes") != operation.expected_bytes:
-            raise ImagingSourceChangedError("The resume checkpoint belongs to a different image size.")
-        expected = operation.expected_bytes
-        if expected is None:
-            raise ImagingDestinationError("The operation has no expected byte count.")
-        offset = payload.get("offset")
-        if not isinstance(offset, int) or offset < 0 or offset > expected:
-            raise ImagingDestinationError("The resume checkpoint has an invalid offset.")
-        if paths.partial.stat().st_size != offset:
-            raise ImagingDestinationError(_PARTIAL_MISMATCH)
-        return payload
-
-    def _acquiring_state(
-        self, operation: ImagingOperation, paths: OperationPaths
-    ) -> tuple[int, str, tuple[ImagingBadRegion, ...]]:
-        payload = self._checkpoint_payload(operation, paths)
-        offset = payload.get("offset")
-        digest = payload.get("digest")
-        if not isinstance(offset, int) or not isinstance(digest, str) or len(digest) != SHA256_HEX_LENGTH:
-            raise ImagingDestinationError("The checkpoint has no completed-copy digest.")
-        if self._partial_digest(paths.partial) != digest:
-            raise ImagingDestinationError(_PARTIAL_MISMATCH)
-        return offset, digest, self._bad_regions_from_payload(payload)
-
-    @staticmethod
-    def _bad_regions_from_payload(payload: dict[str, object]) -> tuple[ImagingBadRegion, ...]:
-        raw = payload.get("bad_regions")
-        if not isinstance(raw, list):
-            return ()
-        regions: list[ImagingBadRegion] = []
-        for item in raw:
-            if isinstance(item, dict):
-                try:
-                    regions.append(ImagingBadRegion.model_validate(item))
-                except ValidationError:
-                    continue
-        return tuple(regions)
-
-    @classmethod
-    def _checkpoint_regions(cls, paths: OperationPaths) -> tuple[ImagingBadRegion, ...]:
-        payload = read_checkpoint(paths.checkpoint)
-        return cls._bad_regions_from_payload(payload) if payload is not None else ()
-
-    def _resume_claim(
-        self, operation: ImagingOperation, source: ImagingSource, started_at: datetime
-    ) -> ImagingOperation:
-        with self.transaction() as uow:
-            require_mutator(uow.session, action="resume an imaging acquisition")
-            cases = SqlAlchemyCaseRepository(uow.session)
-            case = cases.lock_for_imaging(operation.case_id)
-            if case is None:
-                raise CaseNotFoundError(operation.case_number)
-            try:
-                require_eligible_case(case.status, case.is_deleted)
-            except ImagingTransitionError as exc:
-                raise as_invalid_state(exc) from exc
-            imaging = SqlAlchemyImagingRepository(uow.session)
-            claimed = imaging.resume_claim(operation.id, started_at)
-            if claimed is None:
-                raise NotFoundError(_IMAGING_OPERATION, str(operation.id))
-            actor = self._actor()
-            uow.before_commit(
-                AuditService(self.session_manager).record_hook(
-                    lambda: for_imaging_event(
-                        AuditAction.IMAGING_STARTED,
-                        case.number,
-                        case.id,
-                        operation.id,
-                        self._start_details(source, None, resumed=True),
-                    ),
-                    actor,
-                )
-            )
-            return claimed
-
-    @staticmethod
-    def _prepare_writer(case_dir: Path, partial: Path, offset: int, initial_digest: str, hasher: HashLike) -> BinaryIO:
-        if offset == 0:
-            try:
-                case_dir.mkdir(exist_ok=False, mode=0o700)
-            except FileExistsError as exc:
-                raise ImagingDestinationExistsError("The imaging operation directory already exists.") from exc
-            except OSError as exc:
-                raise ImagingDestinationError("The imaging operation directory could not be created.") from exc
-            return open_partial(partial)
-        if not case_dir.is_dir() or not partial.is_file():
-            raise ImagingDestinationError("The partial image disappeared before resume.")
-        remaining = offset
-        with partial.open("rb") as handle:
-            while remaining > 0:
-                chunk = handle.read(min(CHUNK_SIZE, remaining))
-                if not chunk:
-                    raise ImagingDestinationError(_PARTIAL_MISMATCH)
-                hasher.update(chunk)
-                remaining -= len(chunk)
-        if hasher.hexdigest() != initial_digest:
-            raise ImagingDestinationError(_PARTIAL_MISMATCH)
-        return open_partial(partial, resume=True)
-
-    @staticmethod
-    def _check_synthetic_source(
-        source: ImagingSource, stream_digest: str, new_regions: tuple[ImagingBadRegion, ...], offset: int
-    ) -> None:
-        if source.synthetic and not new_regions and source.serial != synthetic_serial(stream_digest) and offset == 0:
-            raise ImagingSourceChangedError("The fixture source no longer matches its preflight identity.")
-
-    def _acquire_bytes(
-        self,
-        operation: ImagingOperation,
-        source: ImagingSource,
-        source_stat: os.stat_result | None,
-        paths: OperationPaths,
-        offset: int,
-        *,
-        progress: Progress | None,
-        cancelled: Cancelled | None,
-    ) -> tuple[ImagingOperation, tuple[ImagingBadRegion, ...]]:
-        case_dir, partial, checkpoint = paths.case_dir, paths.partial, paths.checkpoint
-        writer: BinaryIO | None = None
-        reader = open_source(source, source_stat)
-        prior_regions = self._bad_regions_from_payload(read_checkpoint(checkpoint) or {}) if offset else ()
-        live_regions = list(prior_regions)
-        initial_digest = self._acquiring_state(operation, paths)[1] if offset else ""
-        resume_progress, resume_cancelled = self._checkpoint_callbacks(
-            operation, source, checkpoint, offset, progress, cancelled, live_regions, initial_digest
-        )
-
-        hasher = hashlib.sha256()
-        try:
-            ensure_dir(case_dir.parent)
-            writer = self._prepare_writer(case_dir, partial, offset, initial_digest, hasher)
-            reader.open(offset)
-            self._guard_destination(partial, source)
-            copied, stream_digest, new_regions = copy_raw_with_regions(
-                reader,
-                writer,
-                operation.expected_bytes or 0,
-                offset=offset,
-                progress_with_digest=resume_progress,
-                digest=hasher,
-                cancelled=resume_cancelled,
-                on_bad_region=live_regions.append,
-            )
-            writer.flush()
-            os.fsync(writer.fileno())
-            writer.close()
-            writer = None
-            reader.verify_unchanged()
-            reader.close()
-            self._check_synthetic_source(source, stream_digest, new_regions, offset)
-            digest = stream_digest
-            bad_regions = tuple(live_regions)
-            write_checkpoint(
-                checkpoint,
-                self._checkpoint_data(operation, source, copied + offset, digest, bad_regions),
-            )
-        except ImagingInterruptedError:
-            self._close_writer(writer)
-            self._close_reader(reader)
-            self._fail_operation(operation, ImagingFailure.INTERRUPTED, target=ImagingState.INTERRUPTED)
-            raise
-        except Exception as exc:
-            self._close_writer(writer)
-            self._close_reader(reader)
-            self._fail_operation(operation, _failure_for(exc))
-            raise
-        verifying = self._mark_verifying(operation, copied + offset, digest, bad_regions)
-        return verifying, bad_regions
-
-    @staticmethod
-    def _checkpoint_data(
-        operation: ImagingOperation,
-        source: ImagingSource,
-        offset: int,
-        digest: str,
-        bad_regions: tuple[ImagingBadRegion, ...] | list[ImagingBadRegion],
-    ) -> dict[str, object]:
-        return {
-            "offset": offset,
-            "expected_bytes": operation.expected_bytes or 0,
-            "source_serial": source.serial,
-            "source_node": source.node,
-            "evidence_class": ImagingService._evidence_class(source),
-            "blocker_mode": source.blocker_mode.value,
-            "digest": digest,
-            "bad_regions": [region.model_dump() for region in bad_regions],
-            "tool_version": settings.version,
-        }
-
-    @staticmethod
-    def _checkpoint_callbacks(
-        operation: ImagingOperation,
-        source: ImagingSource,
-        checkpoint: Path,
-        offset: int,
-        progress: Progress | None,
-        cancelled: Cancelled | None,
-        bad_regions: list[ImagingBadRegion] | None = None,
-        digest: str = "",
-    ) -> tuple[ProgressWithDigest, Cancelled]:
-        position = offset
-        digest_value = digest
-        regions = bad_regions if bad_regions is not None else []
-
-        def _write_checkpoint() -> None:
-            if not digest_value:
-                return
-            write_checkpoint(
-                checkpoint,
-                ImagingService._checkpoint_data(operation, source, position, digest_value, regions),
-            )
-
-        def _progress(done: int, total: int, running_digest: str) -> None:
-            nonlocal position, digest_value
-            position = done
-            digest_value = running_digest
-            if done - offset >= _CHECKPOINT_BYTES and done % _CHECKPOINT_BYTES == 0:
-                _write_checkpoint()
-            if progress is not None:
-                progress(done, total)
-
-        def _cancelled() -> bool:
-            if cancelled is not None and cancelled():
-                _write_checkpoint()
-                return True
-            return False
-
-        return _progress, _cancelled
-
-    @staticmethod
-    def _close_reader(reader: SourceReader) -> None:
-        try:
-            reader.close()
-        except ImagingSourceReadError:
-            pass
-
-    @staticmethod
-    def _partial_digest(partial: Path) -> str:
-        with partial.open("rb") as handle:
-            return hash_stream(handle)
-
-    def _mark_verifying(
-        self,
-        operation: ImagingOperation,
-        copied: int,
-        acquisition_sha256: str,
-        bad_regions: tuple[ImagingBadRegion, ...] = (),
-    ) -> ImagingOperation:
-        with self.transaction() as uow:
-            require_mutator(uow.session, action="verify an imaging acquisition")
-            updated = SqlAlchemyImagingRepository(uow.session).mark_verifying(operation.id, copied, acquisition_sha256)
-            if updated is None:
-                raise NotFoundError(_IMAGING_OPERATION, str(operation.id))
-            uow.before_commit(
-                AuditService(self.session_manager).record_hook(
-                    lambda: for_imaging_event(
-                        AuditAction.IMAGING_VERIFYING,
-                        operation.case_number,
-                        operation.case_id,
-                        operation.id,
-                        {
-                            "copied_bytes": copied,
-                            "acquisition_sha256": acquisition_sha256,
-                            "bad_region_count": len(bad_regions),
-                            "bad_region_bytes": sum(region.length for region in bad_regions),
-                        },
-                    ),
-                    self._actor(),
-                )
-            )
-            return updated
-
-    def _verify_and_publish(
-        self,
-        operation: ImagingOperation,
-        source: ImagingSource,
-        paths: OperationPaths,
-        bad_regions: tuple[ImagingBadRegion, ...] = (),
-    ) -> ImagingOperation:
-        partial, checkpoint, image, manifest = paths.partial, paths.checkpoint, paths.image, paths.manifest
-        image_relpath = paths.image_relpath
-        expected = operation.expected_bytes or 0
-        acquisition_sha256 = operation.acquisition_sha256
-        if acquisition_sha256 is None:
-            raise ImagingAcquisitionError("The acquisition digest was not persisted before verification.")
-        try:
-            if partial.exists():
-                publish_image(partial, image)
-            elif not image.exists():
-                raise ImagingDestinationError("Neither the partial nor the final image exists.")
-            verified, pieces = verify_image_with_pieces(image, expected, acquisition_sha256)
-            if not verified:
-                raise ImagingReadbackError("The published image did not match the acquisition stream.")
-            finished_at = now_utc()
-            piecewise = ImagingPiecewise(chunk_size=PIECE_SIZE, count=len(pieces), hashes=pieces)
-            evidence_class = self._evidence_class(source)
-            manifest_model = ImagingManifest(
-                operation_id=operation.id,
-                case_id=operation.case_id,
-                case_number=operation.case_number,
-                source=source,
-                expected_bytes=expected,
-                copied_bytes=operation.copied_bytes or 0,
-                acquisition_sha256=acquisition_sha256,
-                readback_sha256=acquisition_sha256,
-                image_relpath=image_relpath,
-                piecewise=piecewise,
-                bad_regions=bad_regions,
-                created_at=operation.created_at,
-                finished_at=finished_at,
-                tool_version=settings.version,
-                evidence_class=evidence_class,
-                blocker_mode=source.blocker_mode,
-                limitations=self._limitations(source),
-            )
-            if manifest.exists():
-                self._check_existing_manifest(manifest, expected, acquisition_sha256, pieces)
-            else:
-                write_manifest(manifest, canonical_json(manifest_model.model_dump(mode="json")) + b"\n")
-            verified_operation = self._mark_verified(operation, expected, acquisition_sha256, finished_at)
-            discard_checkpoint(checkpoint)
-            return verified_operation
-        except ImagingAcquisitionError as exc:
-            self._fail_operation(operation, _failure_for(exc))
-            raise
-        except OSError as exc:
-            self._fail_operation(operation, ImagingFailure.PUBLISH_FAILED)
-            raise ImagingPublishError("The image could not be finalized safely.") from exc
-
-    @staticmethod
-    def _read_manifest_payload(path: Path) -> dict[str, object]:
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            raise ImagingDestinationError("The imaging manifest could not be read.") from exc
-        if not isinstance(payload, dict):
-            raise ImagingDestinationError("The imaging manifest is malformed.")
-        return payload
-
-    @staticmethod
-    def _manifest_matches(
-        payload: dict[str, object], expected_bytes: int, expected_sha256: str, pieces: tuple[str, ...] | None = None
-    ) -> bool:
-        try:
-            manifest = ImagingManifest.model_validate(payload)
-        except ValidationError:
-            return False
-        if manifest.expected_bytes != expected_bytes or manifest.acquisition_sha256 != expected_sha256:
-            return False
-        if manifest.piecewise.chunk_size != PIECE_SIZE:
-            return False
-        return pieces is None or manifest.piecewise.hashes == pieces
-
-    @staticmethod
-    def _check_existing_manifest(
-        manifest: Path, expected_bytes: int, expected_sha256: str, pieces: tuple[str, ...]
-    ) -> None:
-        payload = ImagingService._read_manifest_payload(manifest)
-        if not ImagingService._manifest_matches(payload, expected_bytes, expected_sha256, pieces):
-            raise ImagingDestinationError("The existing imaging manifest does not match the verified image.")
-
-    def _mark_verified(
-        self, operation: ImagingOperation, readback_bytes: int, readback_sha256: str, finished_at: datetime
-    ) -> ImagingOperation:
-        with self.transaction() as uow:
-            require_mutator(uow.session, action="complete an imaging acquisition")
-            updated = SqlAlchemyImagingRepository(uow.session).mark_verified(
-                operation.id, readback_bytes, readback_sha256, finished_at
-            )
-            if updated is None:
-                raise NotFoundError(_IMAGING_OPERATION, str(operation.id))
-            uow.before_commit(
-                AuditService(self.session_manager).record_hook(
-                    lambda: for_imaging_event(
-                        AuditAction.IMAGING_COMPLETED,
-                        operation.case_number,
-                        operation.case_id,
-                        operation.id,
-                        {
-                            "expected_bytes": readback_bytes,
-                            "copied_bytes": updated.copied_bytes,
-                            "acquisition_sha256": readback_sha256,
-                            "readback_sha256": readback_sha256,
-                            "blocker_mode": operation.blocker_mode.value,
-                            "image_relpath": updated.image_relpath,
-                            "manifest_relpath": updated.manifest_relpath,
-                            "source_kind": operation.source_kind.value if operation.source_kind else None,
-                        },
-                    ),
-                    self._actor(),
-                )
-            )
-            return updated
-
-    def _fail_operation(
-        self, operation: ImagingOperation, failure: ImagingFailure, *, target: ImagingState | None = None
-    ) -> ImagingOperation | None:
-        with self.transaction() as uow:
-            require_mutator(uow.session, action="record an imaging failure")
-            imaging = SqlAlchemyImagingRepository(uow.session)
-            current = imaging.get(operation.id)
-            if current is None:
-                raise NotFoundError(_IMAGING_OPERATION, str(operation.id))
-            if current.state in INACTIVE_STATES:
-                return current
-            chosen = target or (
-                ImagingState.QUARANTINED if current.state is ImagingState.VERIFYING else ImagingState.FAILED
-            )
-            updated = imaging.mark_failure(operation.id, chosen, failure, now_utc())
-            if updated is None:
-                raise NotFoundError(_IMAGING_OPERATION, str(operation.id))
-            action = (
-                AuditAction.IMAGING_QUARANTINED if chosen is ImagingState.QUARANTINED else AuditAction.IMAGING_FAILED
-            )
-            uow.before_commit(
-                AuditService(self.session_manager).record_hook(
-                    lambda: for_imaging_event(
-                        action,
-                        operation.case_number,
-                        operation.case_id,
-                        operation.id,
-                        {
-                            "failure_category": failure.value,
-                            "state": chosen.value,
-                            "copied_bytes": current.copied_bytes,
-                        },
-                    ),
-                    self._actor(),
-                )
-            )
-            return updated
-
-    @staticmethod
-    def _guard_destination(partial: Path, source: ImagingSource) -> None:
-        if source.kind is not ImagingSourceKind.FILE:
-            return
-        try:
-            source_stat = os.stat(source.node)
-            partial_stat = os.stat(partial)
-        except OSError as exc:
-            raise ImagingDestinationError(
-                "The destination could not be compared with the source; imaging is refused."
-            ) from exc
-        if (source_stat.st_dev, source_stat.st_ino) == (partial_stat.st_dev, partial_stat.st_ino):
-            raise ImagingDestinationError("The destination is the source; imaging into the source is refused.")
+            return self._verify_and_publish(operation, source, paths, checkpoint_regions(paths))
 
     @staticmethod
     def _actor() -> str:
@@ -1078,27 +250,7 @@ class ImagingService(BaseService):
 
     @staticmethod
     def _evidence_class(source: ImagingSource) -> EvidenceClass:
-        if source.software_write_block is not None:
-            return "SOFTWARE_ONLY"
-        if source.kind is ImagingSourceKind.FILE:
-            return "FIXTURE"
-        if source.hardware_write_block:
-            return "HARDWARE_WRITE_BLOCK"
-        return "UNVERIFIED_WRITE_PROTECTION"
-
-    @staticmethod
-    def _limitations(source: ImagingSource) -> tuple[str, ...]:
-        software_block = source.software_write_block
-        if software_block is not None:
-            return BASE_MANIFEST_LIMITATIONS + (
-                f"{software_block.label}: kernel {software_block.kernel_version}; "
-                f"validation {software_block.validation}; software write blocking is not forensic proof.",
-            )
-        if source.kind is ImagingSourceKind.FILE:
-            return BASE_MANIFEST_LIMITATIONS + ("FIXTURE — NOT EVIDENCE.",)
-        if source.blocker_mode is BlockerMode.NONE:
-            return BASE_MANIFEST_LIMITATIONS + (NO_BLOCKER_LIMITATION,)
-        return BASE_MANIFEST_LIMITATIONS
+        return evidence_class(source)
 
     @staticmethod
     def _checkpoint_value(paths: OperationPaths, key: str) -> tuple[bool, object]:
@@ -1123,58 +275,4 @@ class ImagingService(BaseService):
 
     @staticmethod
     def _start_details(source: ImagingSource, paths: OperationPaths | None, *, resumed: bool) -> dict[str, object]:
-        image_relpath = paths.image_relpath if paths is not None else None
-        manifest_relpath = paths.manifest_relpath if paths is not None else None
-        return {
-            "source_kind": source.kind.value,
-            "source_serial": source.serial,
-            "source_size_bytes": source.size_bytes,
-            "source_protection": source.protection,
-            "source_adapter": source.adapter,
-            "synthetic": source.synthetic,
-            "expected_bytes": source.size_bytes,
-            "image_relpath": image_relpath,
-            "manifest_relpath": manifest_relpath,
-            "resumed": resumed,
-            "evidence_class": ImagingService._evidence_class(source),
-            "hardware_write_block": source.hardware_write_block,
-            "blocker_mode": source.blocker_mode.value,
-            "non_evidentiary": source.blocker_mode is BlockerMode.NONE,
-            "software_write_block": (
-                source.software_write_block.model_dump(mode="json") if source.software_write_block is not None else None
-            ),
-        }
-
-    @staticmethod
-    def _close_writer(writer: BinaryIO | None) -> None:
-        if writer is None:
-            return
-        try:
-            writer.flush()
-            os.fsync(writer.fileno())
-        except OSError:
-            pass
-        try:
-            writer.close()
-        except OSError:
-            pass
-
-
-_FAILURE_BY_EXCEPTION: tuple[tuple[type[BaseException] | tuple[type[BaseException], ...], ImagingFailure], ...] = (
-    (ImagingInterruptedError, ImagingFailure.INTERRUPTED),
-    (ImagingSourceUnavailableError, ImagingFailure.SOURCE_UNAVAILABLE),
-    (ImagingSourceChangedError, ImagingFailure.SOURCE_CHANGED),
-    ((ImagingSourceReadError, EOFError, BlockingIOError), ImagingFailure.SOURCE_READ_FAILED),
-    (ImagingDestinationExistsError, ImagingFailure.DESTINATION_EXISTS),
-    (ImagingDestinationError, ImagingFailure.DESTINATION_WRITE_FAILED),
-    (ImagingReadbackError, ImagingFailure.READBACK_MISMATCH),
-    (ImagingPublishError, ImagingFailure.PUBLISH_FAILED),
-    (OSError, ImagingFailure.DESTINATION_WRITE_FAILED),
-)
-
-
-def _failure_for(exc: Exception) -> ImagingFailure:
-    for kinds, failure in _FAILURE_BY_EXCEPTION:
-        if isinstance(exc, kinds):
-            return failure
-    return ImagingFailure.INTERNAL_ERROR
+        return start_details(source, paths, resumed=resumed)

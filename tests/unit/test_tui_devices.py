@@ -6,6 +6,7 @@ import pytest
 from rich.text import Text
 from textual.widgets import DataTable, Input, Static
 
+from tests.helpers import _settle, _text
 from trace_core.tui.app import TraceApp
 
 pytestmark = [pytest.mark.unit, pytest.mark.anyio]
@@ -19,13 +20,6 @@ def _rows(app: TraceApp) -> list[list[str]]:
 
     table = app.query_one("#device-table", DataTable)
     return [[str(cell) for cell in table.get_row_at(index)] for index in range(table.row_count)]
-
-
-def _text(widget) -> str:  # type: ignore[no-untyped-def]
-    from rich.text import Text
-
-    renderable = widget.render()
-    return renderable.plain if isinstance(renderable, Text) else str(renderable)
 
 
 def _detail(app: TraceApp) -> str:
@@ -50,15 +44,6 @@ async def _wait_detail(app: TraceApp, pilot, needle: str, tries: int = 40) -> st
         except Exception:
             continue
     return _detail(app)
-
-
-async def _settle(app: TraceApp, pilot, tries: int = 100) -> None:  # type: ignore[no-untyped-def]
-    for _ in range(tries):
-        await pilot.pause()
-        if not app.workers:
-            return
-        await app.workers.wait_for_complete()
-    raise AssertionError("background refresh did not settle")
 
 
 async def test_the_devices_tab_mounts(session_manager, device_file_env: Path) -> None:

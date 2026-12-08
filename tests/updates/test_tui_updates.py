@@ -1,17 +1,12 @@
 import pytest
-from rich.text import Text
 from textual.widgets import ListView, Static
 
+from tests.helpers import _text
 from trace_core.core.database.session import DatabaseSessionManager
 from trace_core.tui.app import TraceApp
 from trace_core.tui.status import StatusModal
 
 pytestmark = [pytest.mark.unit, pytest.mark.anyio]
-
-
-def _text(widget) -> str:  # type: ignore[no-untyped-def]
-    renderable = widget.render()
-    return renderable.plain if isinstance(renderable, Text) else str(renderable)
 
 
 async def _open_updates(pilot, app) -> StatusModal:  # type: ignore[no-untyped-def]

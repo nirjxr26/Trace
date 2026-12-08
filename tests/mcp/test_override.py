@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import pytest
-from conftest import ClientHarness  # type: ignore[import-not-found]
+from harness import ClientHarness  # type: ignore[import-not-found]
 
 from trace_core.audit import signing
 from trace_core.core.fs import ensure_dir

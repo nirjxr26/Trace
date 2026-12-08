@@ -2,6 +2,7 @@
 
 import pytest
 
+from tests.helpers import TickClock
 from trace_core.cases.dto import CaseCreateDto
 from trace_core.cases.service import CaseService
 from trace_core.cli.shell import InteractiveShell
@@ -242,9 +243,9 @@ def test_shell_edit_clear_rules(service: CaseService, monkeypatch: pytest.Monkey
     shell = InteractiveShell()
     shell.service = service
     answers = iter(["   ", "   ", "", "", "", ""])
-    monkeypatch.setattr("trace_core.cases.shell_handler.Prompt.ask", lambda *a, **k: next(answers))
-    monkeypatch.setattr("trace_core.cases.shell_handler.prompt_optional", lambda *a, **k: "")
-    monkeypatch.setattr("trace_core.cases.shell_handler.prompt_confirm", lambda *a, **k: True)
+    monkeypatch.setattr("trace_core.cases.shell_interactive.Prompt.ask", lambda *a, **k: next(answers))
+    monkeypatch.setattr("trace_core.cases.shell_interactive.prompt_optional", lambda *a, **k: "")
+    monkeypatch.setattr("trace_core.cases.shell_interactive.prompt_confirm", lambda *a, **k: True)
     shell.execute_line("case edit 2026-CLR-0001")
 
     updated = service.get_case("2026-CLR-0001")
@@ -275,7 +276,7 @@ def test_shell_imaging_reserves_acquires_and_abandons(
     source = synthetic.write_disk(Path(tmp_path) / "fixture.dd", size=1024)
     handler = CaseShellCommandHandler()
     context = ShellContext(service=service)
-    monkeypatch.setattr("trace_core.cases.shell_handler.prompt_confirm", lambda *a, **k: True)
+    monkeypatch.setattr("trace_core.cases.shell_imaging.prompt_confirm", lambda *a, **k: True)
 
     assert handler.execute("imaging-reserve", [case.number], context) is True
     reserved = ImagingService(service.session_manager).list_for_case(case.number)[0]
@@ -300,7 +301,7 @@ def test_shell_review_toggles_the_case_status(
     service.create_case(CaseCreateDto(number="2026-RV-0001", title="Review Shell", lead_examiner="Inv"))
     shell = InteractiveShell()
     shell.service = service
-    monkeypatch.setattr("trace_core.cases.shell_handler.prompt_confirm", lambda *a, **k: True)
+    monkeypatch.setattr("trace_core.cases.shell_interactive.prompt_confirm", lambda *a, **k: True)
 
     shell.execute_line("case review 2026-RV-0001")
     assert "moved under review." in capsys.readouterr().out
@@ -313,21 +314,11 @@ def test_shell_review_toggles_the_case_status(
 
 def test_shell_list_limit_offset_recent_parity(service: CaseService, capsys: pytest.CaptureFixture[str]) -> None:
     """Verify shell list honors --limit/--offset/--recent like the Typer CLI."""
-    from datetime import UTC, datetime, timedelta
-
     from trace_core.cases.dto import CaseCreateDto
     from trace_core.cli.shell import InteractiveShell
     from trace_core.core.clock import reset_clock, set_clock
 
-    class _TickClock:
-        def __init__(self) -> None:
-            self.now_value = datetime(2026, 1, 1, tzinfo=UTC)
-
-        def now(self) -> datetime:
-            self.now_value += timedelta(seconds=1)
-            return self.now_value
-
-    set_clock(_TickClock())
+    set_clock(TickClock())
     try:
         for i in range(1, 4):
             service.create_case(CaseCreateDto(number=f"2026-LIM-{i:04d}", title=f"Limit Case {i}", lead_examiner="Ex"))

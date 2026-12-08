@@ -1,4 +1,4 @@
-from conftest import ClientHarness  # type: ignore[import-not-found]
+from harness import ClientHarness  # type: ignore[import-not-found]
 
 from trace_core.mcp.constants import ALL_TOOLS, READ_TOOLS, TOOL_AUDIT_KEYS_LIST, TOOL_AUDIT_VERIFY
 from trace_core.mcp.tools import DESTRUCTIVE, OPEN_WORLD_READ, READ_ONLY, WRITE
