@@ -22,11 +22,11 @@ RESTART_REQUIRED_MESSAGE = "Trace will restart to complete this update."
 UPDATE_INSTALLED_MESSAGE = "Update installed successfully. Restart to view changes."
 
 _FAILED_STAGE = {
-    "staging": Stage.VERIFY,
-    "health": Stage.HEALTH,
-    "migration": Stage.INSTALL,
-    "recovery": Stage.HEALTH,
-    "activation": Stage.HEALTH,
+    UpdateFailureStage.STAGING.value: Stage.VERIFY,
+    UpdateFailureStage.HEALTH.value: Stage.HEALTH,
+    UpdateFailureStage.MIGRATION.value: Stage.INSTALL,
+    UpdateFailureStage.RECOVERY.value: Stage.HEALTH,
+    UpdateFailureStage.ACTIVATION.value: Stage.HEALTH,
 }
 
 
@@ -126,8 +126,10 @@ class UpdateProgressDisplay(ProgressCallback):
         console.print("")
         console.print("Updating Trace...")
         console.print("")
-        if not self.tty:
-            return
+        if self.tty:
+            self._start_spinner()
+
+    def _start_spinner(self) -> None:
         self._spinner = ThothSpinner(
             spinner_style="npm_dots",
             message_text=f"Installing {safe_text(self.product)} v{safe_text(self.target)}",
@@ -173,18 +175,18 @@ class UpdateProgressDisplay(ProgressCallback):
                 label = f"{label} — {format_mb(self.download_read)} of {format_mb(self.download_total)}"
             console.print(step_line(status, label))
 
-    def finish(self, dto: UpdateResultDto, current: str) -> None:
+    def _version_note(self, current: str) -> str:
         # `current` is the version captured before the update ran. After the pointer flips,
         # saying "Still on v<current>" names a release that is no longer active.
         active = _active_version()
         if active is None:
-            version_note = (
-                f"Active release: could not be read. The release before this update was v{safe_text(current)}."
-            )
-        elif active == current:
-            version_note = f"Still on v{safe_text(active)}."
-        else:
-            version_note = f"Active release is v{safe_text(active)}; it was v{safe_text(current)} before the update."
+            return f"Active release: could not be read. The release before this update was v{safe_text(current)}."
+        if active == current:
+            return f"Still on v{safe_text(active)}."
+        return f"Active release is v{safe_text(active)}; it was v{safe_text(current)} before the update."
+
+    def finish(self, dto: UpdateResultDto, current: str) -> None:
+        version_note = self._version_note(current)
         if dto.result == UpdateResult.SUCCESS:
             for stage in STAGE_ORDER:
                 self.statuses[stage] = StageStatus.DONE
@@ -202,6 +204,9 @@ class UpdateProgressDisplay(ProgressCallback):
             self._stop()
             closing_block("▲", "The update was rolled back.", version_note, token="warning")
             return
+        self._finish_failed(dto, version_note)
+
+    def _finish_failed(self, dto: UpdateResultDto, version_note: str) -> None:
         failed_stage = _FAILED_STAGE.get(str(dto.failure_stage or ""))
         if failed_stage is not None:
             self.statuses[failed_stage] = StageStatus.FAILED

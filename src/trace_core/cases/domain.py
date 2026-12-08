@@ -118,9 +118,12 @@ _VALID_TRANSITIONS: dict[CaseStatus, set[CaseStatus]] = {
 }
 
 
+_NO_TRANSITIONS: frozenset[CaseStatus] = frozenset()
+
+
 def can_transition(current: CaseStatus, target: CaseStatus) -> bool:
     """Check if transition between statuses is allowed."""
-    return target in _VALID_TRANSITIONS.get(current, set())
+    return target in _VALID_TRANSITIONS.get(current, _NO_TRANSITIONS)
 
 
 class StatusFilter(StrEnum):

@@ -6,14 +6,15 @@ from uuid import UUID
 import typer
 from rich.prompt import Confirm, Prompt
 
-from trace_core.cases.domain import CaseStatus, is_archived_filter, parse_status_value
+from trace_core.cases.domain import CaseStatus, parse_status_value
 from trace_core.cases.dto import (
     CaseCreateDto,
     CaseFilterDto,
     CaseUpdateDto,
+    archived_scope,
     parse_tags,
 )
-from trace_core.cases.renderers import render_case, render_case_detail, render_cases
+from trace_core.cases.renderers import render_acquired_image, render_case, render_case_detail, render_cases
 from trace_core.cases.service import CaseService
 from trace_core.core.cli.error_handler import capture_cli_errors
 from trace_core.core.cli.exit_codes import EXIT_ERROR, EXIT_SUCCESS
@@ -150,12 +151,7 @@ def _acquire_operation(operation_id: UUID, options: _AcquireOptions, force: bool
             no_write_blocker=options.no_write_blocker,
             progress=_progress,
         )
-        render_success(f"Image byte-verified for operation {operation.id}.")
-        console.print(f"  Blocker     {operation.blocker_mode.value}")
-        console.print(f"  SHA-256   {operation.acquisition_sha256}")
-        console.print(f"  Bytes     {operation.copied_bytes}")
-        console.print(f"  Image     {operation.image_relpath}")
-        console.print(f"  Manifest  {operation.manifest_relpath}")
+        render_acquired_image(operation)
 
 
 @case_app.command("imaging-acquire")
@@ -298,8 +294,7 @@ def list_cases(
         service = _get_service()
 
         case_status: CaseStatus | None = parse_status_value(status)
-        include_deleted = all_cases or is_archived_filter(status)
-        deleted_only = is_archived_filter(status) and not all_cases
+        include_deleted, deleted_only = archived_scope(status, all_cases)
 
         filter_dto = CaseFilterDto(
             status=case_status,
@@ -317,7 +312,7 @@ def list_cases(
 @case_app.command("show")
 def show_case(
     identifier: str = typer.Argument(..., help="Case number (e.g. '2026-CR-0001') or UUID"),
-    output: str = typer.Option("table", "--output", "-o", help="table|json"),
+    output: str = typer.Option("table", "--output", "-o", help=OUTPUT_HELP),
 ) -> None:
     """Display comprehensive case details."""
     with capture_cli_errors("Show Case", default_remediation="Run `trace case list` to inspect available cases."):

@@ -13,6 +13,7 @@ from trace_core.cases.domain import (
     MAX_TITLE,
     Case,
     CaseStatus,
+    is_archived_filter,
 )
 from trace_core.core.dto import BaseCreateDto, BaseFilterDto, BaseResponseDto, BaseUpdateDto
 
@@ -81,3 +82,9 @@ def parse_tags(value: str | None) -> list[str] | None:
     if value is None:
         return None
     return [t.strip() for t in value.split(",") if t.strip()]
+
+
+def archived_scope(raw_status: str | None, include_all: bool) -> tuple[bool, bool]:
+    """(include_deleted, deleted_only) for a status filter. Single source for CLI and shell."""
+    archived = is_archived_filter(raw_status)
+    return (include_all or archived, archived and not include_all)

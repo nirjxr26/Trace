@@ -58,6 +58,12 @@ class AuditListRequest:
 
 
 def register(server: MCPServer, ctx: ServerContext) -> None:
+    _register_ledger(server, ctx)
+    _register_bundles(server, ctx)
+    _register_keys(server, ctx)
+
+
+def _register_ledger(server: MCPServer, ctx: ServerContext) -> None:
     @mcp_tool(server, TOOL_AUDIT_LIST, annotations=READ_ONLY, description="List audit ledger events.")
     def trace_audit_list(
         case_number: CaseNumber | None = None,
@@ -93,6 +99,8 @@ def register(server: MCPServer, ctx: ServerContext) -> None:
     async def trace_audit_verify(mcp_ctx: Context) -> dict:
         return await _run_verify(ctx, mcp_ctx)
 
+
+def _register_bundles(server: MCPServer, ctx: ServerContext) -> None:
     @mcp_tool(
         server,
         TOOL_AUDIT_EXPORT,
@@ -120,6 +128,8 @@ def register(server: MCPServer, ctx: ServerContext) -> None:
     ) -> dict:
         return execute(ctx, TOOL_AUDIT_DECRYPT, lambda: _decrypt(filename, overwrite, confirm))
 
+
+def _register_keys(server: MCPServer, ctx: ServerContext) -> None:
     @mcp_tool(
         server,
         TOOL_AUDIT_KEYS_INIT,
@@ -164,7 +174,7 @@ async def _run_verify(ctx: ServerContext, mcp_ctx: Context) -> Any:
 
     payload = await anyio.to_thread.run_sync(work)
     message = "Verification failed" if payload.is_error else "Verified"
-    await mcp_ctx.report_progress(payload.structured_content.get("events_verified", 0), None, message)
+    await mcp_ctx.report_progress((payload.structured_content or {}).get("events_verified", 0), None, message)
     return payload
 
 

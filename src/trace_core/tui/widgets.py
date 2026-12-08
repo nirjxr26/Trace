@@ -130,6 +130,10 @@ def selected_item[T](table: DataTable, items: Sequence[T]) -> T | None:
     return items[idx]
 
 
+def matches_query(query: str, *values: str | None) -> bool:
+    return any(query in (value or "").lower() for value in values)
+
+
 class PagedTable(DataTable):
     """DataTable that reports vertical scrolling to a callback."""
 
@@ -205,10 +209,6 @@ class ThothSpinner(Static):
         if self._tick_timer is not None:
             self._tick_timer.stop()
             self._tick_timer = None
-
-    def set_text(self, text: str) -> None:
-        self._message.configure(pinned_text=text)
-        self.tick()
 
     def tick(self) -> None:
         if not self.display:
@@ -303,13 +303,12 @@ class TablePane[T](Vertical):
             start = len(self._items)
             self._items.extend(new_items)
             self._keys.extend(new_keys)
-        elif patch:
-            start = 0
         else:
             start = 0
-            self._items = new_items
-            self._keys = new_keys
-            table.clear()
+            if not patch:
+                self._items = new_items
+                self._keys = new_keys
+                table.clear()
         cursor = table.cursor_row if table.cursor_row is not None else 0
         for offset, item in enumerate(new_items):
             index = start + offset

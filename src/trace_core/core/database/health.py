@@ -1,5 +1,6 @@
 """Single source for DB health snapshots shared by CLI status and TUI database tab."""
 
+import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import NamedTuple
@@ -9,8 +10,12 @@ from trace_core.core.logging import get_logger
 
 # PostgreSQL undefined_table / undefined_column; SQLite's own spelling.
 _UNDEFINED_RELATION_SQLSTATE = {"42P01", "42703"}
-# PostgreSQL says "does not exist"; SQLite says "no such table"/"no such column".
-_MISSING_RELATION_MESSAGES = ("no such table", "no such column", "does not exist", "doesn't exist")
+# PostgreSQL says a relation/column "does not exist"; SQLite says "no such table"/"no such
+# column". Anchored to those nouns: a bare "does not exist" also matches a missing
+# database, role or function, which is not a schema-drift condition.
+_MISSING_RELATION_RE = re.compile(
+    r"\bno such (?:table|column)\b|\b(?:relation|table|column)\b[^\n]*\bdoes(?: not|n't) exist\b"
+)
 
 
 def is_missing_relation_error(exc: BaseException) -> bool:
@@ -28,7 +33,7 @@ def is_missing_relation_error(exc: BaseException) -> bool:
     if orig is not None:
         args = getattr(orig, "args", ())
         candidates.extend(str(a).lower() for a in args if isinstance(a, str))
-    return any(marker in text for text in candidates for marker in _MISSING_RELATION_MESSAGES)
+    return any(_MISSING_RELATION_RE.search(text) for text in candidates)
 
 
 class AppliedMigration(NamedTuple):

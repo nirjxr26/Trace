@@ -9,7 +9,7 @@ import json
 from collections.abc import Iterator
 from pathlib import Path
 
-from sqlalchemy import ColumnElement, func, select
+from sqlalchemy import ColumnElement, Select, func, select
 from sqlalchemy.orm import Session
 
 from trace_core.core.fs import atomic_write_lines
@@ -39,7 +39,7 @@ def _record_dict(row: DeviceFingerprintModel) -> dict[str, object]:
     }
 
 
-def _node_subquery(case_number: str):
+def _node_subquery(case_number: str) -> Select[tuple[str]]:
     return select(CaseDeviceModel.node).where(CaseDeviceModel.case_number == case_number)
 
 

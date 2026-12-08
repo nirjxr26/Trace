@@ -41,37 +41,40 @@ def _applied_cell(applied_at: Any, status: str) -> str:
     return "N/A" if status == "Applied" else "-"
 
 
-def _migration_table(entries: list[tuple], bp: str, term_w: int) -> tuple[list[tuple[str, dict]], list[list]]:
+def _migration_table(
+    entries: list[tuple], bp: str, term_w: int
+) -> tuple[list[tuple[str, dict[str, Any]]], list[list[Any]]]:
     """Migration columns and rows from one spec: XS keeps Ver/Name, wider adds Status/Applied."""
-    specs: list[tuple[str, bool, dict, Any]] = [
+    wide = bp != "XS"
+    specs: list[tuple[str, bool, dict[str, Any], Any]] = [
         (
             "Ver",
             True,
             {"style": "bold", "no_wrap": True, "max_width": 5},
-            lambda version, name, status, applied_at: str(version),
+            lambda version, *_rest: str(version),
         ),
         (
             "Name",
             True,
             {"overflow": "ellipsis", "max_width": max(16, term_w - 50)},
-            lambda version, name, status, applied_at: name,
+            lambda _version, name, _status, _applied_at: name,
         ),
         (
             "Status",
-            bp != "XS",
+            wide,
             {"no_wrap": True, "max_width": 10},
-            lambda version, name, status, applied_at: (
+            lambda _version, _name, status, _applied_at: (
                 Text("Applied", style="green") if status == "Applied" else Text("Pending", style="yellow")
             ),
         ),
         (
             "Applied",
-            bp != "XS",
+            wide,
             {"style": "dim", "no_wrap": True, "max_width": 14},
-            lambda version, name, status, applied_at: _applied_cell(applied_at, status),
+            lambda _version, _name, status, applied_at: _applied_cell(applied_at, status),
         ),
     ]
-    columns: list[tuple[str, dict]] = [(header, opts) for header, visible, opts, _ in specs if visible]
+    columns: list[tuple[str, dict[str, Any]]] = [(header, opts) for header, visible, opts, _ in specs if visible]
     rows = [[cell(*entry) for _, visible, _, cell in specs if visible] for entry in entries]
     return columns, rows
 
@@ -108,10 +111,10 @@ def db_status() -> None:
         # Inspect tables
         tables, applied, pending = snap.tables, snap.applied, snap.pending
 
-        tables_str = ", ".join(tables) if tables else "None"
+        tables_str = ", ".join(tables)
         if bp == "XS":
             tables_str = fit_text(tables_str, max(20, term_w - 12))
-        console.print("\n[bold]Tables:[/bold] " + (tables_str if tables else "[dim]None[/dim]"))
+        console.print("\n[bold]Tables:[/bold] " + (tables_str or "[dim]None[/dim]"))
 
         columns, rows = _migration_table(migration_entries(applied, pending), bp, term_w)
         render_minimalist_table(

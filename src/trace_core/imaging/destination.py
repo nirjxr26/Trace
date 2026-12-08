@@ -17,6 +17,7 @@ from trace_core.imaging.stream import CHUNK_SIZE, PIECE_SIZE, verify_raw_with_pi
 
 CHECKPOINT_NAME = "image.partial.checkpoint.json"
 _PARTIAL_NAME = "image.partial"
+_IMAGE_EXISTS = "The final image already exists; it was not overwritten."
 
 
 def partial_path(operation_dir: Path) -> Path:
@@ -99,8 +100,7 @@ def publish_exclusive(
         raise exists_error()
     except OSError:
         _copy_exclusive(temp, target, exists_error=exists_error, write_error=write_error)
-        return target.stat()
-    return temp.stat()
+    return target.stat()
 
 
 def _copy_exclusive(
@@ -133,7 +133,7 @@ def _copy_exclusive(
 
 def publish_image(partial: Path, image: Path) -> None:
     if image.exists():
-        raise ImagingDestinationExistsError("The final image already exists; it was not overwritten.")
+        raise ImagingDestinationExistsError(_IMAGE_EXISTS)
     try:
         partial.stat()
     except OSError as exc:
@@ -141,7 +141,7 @@ def publish_image(partial: Path, image: Path) -> None:
     published_stat = publish_exclusive(
         partial,
         image,
-        exists_error=lambda: ImagingDestinationExistsError("The final image already exists; it was not overwritten."),
+        exists_error=lambda: ImagingDestinationExistsError(_IMAGE_EXISTS),
         write_error=lambda: ImagingDestinationError("The destination could not be created exclusively."),
     )
     try:

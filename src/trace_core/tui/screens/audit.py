@@ -95,7 +95,7 @@ class AuditView(TablePane[AuditEventSummaryDto]):
     def _filter(self, before_seq: int | None = None, limit: int = PAGE_ROWS) -> AuditFilterDto:
         return AuditFilterDto(
             case_number=self._scope,
-            search=self.query_one("#audit-search", Input).value.strip() or None,
+            search=self.query_one(f"#{self.SEARCH_ID}", Input).value.strip() or None,
             before_seq=before_seq,
             limit=limit,
         )
@@ -171,9 +171,9 @@ class AuditView(TablePane[AuditEventSummaryDto]):
 
     def row_cells(self, event: AuditEventSummaryDto, selected: bool) -> list:  # type: ignore[no-untyped-def]
         from trace_core.audit.renderers import short_action_label
-        from trace_core.tui.theme import SELECT_PREFIX
+        from trace_core.tui.theme import SELECT_PREFIX, UNSELECTED_PREFIX
 
-        prefix = SELECT_PREFIX if selected else "  "
+        prefix = SELECT_PREFIX if selected else UNSELECTED_PREFIX
         return [f"{prefix}{event.seq}", short_action_label(event.action)]
 
     def _observed(self):  # type: ignore[no-untyped-def]
@@ -256,7 +256,7 @@ class AuditView(TablePane[AuditEventSummaryDto]):
         if unreadable:
             body.append("unreadable — details cannot be shown\n", style="dim")
 
-    def _append_subject_device(self, body: Text, e: AuditEventDto, details: dict) -> str:
+    def _append_subject_device(self, body: Text, e: AuditEventDto, details: dict) -> None:
         from trace_core.devices.renderers import device_heading
 
         section_head(body, "SUBJECT DEVICE")
@@ -270,7 +270,6 @@ class AuditView(TablePane[AuditEventSummaryDto]):
             kv_row(body, "Evidence label", str(details.get("label") or ""))
         else:
             body.append("  No subject device recorded.\n", style="dim")
-        return node
 
     def _append_recorded_changes(self, body: Text, details: dict) -> None:
         from trace_core.audit.renderers import format_change_value
@@ -370,7 +369,6 @@ class AuditView(TablePane[AuditEventSummaryDto]):
 
     def _export_chosen(self, choice: str | None) -> None:
         from trace_core.audit.helpers import default_export_path
-        from trace_core.tui.forms import TextInputModal
 
         if choice == "plain":
             self.app.push_screen(
@@ -393,8 +391,6 @@ class AuditView(TablePane[AuditEventSummaryDto]):
             confirm_overwrite(self, path, lambda: self._export_to(path, None))
 
     def _sealed_chosen(self, path: str | None) -> None:
-        from trace_core.tui.forms import TextInputModal
-
         if not path:
             return
         self.app.push_screen(
@@ -417,8 +413,6 @@ class AuditView(TablePane[AuditEventSummaryDto]):
         confirm_overwrite(self, str(plain_destination(path)), lambda: self._ask_open_passphrase(path))
 
     def _ask_open_passphrase(self, path: str) -> None:
-        from trace_core.tui.forms import TextInputModal
-
         self.app.push_screen(
             TextInputModal("Passphrase", "exact passphrase used when sealing", required=True, password=True),
             lambda value: self._decrypt_from(path, value) if value else None,

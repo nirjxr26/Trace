@@ -5903,6 +5903,11 @@ irjxr26, which would imply changelog/nirjxr26/. Appended to the existing changel
 - Files: README.md, pyproject.toml, uv.lock, src/trace_core/__init__.py, src/trace_core/core/settings.py, src/trace_core/tui/screens/imaging.py, tests/unit/test_imaging_blocker_mode.py, changelog/nirjxr26/changelog.md.
 - Verification: ruff format --check ., ruff check ., mypy --platform linux src tests pass; full suite 1801 passed, 21 skipped.
 
+## 2026-12-08
+- Summary: Release v0.6.7. Fourth quality pass: 210 fixes across core/cases, devices/imaging, MCP and release tooling, TUI and updates/updater, driven by five parallel subagents. Includes latent bug fixes: one structlog configuration, per-manager schema readiness, real primary-key resolution, anchored missing-relation detection, smartctl causes no longer leaking to generic tools, installer editable retry success, update failure-stage mapping, cache TTL bypass, device gate fail-open, cache entry without payload, and path-safe filename rejection. Version bumped in project metadata, README, settings, lockfile and sample tool version.
+- Files: README.md, pyproject.toml, uv.lock, src/trace_core/__init__.py, src/trace_core/core/settings.py, src/trace_core/tui/screens/imaging.py, tests/unit/test_imaging_blocker_mode.py, plus the 200+ files changed by this pass, changelog/nirjxr26/changelog.md.
+- Verification: ruff format --check and ruff check clean; mypy clean (289 files); full suite 1818 passed, 21 skipped.
+
 ## 2026-12-07
 - Summary: Release v0.6.6. Fix all 35 open SonarCloud issues and restructure MCP tool text output. Sonar: unused parameters, duplicated literals, cognitive complexity in imaging vault, imaging TUI, updater retention and installer PowerShell, empty protocol methods, shell case defaults and positional parameters, exception tests with one invocation. MCP: per-tool concise text renderers for cases, audit events, verify summary, devices and status; structured_content keeps the complete payload and resources stay compact JSON.
 - Files: README.md, pyproject.toml, uv.lock, src/trace_core/__init__.py, src/trace_core/core/settings.py, src/trace_core/tui/screens/imaging.py, tests/unit/test_imaging_blocker_mode.py, plus the files changed in this pass (mcp, updates, trace_updater, devices, cases, core, tui, install scripts, tests), changelog/nirjxr26/changelog.md.

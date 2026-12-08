@@ -37,8 +37,6 @@ class ForensicOperationGate:
 
             get_logger().debug("forensic operation probe failed", error=str(exc))
             return GateDecision.UNKNOWN
-        if result is True:
-            return GateDecision.ACTIVE_OPERATION
         if result is None:
             return GateDecision.UNKNOWN
-        return GateDecision.ALLOWED
+        return GateDecision.ACTIVE_OPERATION if result else GateDecision.ALLOWED

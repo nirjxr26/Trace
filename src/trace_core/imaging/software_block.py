@@ -238,41 +238,33 @@ def preflight_software_write_block(node: str) -> SoftwareWriteBlock:
     read_only = _block_device_read_only(node)
     refusals = (
         (
-            automount,
             automount != AutoState.DISABLED,
             "Automount preflight is unknown or enabled; software write blocking refused.",
         ),
         (
-            raid_lvm,
             raid_lvm != AutoState.DISABLED,
             "RAID/LVM auto-activation preflight is unknown or enabled; software write blocking refused.",
         ),
-        (udev, not udev, "No kernel write-block udev rule was found; software write blocking refused."),
+        (not udev, "No kernel write-block udev rule was found; software write blocking refused."),
         (
-            mounted,
             mounted is None or mounted,
             "The source mount state could not be cleared; software write blocking refused.",
         ),
         (
-            read_only,
             read_only is not True,
             "The whole block device is not kernel read-only; software write blocking refused.",
         ),
     )
-    for _, refused, message in refusals:
+    for refused, message in refusals:
         if refused:
             raise ImagingSourceUnavailableError(message)
-    if mounted is None or read_only is None:
-        raise ImagingSourceUnavailableError(
-            "The source state could not be determined; software write blocking refused."
-        )
     return SoftwareWriteBlock(
         kernel_version=kernel,
         automount=automount,
         raid_lvm=raid_lvm,
         udev_rules=udev,
-        source_mounted=mounted,
-        block_device_read_only=read_only,
+        source_mounted=bool(mounted),
+        block_device_read_only=bool(read_only),
         io_path="O_RDONLY source read path; no SG_IO or SMART commands during acquisition",
         validation="OPERATOR_VALIDATION_REQUIRED",
     )

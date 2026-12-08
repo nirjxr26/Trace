@@ -265,7 +265,7 @@ class CaseService(BaseService):
                 )
 
             before = tracked_snapshot(case)
-            after = tracked_snapshot(case)
+            after = dict(before)
             if dto.title is not None:
                 after["title"] = dto.title
             if dto.lead_examiner is not None:

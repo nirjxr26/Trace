@@ -106,10 +106,24 @@ class UpdateFailureStage(StrEnum):
     @classmethod
     def from_state(cls, state: UpdateState) -> "UpdateFailureStage":
         """Single source mapping lifecycle states to persisted stages."""
-        if state in (UpdateState.CHECKING, UpdateState.AVAILABLE, UpdateState.READY_TO_INSTALL):
+        if state in (
+            UpdateState.CHECKING,
+            UpdateState.AVAILABLE,
+            UpdateState.AVAILABLE_BUT_DEFERRED,
+            UpdateState.AVAILABLE_BUT_POLICY_BLOCKED,
+        ):
             return cls.POLICY
-        if state in (UpdateState.DOWNLOADING, UpdateState.STAGED, UpdateState.INSTALLING):
+        if state in (
+            UpdateState.READY_TO_INSTALL,
+            UpdateState.DOWNLOADING,
+            UpdateState.STAGED,
+            UpdateState.INSTALLING,
+        ):
             return cls.STAGING
-        if state in (UpdateState.MIGRATING, UpdateState.HEALTH_CHECK, UpdateState.ROLLING_BACK):
+        if state is UpdateState.MIGRATING:
+            return cls.MIGRATION
+        if state is UpdateState.HEALTH_CHECK:
             return cls.HEALTH
+        if state in (UpdateState.ROLLING_BACK, UpdateState.RECOVERY_REQUIRED):
+            return cls.RECOVERY
         return cls.UNKNOWN

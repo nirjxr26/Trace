@@ -8,7 +8,15 @@ from trace_core.updates.signing import verify_artifact_signature_file, verify_ma
 
 def is_safe_filename(name: str) -> bool:
     """Single source for artifact filename safety. Shared by verifier/updater/release tooling."""
-    return bool(name) and "/" not in name and "\\" not in name and ".." not in name
+    return (
+        bool(name)
+        and name != "."
+        and ":" not in name
+        and "\x00" not in name
+        and "/" not in name
+        and "\\" not in name
+        and ".." not in name
+    )
 
 
 def assert_safe_filename(name: str) -> str:
@@ -45,7 +53,6 @@ def verify_artifact_content(path: Path, artifact: ManifestArtifact) -> None:
 
 
 def verify_named_artifact(path: Path, artifact: ManifestArtifact) -> None:
-    assert_safe_filename(artifact.filename)
     if path.name != artifact.filename:
         raise UpdateVerificationError(f"filename mismatch: {path.name} != {artifact.filename}")
     verify_artifact_content(path, artifact)

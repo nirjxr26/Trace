@@ -62,8 +62,8 @@ def run_capped(
     *,
     timeout: int = TIMEOUT_SECONDS,
     cap: int = STDOUT_CAP,
-    timeout_cause: UnknownCause = UnknownCause.SMARTCTL_TIMEOUT,
-    malformed_cause: UnknownCause = UnknownCause.SMARTCTL_MALFORMED,
+    timeout_cause: UnknownCause = UnknownCause.UNKNOWN_OTHER,
+    malformed_cause: UnknownCause = UnknownCause.UNKNOWN_OTHER,
 ) -> bytes:
     """Run a fixed argv list and return stdout, refusing anything over `cap` bytes.
 
@@ -111,7 +111,7 @@ def run_capped(
             chunks.append(chunk)
     except (OSError, ValueError) as exc:
         _terminate(proc)
-        raise HelperFailure(UnknownCause.TOOL_MISSING, f"{argv[0]} could not be read") from exc
+        raise HelperFailure(UnknownCause.UNKNOWN_OTHER, f"{argv[0]} could not be read") from exc
     finally:
         timer.cancel()
         stream.close()
@@ -144,7 +144,7 @@ def _terminate(proc: subprocess.Popen[bytes]) -> None:
         structlog.get_logger().warning("device helper did not exit after kill", pid=proc.pid)
 
 
-def decode_json(raw: bytes, *, tool: str, cause: UnknownCause = UnknownCause.SMARTCTL_MALFORMED) -> Any:
+def decode_json(raw: bytes, *, tool: str, cause: UnknownCause) -> Any:
     try:
         return json.loads(raw.decode("utf-8", errors="replace"))
     except ValueError as exc:
@@ -178,8 +178,12 @@ def enrich_fingerprint(node: str, interface: DeviceInterface) -> tuple[UnknownCa
     try:
         if (cause := smartctl_readiness()) is not None:
             return cause, None, None
-        raw = run_capped(["smartctl", "-d", device_type, "-j", "-i", node])
-        document = decode_json(raw, tool="smartctl")
+        raw = run_capped(
+            ["smartctl", "-d", device_type, "-j", "-i", node],
+            timeout_cause=UnknownCause.SMARTCTL_TIMEOUT,
+            malformed_cause=UnknownCause.SMARTCTL_MALFORMED,
+        )
+        document = decode_json(raw, tool="smartctl", cause=UnknownCause.SMARTCTL_MALFORMED)
     except HelperFailure as failure:
         return failure.cause, None, None
     if not isinstance(document, dict) or not smartctl_reported_no_error(document):
@@ -237,7 +241,12 @@ def smartctl_readiness() -> UnknownCause | None:
 
 def _readiness_now() -> UnknownCause | None:
     try:
-        raw = run_capped(["smartctl", "--version"], timeout=VERSION_TIMEOUT)
+        raw = run_capped(
+            ["smartctl", "--version"],
+            timeout=VERSION_TIMEOUT,
+            timeout_cause=UnknownCause.SMARTCTL_TIMEOUT,
+            malformed_cause=UnknownCause.SMARTCTL_MALFORMED,
+        )
     except HelperFailure as failure:
         return failure.cause
     parsed = parse_version(raw)

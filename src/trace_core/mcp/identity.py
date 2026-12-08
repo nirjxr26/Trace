@@ -23,5 +23,4 @@ def active_operator(manager: DatabaseSessionManager) -> OperatorIdentity:
 
 
 def operator_summary(manager: DatabaseSessionManager) -> dict[str, str]:
-    operator = active_operator(manager)
-    return {"name": operator.name, "host": operator.host, "role": operator.role}
+    return dict(active_operator(manager)._asdict())

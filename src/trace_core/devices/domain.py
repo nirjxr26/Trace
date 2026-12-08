@@ -252,7 +252,7 @@ class CaseDeviceLink(_DeviceModel):
     node: str
     serial: str | None = None
     label: str | None = None
-    linked_at: datetime
+    linked_at: UtcDatetime
     linked_by: str
 
     @field_validator("case_number")
@@ -267,11 +267,6 @@ class CaseDeviceLink(_DeviceModel):
     @classmethod
     def validate_link_node(cls, v: str) -> str:
         return _bounded(v, MAX_NODE_LENGTH)
-
-    @field_validator("linked_at")
-    @classmethod
-    def validate_linked_at(cls, v: datetime) -> datetime:
-        return _utc(v)
 
 
 class GateCheck(_DeviceModel):
@@ -323,6 +318,10 @@ class BootDiskRefusalError(DeviceError):
 class ProbeResult(StrEnum):
     TRUE = "True"
     FALSE = "False"
+
+
+def probe_result(value: bool) -> str:
+    return ProbeResult.TRUE if value else ProbeResult.FALSE
 
 
 class ProbeCheck(StrEnum):

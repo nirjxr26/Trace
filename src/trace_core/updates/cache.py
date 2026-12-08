@@ -1,4 +1,5 @@
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +37,8 @@ def read_check_cache(max_age: int = TTL_SECONDS) -> dict[str, Any] | None:
     try:
         checked_at = float(data.get("checked_at", 0))
     except (TypeError, ValueError):
+        return None
+    if not math.isfinite(checked_at):
         return None
     age = _now() - checked_at
     # A negative age means the stamp is ahead of us, so the entry stays fresh for as

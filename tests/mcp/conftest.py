@@ -13,23 +13,20 @@ class ClientHarness:
     def __init__(self, server: Any) -> None:
         self.server = server
 
-    def list_tools(self) -> list[Any]:
-        async def run() -> list[Any]:
-            from mcp import Client
-
-            async with Client(self.server) as client:
-                return list((await client.list_tools()).tools)
-
-        return asyncio.run(run())
-
-    def call(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
+    def _call(self, method: str, *args: Any) -> Any:
         async def run() -> Any:
             from mcp import Client
 
             async with Client(self.server) as client:
-                return await client.call_tool(name, arguments or {})
+                return await getattr(client, method)(*args)
 
         return asyncio.run(run())
+
+    def list_tools(self) -> list[Any]:
+        return list(self._call("list_tools").tools)
+
+    def call(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
+        return self._call("call_tool", name, arguments or {})
 
 
 @pytest.fixture

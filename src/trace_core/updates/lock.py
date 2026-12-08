@@ -1,9 +1,9 @@
 import threading
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 
-from trace_core.core.fs import file_lock
+from trace_core.core.fs import file_lock, try_file_lock
 from trace_core.core.settings import settings
 
 _local = threading.local()
@@ -40,27 +40,27 @@ def lock_path() -> Path:
 
 
 @contextmanager
+def _reentrant_lock(acquire: Callable[[], AbstractContextManager[bool]]) -> Iterator[bool]:
+    with _depth_scope() as reentrant:
+        if reentrant:
+            yield True
+            return
+        with acquire() as held:
+            yield held
+
+
+@contextmanager
 def update_lock() -> Iterator[None]:
     """Reentrant file lock. Thread-local depth only; cross-process authority is the lock file.
 
     storage_root must be on a local filesystem for fcntl/msvcrt correctness (NFS may not honor locks).
     Must be called from sync update paths; TUI async tasks must use anyio.to_thread.
     """
-    with _depth_scope() as reentrant:
-        if reentrant:
-            yield
-            return
-        with file_lock(lock_path()):
-            yield
+    with _reentrant_lock(lambda: file_lock(lock_path())):
+        yield
 
 
 @contextmanager
 def try_update_lock() -> Iterator[bool]:
-    from trace_core.core.fs import try_file_lock
-
-    with _depth_scope() as reentrant:
-        if reentrant:
-            yield True
-            return
-        with try_file_lock(lock_path()) as held:
-            yield held
+    with _reentrant_lock(lambda: try_file_lock(lock_path())) as held:
+        yield held

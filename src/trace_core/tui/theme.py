@@ -6,7 +6,7 @@ from typing import Any
 from rich.text import Text
 from textual.theme import Theme
 
-from trace_core.core.ui.renderers import get_status_style_and_label
+from trace_core.core.ui.renderers import get_status_style_and_label, plural
 from trace_core.core.ui.theme import THEME_HEX, THEME_TOKENS
 
 TRACE_THEME = Theme(
@@ -58,22 +58,19 @@ def status_text(status: Any, is_deleted: bool = False) -> Text:
 
 
 SELECT_PREFIX = "› "
+UNSELECTED_PREFIX = "  "
 
 DOT_OK = THEME_HEX["green"]
 DOT_BAD = THEME_HEX["red"]
 
 
-def dot_line(ok: bool, label: str):  # type: ignore[no-untyped-def]
+def dot_line(ok: bool, label: str) -> Text:
     """Single source for ●/× status lines. Never color-only: glyph differs too."""
     glyph = "● " if ok else "× "
     body = Text()
     body.append(glyph, style=DOT_OK if ok else DOT_BAD)
     body.append(label)
     return body
-
-
-def _record_word(count: int) -> str:
-    return f"{count} newest record{'' if count == 1 else 's'}"
 
 
 def _integrity_scope(checked: int, sampled: int | None) -> str:
@@ -96,7 +93,9 @@ def integrity_line(verified: bool | None, checked: int = 0, *, sampled: int | No
         return dot_line(False, "Mismatch")
     if checked == 0:
         return dot_line(True, "No records to verify")
-    return dot_line(True, f"{_record_word(checked)}{_integrity_scope(checked, sampled)} checked · all matched")
+    return dot_line(
+        True, f"{plural(checked, 'newest record')}{_integrity_scope(checked, sampled)} checked · all matched"
+    )
 
 
 def detail_placeholder(has_rows: bool, empty_message: str) -> Text:

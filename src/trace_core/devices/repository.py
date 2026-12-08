@@ -142,26 +142,28 @@ class SqlAlchemyDeviceRepository(
             select(DeviceFingerprintModel)
             .where(DeviceFingerprintModel.serial.in_(synthetic_serial_variants(serial)))
             .order_by(DeviceFingerprintModel.inspected_at.desc())
-            .limit(limit)
+            .limit(max(limit, 0))
         )
 
+    def _newest(self, serial: str) -> DeviceFingerprintModel | None:
+        return self.session.scalars(self._observations(serial, 1)).first()
+
+    def _history(self, serial: str, limit: int) -> list[DeviceFingerprintModel]:
+        return list(self.session.scalars(self._observations(serial, limit)).all())
+
     def latest_for(self, serial: str) -> DeviceFingerprint | None:
-        row = self.session.scalars(self._observations(serial, 1)).first()
+        row = self._newest(serial)
         return None if row is None else self._to_domain(row)
 
     def history_for(self, serial: str, limit: int = 10) -> list[DeviceFingerprint]:
-        if limit <= 0:
-            return []
-        return [self._to_domain(row) for row in self.session.scalars(self._observations(serial, limit)).all()]
+        return [self._to_domain(row) for row in self._history(serial, limit)]
 
     def latest_observation(self, serial: str) -> StoredObservation | None:
-        row = self.session.scalars(self._observations(serial, 1)).first()
+        row = self._newest(serial)
         return None if row is None else self._to_observation(row)
 
     def observation_history(self, serial: str, limit: int = 10) -> list[StoredObservation]:
-        if limit <= 0:
-            return []
-        return [self._to_observation(row) for row in self.session.scalars(self._observations(serial, limit)).all()]
+        return [self._to_observation(row) for row in self._history(serial, limit)]
 
     def links_for_case(self, case_number: str, limit: int = 100) -> list[CaseDeviceLink]:
         if not case_number or limit <= 0:

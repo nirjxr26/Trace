@@ -34,7 +34,7 @@ class InstallVerdict:
     bypass_note: str | None = None
 
 
-def _bypass_note(current: str, manifest: ReleaseManifest) -> str | None:
+def _minimum_note(current: str, manifest: ReleaseManifest) -> str | None:
     minimum = manifest.minimum_supported_version
     if minimum and _parse_version(current) < _parse_version(minimum):
         return f"minimum-supported-version bypassed ({minimum})"
@@ -55,25 +55,28 @@ def is_installable(
     if forensic_active:
         return InstallVerdict(False, "forensic operation active")
     current_channel = UpdateChannel(channel)
-    if manifest.channel not in CHANNEL_COMPATIBILITY.get(current_channel, {current_channel}):
+    if manifest.channel not in CHANNEL_COMPATIBILITY[current_channel]:
         return InstallVerdict(False, f"channel {manifest.channel!r} not enabled on {channel}")
-    if manifest.minimum_supported_version:
-        if _parse_version(current) < _parse_version(manifest.minimum_supported_version):
-            if allow_minimum_bypass:
-                return InstallVerdict(True, None, _bypass_note(current, manifest))
-            return InstallVerdict(False, f"minimum supported version {manifest.minimum_supported_version} not met")
+    minimum_note = _minimum_note(current, manifest)
+    if minimum_note is not None:
+        if allow_minimum_bypass:
+            return InstallVerdict(True, None, minimum_note)
+        return InstallVerdict(False, f"minimum supported version {manifest.minimum_supported_version} not met")
     return InstallVerdict(True, None)
 
 
 def minimum_bypass_note(current: str, manifest: ReleaseManifest) -> str | None:
-    return _bypass_note(current, manifest)
+    return _minimum_note(current, manifest)
 
 
 def _detect(raw: str, aliases: dict[str, str]) -> str:
+    known = aliases.get(str(raw).lower())
+    if known is not None:
+        return known
     from trace_core.core.domain import strip_controls
 
     safe = strip_controls(str(raw)).strip()[:32]
-    return aliases.get(str(raw).lower(), f"unknown({safe})")
+    return f"unknown({safe})"
 
 
 def _current_platform() -> tuple[str, str]:

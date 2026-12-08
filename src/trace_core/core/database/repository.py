@@ -89,7 +89,7 @@ class SqlAlchemyBaseRepository[ModelT, EntityT, IdT](ABC):
 
     def update(self, entity: EntityT) -> EntityT:
         """Update an existing entity."""
-        entity_id = getattr(entity, "id", None)
+        entity_id = getattr(entity, self.pk_name, None)
         if entity_id is None:
             from trace_core.core.errors import ValidationError
 
@@ -110,7 +110,8 @@ class SqlAlchemyBaseRepository[ModelT, EntityT, IdT](ABC):
 
     def exists(self, entity_id: IdT) -> bool:
         """Check if an entity exists by primary key without hydrating full entity."""
-        stmt = select(self._pk()).where(self._pk() == entity_id)
+        pk = self._pk()
+        stmt = select(pk).where(pk == entity_id)
         return self.session.scalar(stmt) is not None
 
     def count(self, include_deleted: bool = False) -> int:

@@ -28,6 +28,7 @@ from trace_core.imaging.stream import CHUNK_SIZE
 
 AAD = b"trace-imaging-seal-v1"
 MAX_HEADER = 4096
+GCM_TAG_BYTES = 16
 _HEADER_MALFORMED = "Sealed image header is malformed."
 
 
@@ -129,7 +130,7 @@ def open_sealed(source: Path, target: Path, passphrase: str) -> str:
             nonce = _unb64(str(header["nonce"]))
             key = _derive_key(passphrase, salt, cast(int, header["iterations"]))
             expected_hash = str(header["plaintext_sha256"])
-            tag = source.stat().st_size - header_len - 16
+            tag = source.stat().st_size - header_len - GCM_TAG_BYTES
             if tag < 0:
                 raise ValidationError("Sealed image body is missing.")
             decryptor = Cipher(algorithms.AES(key), modes.GCM(nonce)).decryptor()
@@ -146,8 +147,8 @@ def open_sealed(source: Path, target: Path, passphrase: str) -> str:
                     digest.update(plain)
                     out.write(plain)
                     left -= len(chunk)
-                final_tag = reader.read(16)
-                if len(final_tag) != 16:
+                final_tag = reader.read(GCM_TAG_BYTES)
+                if len(final_tag) != GCM_TAG_BYTES:
                     raise ValidationError("Sealed image tag is truncated.")
                 tail = decryptor.finalize_with_tag(final_tag)
                 if tail:
@@ -169,6 +170,6 @@ def _publish(temp: Path, target: Path) -> None:
         temp,
         target,
         exists_error=lambda: ValidationError(f"Refusing to overwrite existing file: {target}"),
-        write_error=lambda: ValidationError(f"Refusing to overwrite existing file: {target}"),
+        write_error=lambda: ValidationError("The sealed image could not be written."),
     )
     os.unlink(temp)

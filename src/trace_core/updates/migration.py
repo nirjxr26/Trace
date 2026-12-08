@@ -152,7 +152,9 @@ def apply_migrations_with_installed_code(database_url: str | None = None) -> lis
 
 
 def verify_compatibility(manager: DatabaseSessionManager, schema_min: int | None, schema_target: int | None) -> None:
-    if (schema_min is None) != (schema_target is None):
+    from trace_core.updates.manifest import schema_range_declared
+
+    if not schema_range_declared(schema_min, schema_target):
         raise MigrationCompatibilityError("schema_min and schema_target must both be declared or both absent")
     current = current_schema_version(manager)
     if schema_min is not None and current < schema_min:
@@ -184,22 +186,18 @@ def _pg_env(password: str | None) -> dict[str, str]:
 
 def _pg_parts(url: str) -> tuple[str, str | None]:
     """Single source for PG URL split. Returns (passwordless_url, password_or_None). Never logs password."""
-    base_scheme, _, base_rest = url.partition("://")
-    drv, _, _ = base_scheme.partition("+")
-    pg_url = drv + "://" + base_rest if base_rest else url
-    scheme, _, rest = pg_url.partition("://")
-    if not rest:
-        return pg_url, None
-    creds, sep, hostpart = rest.rpartition("@")
-    if not sep:
-        return pg_url, None
-    if ":" not in creds:
+    scheme, sep, rest = url.partition("://")
+    if not sep or not rest:
+        return url, None
+    driver = scheme.partition("+")[0]
+    pg_url = f"{driver}://{rest}"
+    creds, at, hostpart = rest.rpartition("@")
+    if not at or ":" not in creds:
         return pg_url, None
     user, _, password = creds.partition(":")
     if not password:
         return pg_url, None
-    clean = f"{scheme}://{user}@{hostpart}"
-    return clean, password
+    return f"{driver}://{user}@{hostpart}", password
 
 
 def sqlite3_usable(path: Path) -> bool:
@@ -425,41 +423,49 @@ def _unique_stamp(dest: Path) -> str:
     raise UpdateError(_BACKUP_FAILED)
 
 
-def backup_database(manager: DatabaseSessionManager, dest_dir: str | Path) -> Path:
+def _backup_sqlite(manager: DatabaseSessionManager, dest: Path, stamp: str) -> Path:
     from sqlalchemy import text
 
+    out = check_contained(dest / f"trace-backup-{stamp}.db", dest)
+    literal = str(out).replace("'", "''")
+    with manager.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+        conn.execute(text(f"VACUUM INTO '{literal}'"))
+    if not out.is_file() or out.stat().st_size == 0:
+        raise UpdateError(f"{_BACKUP_FAILED}: empty backup")
+    return out
+
+
+def _backup_postgres(url: str, dest: Path, stamp: str) -> Path:
+    out = check_contained(dest / f"trace-backup-{stamp}.sql", dest)
+    clean_url, password = _pg_parts(url)
+    try:
+        env = _pg_env(password)
+        with out.open("wb") as handle:
+            subprocess.run(
+                ["pg_dump", clean_url],
+                stdout=handle,
+                stderr=subprocess.DEVNULL,
+                timeout=_PG_BACKUP_TIMEOUT_SECONDS,
+                check=True,
+                env=env,
+            )
+    except (OSError, subprocess.SubprocessError) as e:
+        raise UpdateError(_BACKUP_FAILED) from e
+    if out.stat().st_size == 0:
+        raise UpdateError(f"{_BACKUP_FAILED}: empty dump")
+    return out
+
+
+def backup_database(manager: DatabaseSessionManager, dest_dir: str | Path) -> Path:
     from trace_core.core.fs import ensure_dir
 
     url = manager._url
     dest = ensure_dir(dest_dir)
     stamp = _unique_stamp(dest)
     if url.startswith("sqlite") and ":memory:" not in url:
-        out = check_contained(dest / f"trace-backup-{stamp}.db", dest)
-        literal = str(out).replace("'", "''")
-        with manager.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
-            conn.execute(text(f"VACUUM INTO '{literal}'"))
-        if not out.is_file() or out.stat().st_size == 0:
-            raise UpdateError(f"{_BACKUP_FAILED}: empty backup")
-        return out
+        return _backup_sqlite(manager, dest, stamp)
     if url.startswith("postgresql"):
-        out = check_contained(dest / f"trace-backup-{stamp}.sql", dest)
-        clean_url, password = _pg_parts(url)
-        try:
-            env = _pg_env(password)
-            with out.open("wb") as handle:
-                subprocess.run(
-                    ["pg_dump", clean_url],
-                    stdout=handle,
-                    stderr=subprocess.DEVNULL,
-                    timeout=_PG_BACKUP_TIMEOUT_SECONDS,
-                    check=True,
-                    env=env,
-                )
-        except (OSError, subprocess.SubprocessError) as e:
-            raise UpdateError(_BACKUP_FAILED) from e
-        if out.stat().st_size == 0:
-            raise UpdateError(f"{_BACKUP_FAILED}: empty dump")
-        return out
+        return _backup_postgres(url, dest, stamp)
     raise UpdateError(f"backup unsupported for {url.split(':', 1)[0]}")
 
 

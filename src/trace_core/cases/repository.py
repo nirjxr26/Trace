@@ -184,8 +184,9 @@ class SqlAlchemyCaseRepository(SqlAlchemyBaseRepository[CaseModel, Case, uuid.UU
         stmt = self._filtered(f).with_only_columns(func.count()).order_by(None)
         return int(self.session.scalar(stmt) or 0)
 
-    def soft_delete(self, case_id: uuid.UUID, expected_version: int, archived_by: str | None = None) -> bool:
-        """Mark a case as archived/deleted without corrupting investigation status."""
+    def _set_archived(
+        self, case_id: uuid.UUID, expected_version: int, *, archived: bool, archived_by: str | None = None
+    ) -> bool:
         model = self._fetch(case_id)
         if not model:
             return False
@@ -195,29 +196,21 @@ class SqlAlchemyCaseRepository(SqlAlchemyBaseRepository[CaseModel, Case, uuid.UU
         # One clock read for both columns: two calls could differ by microseconds
         # on the same forensic row.
         now = now_utc()
-        model.is_deleted = True
-        model.archived_at = now
-        model.archived_by = archived_by
+        model.is_deleted = archived
+        model.archived_at = now if archived else None
+        model.archived_by = archived_by if archived else None
         model.version += 1
         model.updated_at = now
         self.session.flush()
         return True
 
+    def soft_delete(self, case_id: uuid.UUID, expected_version: int, archived_by: str | None = None) -> bool:
+        """Mark a case as archived/deleted without corrupting investigation status."""
+        return self._set_archived(case_id, expected_version, archived=True, archived_by=archived_by)
+
     def restore(self, case_id: uuid.UUID, expected_version: int) -> bool:
         """Restore an archived case back to active retention."""
-        model = self._fetch(case_id)
-        if not model:
-            return False
-
-        self._guard_version(model, expected_version, "Case", str(model.number))
-
-        model.is_deleted = False
-        model.archived_at = None
-        model.archived_by = None
-        model.version += 1
-        model.updated_at = now_utc()
-        self.session.flush()
-        return True
+        return self._set_archived(case_id, expected_version, archived=False)
 
     def _guard_sealed(self, model: CaseModel, entity: Case) -> None:
         """Refuse to write a closed case back to an open state [§14.3].
@@ -320,6 +313,8 @@ class SqlAlchemyCaseRepository(SqlAlchemyBaseRepository[CaseModel, Case, uuid.UU
         seq_record = self._ensure_seq_record(current_year, self.session.scalar(stmt))
 
         for _ in range(_MAX_SEQUENCE):
+            if seq_record.last_sequence >= _MAX_SEQUENCE:
+                break
             seq_record.last_sequence += 1
             self.session.flush()
             candidate = format_case_number(current_year, "CR", seq_record.last_sequence)

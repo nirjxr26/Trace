@@ -46,6 +46,7 @@ from trace_core.devices.domain import (
     ProtectionCheck,
     ProtectionEvidence,
     UnknownCause,
+    probe_result,
     verdict_for,
 )
 from trace_core.devices.synthetic import absent_serial, is_synthetic_serial
@@ -128,7 +129,7 @@ class LinuxDevice:
         entry = self._entry(name)
         native = self._native(device, name, entry)
         cause, firmware, enriched_wwn = self._enrich(name, native.interface)
-        enriched = cause is None and (firmware or enriched_wwn)
+        enriched = cause is None and bool(firmware or enriched_wwn)
         source: Literal["os", "smartctl", "synthetic"]
         if is_synthetic_serial(native.serial):
             source = "synthetic"
@@ -172,9 +173,10 @@ class LinuxDevice:
         """The `lsblk` row for one device, from the row set enumeration already captured.
 
         `inspect` is evidence capture and may re-read the device, but re-running `lsblk`
-        would re-walk the whole block tree for a single row. The cache is keyed by name,
-        refreshed whenever the caller enumerates, and every lookup misses to sysfs rather
-        than to a stale row, so a device absent from it is reported as unknown.
+        would re-walk the whole block tree for a single row. The cache is keyed by name and
+        refreshed whenever the caller enumerates. A miss refreshes it from `lsblk` rather
+        than trusting a stale row, so a device absent from the refreshed document is
+        reported as unknown.
         """
         cached = self._rows.get(name)
         if cached is not None:
@@ -228,7 +230,7 @@ class LinuxDevice:
 
     def _probe(self, name: str) -> tuple[tuple[ProtectionCheck, ...], UnknownCause | None]:
         present = self._exists(name)
-        checks = [ProtectionCheck(name=CHECK_EXISTENCE, result=str(present))]
+        checks = [ProtectionCheck(name=CHECK_EXISTENCE, result=probe_result(present))]
         if not present:
             return tuple(checks), UnknownCause.DEVICE_DISAPPEARED
         exclusive = self._exclusive_open(Path(self._dev_root) / name)
@@ -287,7 +289,7 @@ class LinuxDevice:
         except OSError as exc:
             return ProbeOutcome(error=exc)
         try:
-            buffer = bytearray(ctypes.c_int())
+            buffer = bytearray(ctypes.sizeof(ctypes.c_int))
             fcntl.ioctl(fd, BLKROGET, buffer, True)
         except OSError as exc:
             return ProbeOutcome(error=exc)
@@ -363,7 +365,7 @@ def _ioctl_check(ioctl: ProbeOutcome) -> ProtectionCheck:
 
 
 def _tri_state(value: bool | None) -> str:
-    return "unknown" if value is None else str(value)
+    return "unknown" if value is None else probe_result(value)
 
 
 def _rows_by_name(document: Any) -> dict[str, dict[str, Any]]:

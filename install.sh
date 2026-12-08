@@ -53,20 +53,13 @@ trace_is_tty() {
 }
 
 trace_cleanup_temps() {
+  for _trace_tmp_file in "${AUTH_CONFIG:-}" "${ASKPASS_FILE:-}" "${BUNDLE_FILE:-}" "${TRACE_TMP:-}"; do
+    if [ -n "$_trace_tmp_file" ]; then
+      rm -f "$_trace_tmp_file" 2>/dev/null || true
+    fi
+  done
   if [ -n "${ARCHIVE_FILE:-}" ]; then
     rm -f "$ARCHIVE_FILE" "${ARCHIVE_FILE}.sigstore.json" 2>/dev/null || true
-  fi
-  if [ -n "${AUTH_CONFIG:-}" ]; then
-    rm -f "$AUTH_CONFIG" 2>/dev/null || true
-  fi
-  if [ -n "${ASKPASS_FILE:-}" ]; then
-    rm -f "$ASKPASS_FILE" 2>/dev/null || true
-  fi
-  if [ -n "${BUNDLE_FILE:-}" ]; then
-    rm -f "$BUNDLE_FILE" 2>/dev/null || true
-  fi
-  if [ -n "${TRACE_TMP:-}" ]; then
-    rm -f "$TRACE_TMP" 2>/dev/null || true
   fi
 }
 
@@ -271,7 +264,7 @@ trace_list_versions() {
 }
 
 trace_do_uninstall() {
-  TRACE_APP_DIR="${HOME}/.trace/app"
+  TRACE_APP_DIR="${TRACE_HOME}/app"
   TRACE_SHIM="${HOME}/.local/bin/trace"
   TRACE_ENV_FILE=""
   if [ -n "${REPO_ROOT:-}" ] && [ -f "${REPO_ROOT}/.env" ]; then
@@ -297,12 +290,12 @@ trace_do_uninstall() {
   if [ -n "$TRACE_ENV_FILE" ]; then
     rm -f "$TRACE_ENV_FILE" 2>>"$TRACE_INSTALL_LOG" || trace_fail "$PHASE_UNINSTALL"
   fi
-  if [ -f "${HOME}/.trace/app/.env" ]; then
-    rm -f "${HOME}/.trace/app/.env" 2>>"$TRACE_INSTALL_LOG" || trace_fail "$PHASE_UNINSTALL"
+  if [ -f "${TRACE_APP_DIR}/.env" ]; then
+    rm -f "${TRACE_APP_DIR}/.env" 2>>"$TRACE_INSTALL_LOG" || trace_fail "$PHASE_UNINSTALL"
   fi
   if [ "$TRACE_PURGE_DATA" = "1" ]; then
-    rm -rf "${HOME}/.trace/trust" 2>>"$TRACE_INSTALL_LOG" || trace_fail "$PHASE_UNINSTALL"
-    rm -rf "${HOME}/.trace/storage" 2>>"$TRACE_INSTALL_LOG" || trace_fail "$PHASE_UNINSTALL"
+    rm -rf "${TRACE_HOME}/trust" 2>>"$TRACE_INSTALL_LOG" || trace_fail "$PHASE_UNINSTALL"
+    rm -rf "${TRACE_HOME}/storage" 2>>"$TRACE_INSTALL_LOG" || trace_fail "$PHASE_UNINSTALL"
     printf "Removed launcher, app, config, trust, storage.\n"
     printf "Kept: PostgreSQL server. To drop data run: DROP DATABASE trace;\n"
   else
@@ -315,7 +308,11 @@ trace_do_uninstall() {
 while [ $# -gt 0 ]; do
   case "$1" in
     --version)
-      TRACE_REQ_VERSION="${2:-}"
+      if [ $# -lt 2 ]; then
+        printf "Option '--version' requires a value.\n" >&2
+        exit 2
+      fi
+      TRACE_REQ_VERSION="$2"
       shift 2
       ;;
     --version=*)
@@ -603,9 +600,11 @@ if ! trace_run "$VENV_PYTHON" -m pip install --quiet --require-hashes --only-bin
     trace_fail "$PHASE_DEPENDENCIES" "$TRACE_STATUS"
 fi
 TRACE_ATTEMPT=0
+TRACE_INSTALLED=0
 while [ "$TRACE_ATTEMPT" -lt 3 ]; do
     TRACE_ATTEMPT=$((TRACE_ATTEMPT + 1))
     if trace_run "$VENV_PYTHON" -m pip install --quiet --no-deps -e .; then
+        TRACE_INSTALLED=1
         break
     fi
     if [ "$TRACE_ATTEMPT" -lt 3 ]; then
@@ -613,7 +612,7 @@ while [ "$TRACE_ATTEMPT" -lt 3 ]; do
         sleep 2
     fi
 done
-if [ "$TRACE_ATTEMPT" -ge 3 ]; then
+if [ "$TRACE_INSTALLED" -ne 1 ]; then
     trace_fail "$PHASE_DEPENDENCIES" "$TRACE_STATUS"
 fi
 trace_say "  [OK] Dependencies installed successfully."
@@ -719,7 +718,7 @@ if mkdir -p "$TRUST_DIR" 2>/dev/null; then
     rm -f "$BUNDLE_FILE"
 fi
 
-DEFAULT_STORAGE="${HOME}/.trace/storage"
+DEFAULT_STORAGE="${TRACE_HOME}/storage"
 if [ ! -d "$DEFAULT_STORAGE" ]; then
     mkdir -p "$DEFAULT_STORAGE"
     trace_say "  [OK] Created forensic storage directory at '$DEFAULT_STORAGE'."

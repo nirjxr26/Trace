@@ -29,10 +29,17 @@ from trace_core.mcp.tools import DESTRUCTIVE, READ_ONLY
 
 
 def register(server: MCPServer, ctx: ServerContext) -> None:
+    _register_status(server, ctx)
+    _register_operations(server, ctx)
+
+
+def _register_status(server: MCPServer, ctx: ServerContext) -> None:
     @mcp_tool(server, TOOL_STATUS, annotations=READ_ONLY, description="Report server, database, and operator status.")
     def trace_status() -> dict:
         return execute(ctx, TOOL_STATUS, lambda: _status(ctx))
 
+
+def _register_operations(server: MCPServer, ctx: ServerContext) -> None:
     @mcp_tool(
         server,
         TOOL_UPDATE_INSTALL,

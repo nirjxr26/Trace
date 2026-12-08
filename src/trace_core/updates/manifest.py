@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 from trace_core.updates.domain import KnownChannel
 
@@ -55,19 +55,21 @@ class ReleaseManifest(BaseModel):
 
     @model_validator(mode="after")
     def _schema_range_both_or_neither(self) -> "ReleaseManifest":
-        if (self.schema_min is None) != (self.schema_target is None):
+        if not schema_range_declared(self.schema_min, self.schema_target):
             raise ValueError("schema_min and schema_target must both be declared or both absent")
         return self
 
 
-def _validate(data: dict[str, Any]) -> ReleaseManifest:
-    from pydantic import ValidationError as PydanticValidationError
+def schema_range_declared(schema_min: int | None, schema_target: int | None) -> bool:
+    return (schema_min is None) == (schema_target is None)
 
+
+def _validate(data: dict[str, Any]) -> ReleaseManifest:
     from trace_core.updates.errors import UpdateVerificationError
 
     try:
         return ReleaseManifest.model_validate(data)
-    except PydanticValidationError as e:
+    except ValidationError as e:
         all_errs = e.errors()
         errs = all_errs[:_MAX_ERROR_DETAILS]
         details = "; ".join(f"{'.'.join(map(str, err['loc']))}: {err['msg']}" for err in errs)

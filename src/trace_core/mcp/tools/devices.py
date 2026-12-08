@@ -27,6 +27,11 @@ from trace_core.mcp.tools import OPEN_WORLD_READ, READ_ONLY, WRITE
 
 
 def register(server: MCPServer, ctx: ServerContext) -> None:
+    _register_reads(server, ctx)
+    _register_mutations(server, ctx)
+
+
+def _register_reads(server: MCPServer, ctx: ServerContext) -> None:
     @mcp_tool(
         server,
         TOOL_DEVICE_LIST,
@@ -67,6 +72,8 @@ def register(server: MCPServer, ctx: ServerContext) -> None:
     ) -> dict:
         return execute(ctx, TOOL_DEVICE_LINKS, lambda: _links(ctx, case_number, node, limit))
 
+
+def _register_mutations(server: MCPServer, ctx: ServerContext) -> None:
     @mcp_tool(
         server,
         TOOL_DEVICE_LINK,
@@ -95,16 +102,7 @@ def _list(ctx: ServerContext, kind: str) -> dict:
 
 def _observed(ctx: ServerContext) -> dict:
     observed = DeviceService(ctx.session_manager).observed_devices()
-    return to_result(
-        {
-            node: {
-                "serial": record.serial,
-                "model": record.model,
-                "capacity_bytes": record.capacity_bytes,
-            }
-            for node, record in observed.items()
-        }
-    )
+    return to_result({node: record._asdict() for node, record in observed.items()})
 
 
 def _history(ctx: ServerContext, serial: str, limit: int) -> dict:

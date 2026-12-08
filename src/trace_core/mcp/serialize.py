@@ -29,9 +29,10 @@ def json_safe(value: Any) -> Any:
 
 
 def encode_payload(value: Any, *, pretty: bool = False) -> str:
+    options: dict[str, Any] = {"ensure_ascii": False, "default": str}
     if pretty:
-        return json.dumps(value, ensure_ascii=False, indent=2, default=str)
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+        return json.dumps(value, indent=2, **options)
+    return json.dumps(value, separators=(",", ":"), **options)
 
 
 def size_guard(payload: dict[str, Any]) -> dict[str, Any]:

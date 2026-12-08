@@ -9,6 +9,7 @@ from rich.text import Text
 from textual import on
 from textual.app import App, ComposeResult
 from textual.binding import Binding
+from textual.css.query import NoMatches
 from textual.notifications import SeverityLevel
 from textual.widget import Widget
 from textual.widgets import Static, TabbedContent, TabPane
@@ -154,7 +155,7 @@ class TraceApp(App[None]):
         from trace_core.tui.palette import command_scope
 
         command = resolve_palette_command(command)
-        if command in ("app-status", "tab-settings"):
+        if command == "app-status":
             self.action_status()
             return
         tabs = self.query_one(TabbedContent)
@@ -196,16 +197,12 @@ class TraceApp(App[None]):
         self._focus_view(view)
 
     def _update_hint(self, tab: str) -> None:
-        from textual.css.query import NoMatches
-
         try:
             self.query_one("#hint", Static).update(_hint_text(TAB_HINTS.get(tab, ())))
         except NoMatches:
             pass  # initial activation fires before the hint bar mounts
 
     def _pane_view(self, pane: TabPane) -> Widget | None:
-        from textual.css.query import NoMatches
-
         try:
             return pane.query_one("*")
         except NoMatches:
@@ -223,10 +220,8 @@ class TraceApp(App[None]):
         if callable(focus):
             focus()
 
-    def current_view(self) -> object | None:
-        """Active tab's view widget, if it exposes refresh_data."""
-        from textual.css.query import NoMatches
-
+    def current_view(self) -> Widget | None:
+        """Active tab's first child widget, if the tab has content."""
         try:
             pane = self.query_one(TabbedContent).active_pane
             return pane.query_one("*") if pane is not None else None

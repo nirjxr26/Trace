@@ -11,6 +11,7 @@ from pathlib import Path
 from trace_core.audit.domain import AuditAction
 from trace_core.audit.dto import AuditFilterDto
 from trace_core.audit.service import AuditService
+from trace_core.cases.service import CaseService
 from trace_core.core.database.session import DatabaseSessionManager, db_manager
 from trace_core.core.errors import ApplicationError
 from trace_core.core.ui.renderers import console
@@ -160,8 +161,6 @@ def do_case_device_rows(
 
 def do_node_case_labels(session_manager: DatabaseSessionManager | None, node: str) -> list[str]:
     """Case numbers filed under one device, tombstoned numbers marked "(purged)"."""
-    from trace_core.cases.service import CaseService
-
     cases = CaseService(session_manager)
     return [
         f"{link.case_number} (purged)" if cases.is_purged(link.case_number) else link.case_number
@@ -172,9 +171,6 @@ def do_node_case_labels(session_manager: DatabaseSessionManager | None, node: st
 def do_node_case_numbers(session_manager: DatabaseSessionManager | None, node: str) -> list[str] | None:
     """Cases one device is filed under, for the CLI inspection card. None (with a dim
     notice) when the links cannot be read — unreadable is not the same as unfiled."""
-    from trace_core.core.errors import ApplicationError
-    from trace_core.core.ui.renderers import console
-
     try:
         return do_node_case_labels(session_manager, node)
     except ApplicationError as exc:

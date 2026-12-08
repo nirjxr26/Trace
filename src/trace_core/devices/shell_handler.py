@@ -1,12 +1,13 @@
 """REPL handler for device commands. Same cores as the Typer app; shell flow only."""
 
+from collections.abc import Callable
 from typing import Any
 
 from trace_core.core.cli.shell_base import BaseShellHandler
+from trace_core.devices.commands import ACK_FLAGS, PHYSICAL_FLAGS
 
 _ACTIONS = frozenset({"list", "ls", "inspect", "check", "link", "unlink", "history", "export", "help"})
-_ACK_FLAGS = ("--acknowledge-unverified-source", "--ack-unverified")
-_PHYSICAL_FLAGS = ("--physical", "--allow-real-hardware", "--real")
+_DEFAULT_HISTORY_LIMIT = 10
 _LIST_DEVICES_HELP = "List devices this adapter can see"
 _ACTION_HELP = (
     ("list", _LIST_DEVICES_HELP),
@@ -32,10 +33,11 @@ _VALUE_FLAGS = (
     "-n",
     "--out",
     "--serial",
+    "--label",
 )
 _LIST_FLAGS = ("--kind", "-k", "--output", "-o")
-_CHECK_FLAGS = ("--physical", *_ACK_FLAGS, "--output", "-o", "--yes", "-y")
-_SHOW_FLAGS = ("--physical", "--output", "-o")
+_CHECK_FLAGS = (*PHYSICAL_FLAGS, *ACK_FLAGS, "--output", "-o", "--yes", "-y", "--reason")
+_SHOW_FLAGS = (*PHYSICAL_FLAGS, "--output", "-o")
 _HISTORY_FLAGS = ("--output", "-o", "--limit", "-n")
 _LINK_FLAGS = ("--case", "--label")
 _EXPORT_FLAGS = ("--out", "--case", "--serial")
@@ -65,7 +67,7 @@ class DeviceShellCommandHandler(BaseShellHandler):
         with capture_cli_errors(f"Device {act.title()} Failed", exit_on_error=False):
             return self._dispatch(act, args, parse_output_format)
 
-    def _dispatch(self, act: str, args: list[str], parse_output) -> bool:  # type: ignore[no-untyped-def]
+    def _dispatch(self, act: str, args: list[str], parse_output: Callable[[list[str]], str]) -> bool:
         from trace_core.devices.helpers import do_list
         from trace_core.devices.renderers import render_devices
 
@@ -97,7 +99,8 @@ class DeviceShellCommandHandler(BaseShellHandler):
             self.unknown_action("history", "device history needs a device serial. Try `device help`.")
             return False
         render_history(
-            do_history(None, serial, _positive_int_or_default(_flag(args, "--limit", "-n"), 10)), output=output
+            do_history(None, serial, _positive_int_or_default(_flag(args, "--limit", "-n"), _DEFAULT_HISTORY_LIMIT)),
+            output=output,
         )
         return True
 
@@ -121,7 +124,7 @@ class DeviceShellCommandHandler(BaseShellHandler):
         from trace_core.devices.helpers import do_inspect, do_node_case_numbers
         from trace_core.devices.renderers import render_inspection
 
-        real = any(flag in args for flag in _PHYSICAL_FLAGS)
+        real = any(flag in args for flag in PHYSICAL_FLAGS)
         render_inspection(
             do_inspect(None, node, allow_real_hardware=real),
             output=output,
@@ -134,8 +137,8 @@ class DeviceShellCommandHandler(BaseShellHandler):
         from trace_core.devices.helpers import do_check
         from trace_core.devices.renderers import render_gate
 
-        real = any(flag in args for flag in _PHYSICAL_FLAGS)
-        acknowledged = any(flag in args for flag in _ACK_FLAGS)
+        real = any(flag in args for flag in PHYSICAL_FLAGS)
+        acknowledged = any(flag in args for flag in ACK_FLAGS)
         assume_yes = "--yes" in args or "-y" in args
         if require_override_confirmation(acknowledged, assume_yes):
             render_gate(
@@ -184,11 +187,12 @@ class DeviceShellCommandHandler(BaseShellHandler):
         if len(parts) < 2 or (len(parts) == 2 and not text.endswith(" ")):
             prefix = "" if text.endswith(" ") else parts[-1].lower()
             return [(action, description) for action, description in _ACTION_HELP if action.startswith(prefix)]
-        if parts[1].lower() in ("check", "inspect") and not parts[-1].startswith("-"):
-            return _complete_nodes(parts[-1])
-        if parts[1].lower() == "history" and not parts[-1].startswith("-"):
-            return _complete_serials(parts[-1])
-        return [(flag, "") for flag in _flags_for(parts[1].lower()) if flag.startswith(parts[-1])]
+        current = "" if text.endswith(" ") else parts[-1]
+        if parts[1].lower() in ("check", "inspect") and not current.startswith("-"):
+            return _complete_nodes(current)
+        if parts[1].lower() == "history" and not current.startswith("-"):
+            return _complete_serials(current)
+        return [(flag, "") for flag in _flags_for(parts[1].lower()) if flag.startswith(current)]
 
     def get_help_entries(self) -> list[tuple[str, str, str]]:
         return [

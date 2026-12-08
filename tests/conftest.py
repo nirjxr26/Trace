@@ -3,6 +3,7 @@
 import os
 from collections.abc import Callable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import pytest
 from pydantic import SecretStr
@@ -10,6 +11,9 @@ from pydantic import SecretStr
 from trace_core.cases.dto import CaseCreateDto, CaseResponseDto
 from trace_core.cases.service import CaseService
 from trace_core.core.database.session import DatabaseSessionManager
+
+if TYPE_CHECKING:
+    from trace_core.audit.models import AuditEventModel
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -35,7 +39,7 @@ def setup_test_environment(tmp_path_factory: pytest.TempPathFactory) -> None:
     storage_root = tmp_path_factory.mktemp("trace-test-storage") / "storage"
     storage_root.mkdir(parents=True, exist_ok=True)
     os.environ["TRACE_STORAGE_ROOT"] = str(storage_root)
-    from trace_core.core.settings import settings
+    from trace_core.core.settings import DEV_SECRET_SENTINEL, settings
 
     settings.storage_root = storage_root
     core_service.db_manager = DatabaseSessionManager("sqlite:///:memory:")
@@ -46,8 +50,6 @@ def setup_test_environment(tmp_path_factory: pytest.TempPathFactory) -> None:
     # machine, so every signature mismatch is reported as `signing_key` on CI and as
     # `signature` locally — nine failures that only exist on the runner. Tests must assert
     # one behaviour, not the operator's environment.
-    from trace_core.core.settings import DEV_SECRET_SENTINEL, settings
-
     os.environ["TRACE_SECRET_KEY"] = "trace-test-key-not-a-real-secret-0123456789abcdef"
     settings.secret_key = SecretStr(os.environ["TRACE_SECRET_KEY"])
     if settings.secret_key.get_secret_value() == DEV_SECRET_SENTINEL:
@@ -58,15 +60,10 @@ def setup_test_environment(tmp_path_factory: pytest.TempPathFactory) -> None:
 
 
 @pytest.fixture
-def temp_storage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def temp_storage(temp_storage_root: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Provide an isolated temporary evidence storage directory."""
-    from trace_core.core.settings import settings
-
-    storage_dir = tmp_path / "evidence_store"
-    storage_dir.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setenv("TRACE_STORAGE_ROOT", str(storage_dir))
-    monkeypatch.setattr(settings, "storage_root", storage_dir)
-    return storage_dir
+    monkeypatch.setenv("TRACE_STORAGE_ROOT", str(temp_storage_root))
+    return temp_storage_root
 
 
 @pytest.fixture
@@ -204,26 +201,14 @@ def as_user(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], None]:
 
 
 @pytest.fixture
-def detached_event(session_manager: DatabaseSessionManager):  # type: ignore[no-untyped-def]
-    """Transient copy of the seq-1 ledger row for envelope forgery tests (no DB writes)."""
+def detached_event(session_manager: DatabaseSessionManager) -> "AuditEventModel":
+    """Detached seq-1 ledger row for envelope forgery tests (no DB writes)."""
     from sqlalchemy import select
 
     from trace_core.audit.models import AuditEventModel
 
     make_case(CaseService(session_manager))
     with session_manager.session() as session:
-        m = session.scalars(select(AuditEventModel).where(AuditEventModel.seq == 1)).one()
-        return AuditEventModel(
-            seq=m.seq,
-            ts=m.ts,
-            action=m.action,
-            actor=m.actor,
-            subject_case_number=m.subject_case_number,
-            subject_case_id=m.subject_case_id,
-            payload_json=m.payload_json,
-            payload_hash=m.payload_hash,
-            prev_chain=m.prev_chain,
-            chain_hash=m.chain_hash,
-            key_id=m.key_id,
-            signature=m.signature,
-        )
+        event = session.scalars(select(AuditEventModel).where(AuditEventModel.seq == 1)).one()
+        session.expunge(event)
+        return event

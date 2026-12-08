@@ -14,11 +14,11 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.events import Key
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, Label, ListView, Static
+from textual.widgets import Button, Input, Label, ListItem, ListView, Static
 
 from trace_core.tui.design.css import MODAL_CSS_PREFIX
 from trace_core.tui.design.widgets import FlatButton, ModalFrame
-from trace_core.tui.theme import SELECT_PREFIX
+from trace_core.tui.theme import SELECT_PREFIX, UNSELECTED_PREFIX
 from trace_core.tui.widgets import SearchDebounce
 
 ESCAPES: list[Binding | tuple[str, str] | tuple[str, str, str]] = [("escape", "dismiss_cancel", "Back")]
@@ -253,6 +253,13 @@ class TextInputModal(_BaseModal):
         self.dismiss(None)
 
 
+@dataclass(frozen=True)
+class _ExportChoice:
+    key: str
+    label: str
+    note: str
+
+
 class ExportHubModal(_BaseModal):
     CSS = (
         MODAL_CSS_PREFIX
@@ -274,9 +281,9 @@ class ExportHubModal(_BaseModal):
     )
 
     CHOICES = (
-        ("plain", "Bundle (JSONL)", "plain, readable"),
-        ("sealed", "Sealed bundle", "passphrase protected"),
-        ("open", "Open a sealed bundle", "decrypt to JSONL"),
+        _ExportChoice("plain", "Bundle (JSONL)", "plain, readable"),
+        _ExportChoice("sealed", "Sealed bundle", "passphrase protected"),
+        _ExportChoice("open", "Open a sealed bundle", "decrypt to JSONL"),
     )
 
     def __init__(self, scope: str = "") -> None:
@@ -294,18 +301,16 @@ class ExportHubModal(_BaseModal):
                 yield ListView(id="export-list")
 
     def on_mount(self) -> None:
-        from textual.widgets import ListItem
-
         listing = self.query_one("#export-list", ListView)
-        for _, label, note in self.CHOICES:
+        for choice in self.CHOICES:
             caret = Static("", classes="export-caret")
             self._carets.append(caret)
             listing.append(
                 ListItem(
                     Horizontal(
                         caret,
-                        Static(label, classes="export-label"),
-                        Static(note, classes="export-note"),
+                        Static(choice.label, classes="export-label"),
+                        Static(choice.note, classes="export-note"),
                         classes="export-row",
                     )
                 )
@@ -316,7 +321,7 @@ class ExportHubModal(_BaseModal):
 
     def _render_carets(self, selected: int) -> None:
         for index, caret in enumerate(self._carets):
-            caret.update(SELECT_PREFIX if index == selected else "  ")
+            caret.update(SELECT_PREFIX if index == selected else UNSELECTED_PREFIX)
 
     @on(ListView.Highlighted, "#export-list")
     def _highlighted(self, event: ListView.Highlighted) -> None:
@@ -328,7 +333,7 @@ class ExportHubModal(_BaseModal):
     def _picked(self, event: ListView.Selected) -> None:
         index = event.list_view.index
         if index is not None and 0 <= index < len(self.CHOICES):
-            self.dismiss(self.CHOICES[index][0])
+            self.dismiss(self.CHOICES[index].key)
 
 
 class TypedConfirmModal(_BaseModal):
@@ -495,18 +500,15 @@ class CasePicker(_BaseModal):
     def _apply_pending(self) -> None:
         self._rebuild(self._pending)
 
-    def _flush_pending(self) -> None:
-        self._search.flush()
-
     @on(Input.Submitted, "#case-pick-filter")
     def _submitted(self, event: Input.Submitted) -> None:
-        self._flush_pending()
+        self._search.flush()
         if self._rows:
             self.dismiss(self._rows[0][0])
 
     @on(ListView.Selected, CASE_PICK_LIST_SELECTOR)
     def _chosen(self, event: ListView.Selected) -> None:
-        self._flush_pending()
+        self._search.flush()
         if event.list_view.index is not None and 0 <= event.list_view.index < len(self._rows):
             self.dismiss(self._rows[event.list_view.index][0])
 

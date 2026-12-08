@@ -26,8 +26,7 @@ trap {
 if ([Enum]::GetNames([Net.SecurityProtocolType]) -contains "Tls13") {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls13
 }
-$TraceProxy = $env:HTTPS_PROXY
-if (-not $TraceProxy) { $TraceProxy = $env:HTTP_PROXY }
+$TraceProxy = if ($env:HTTPS_PROXY) { $env:HTTPS_PROXY } else { $env:HTTP_PROXY }
 if ($TraceProxy) {
     [Net.WebRequest]::DefaultWebProxy = New-Object Net.WebProxy($TraceProxy)
 }
@@ -65,6 +64,7 @@ if ($UnknownFlags.Count -gt 0 -and -not $Help -and -not $ListVersions) {
 }
 
 $TraceHomeDir = Join-Path $Home ".trace"
+$UserBin = Join-Path $Home ".local\bin"
 $InstallLog = Join-Path $TraceHomeDir "install.log"
 $script:DisplayVersion = ""
 $script:DoctorFailed = $false
@@ -112,6 +112,11 @@ function Remove-TraceTempArtifacts {
     $script:TempArtifacts = @()
 }
 
+function Test-PathEntry {
+    param([string]$PathValue, [string]$Entry)
+    return (($PathValue -split [IO.Path]::PathSeparator) -contains $Entry)
+}
+
 function Show-TraceUsage {
     Write-Output "Usage: install.ps1 [--version <tag>] [--list-versions] [--reinstall] [--uninstall [--purge-data]] [--allow-unverified] [--verbose] [--help]"
     Write-Output ""
@@ -136,9 +141,10 @@ function Write-Trace {
 
 function Write-TempLog {
     param([string]$Tmp)
-    Get-Content -Path $Tmp -ErrorAction SilentlyContinue | ForEach-Object { Write-TraceLog $_ }
+    $lines = Get-Content -Path $Tmp -ErrorAction SilentlyContinue
+    $lines | ForEach-Object { Write-TraceLog $_ }
     if ($VerboseMode) {
-        Get-Content -Path $Tmp -ErrorAction SilentlyContinue | ForEach-Object { Write-Output $_ }
+        $lines | ForEach-Object { Write-Output $_ }
     }
 }
 
@@ -196,14 +202,14 @@ function Invoke-TraceDownload {
 }
 
 function Remove-TracePath {
-    param([string]$Path, [switch]$Recurse)
+    param([string]$Path, [switch]$Recurse, [string]$Step = "uninstall")
     if (-not $Path -or -not (Test-Path $Path)) { return }
     try {
         if ($Recurse) { Remove-Item -Recurse -Force $Path -ErrorAction Stop }
         else { Remove-Item -Force $Path -ErrorAction Stop }
     } catch {
         Write-Host "  [!] Could not remove a local file or directory." -ForegroundColor Red
-        Stop-TraceInstall "uninstall"
+        Stop-TraceInstall $Step
     }
 }
 
@@ -343,8 +349,8 @@ function Confirm-PurgeData {
 
 function Uninstall-TraceApp {
     param([string]$RepoRoot)
-    $appDir = Join-Path $Home ".trace\app"
-    $shim = Join-Path $Home ".local\bin\trace.cmd"
+    $appDir = Join-Path $TraceHomeDir "app"
+    $shim = Join-Path $UserBin "trace.cmd"
     $envFile = ""
     if ($RepoRoot -and (Test-Path (Join-Path $RepoRoot ".env"))) {
         $envFile = Join-Path $RepoRoot ".env"
@@ -398,8 +404,7 @@ if (-not $RepoRoot -or -not (Test-Path (Join-Path $RepoRoot "pyproject.toml"))) 
     if (Test-Path "pyproject.toml") {
         $RepoRoot = (Get-Location).Path
     } else {
-        $TraceHome = Join-Path $Home ".trace"
-        $RepoRoot = Join-Path $TraceHome "app"
+        $RepoRoot = Join-Path $TraceHomeDir "app"
         if ($VerboseMode) {
             Write-Host "Remote installation detected. Setting up Trace in '$RepoRoot'..." -ForegroundColor Cyan
         }
@@ -413,8 +418,8 @@ if (-not $RepoRoot -or -not (Test-Path (Join-Path $RepoRoot "pyproject.toml"))) 
                 Write-Host "  [!] TRACE_COSIGN_BUNDLE_URL must use https://." -ForegroundColor Red
                 Stop-TraceInstall "source"
             }
-            if (-not (Test-Path $TraceHome)) {
-                New-Item -ItemType Directory -Force -Path $TraceHome | Out-Null
+            if (-not (Test-Path $TraceHomeDir)) {
+                New-Item -ItemType Directory -Force -Path $TraceHomeDir | Out-Null
             }
             $FinalRoot = $RepoRoot
             $script:StageRoot = "$RepoRoot.staging"
@@ -532,7 +537,7 @@ if ([bool]$Uninstall) {
 }
 
 if ([bool]$Reinstall -and -not $script:Staged) {
-    $defaultApp = Join-Path $Home ".trace\app"
+    $defaultApp = Join-Path $TraceHomeDir "app"
     try {
         if ($RepoRoot -eq $defaultApp) {
             if (Test-Path $RepoRoot) {
@@ -692,7 +697,7 @@ if ($script:Staged) {
         Copy-Item $OldEnv (Join-Path $RepoRoot ".env")
     }
     $OldRoot = "$FinalRoot.old"
-    Remove-TracePath -Path $OldRoot -Recurse
+    Remove-TracePath -Path $OldRoot -Recurse -Step "source"
     try {
         if (Test-Path $FinalRoot) {
             Move-Item -Path $FinalRoot -Destination $OldRoot -ErrorAction Stop
@@ -705,7 +710,7 @@ if ($script:Staged) {
         }
         Stop-TraceInstall "source"
     }
-    Remove-TracePath -Path $OldRoot -Recurse
+    Remove-TracePath -Path $OldRoot -Recurse -Step "source"
     $RepoRoot = $FinalRoot
     $VenvDir = Join-Path $RepoRoot ".venv"
     $VenvPython = Join-Path $VenvDir "Scripts\python.exe"
@@ -740,6 +745,7 @@ Protect-TraceFile $EnvFile
 # its own content is one embedded here. An attacker who controls the channel can
 # therefore withhold a key but can never introduce a new trust root. Adding one
 # means editing this installer, which is reviewed code.
+$Ed25519PublicKeyBytes = 32
 $BootstrapKeyIds = @("53712e8bb8a774e6")
 $TrustDir = Join-Path $Home ".trace\trust\releases"
 $Bundle = Join-Path ([IO.Path]::GetTempPath()) ("trace-keys-" + [Guid]::NewGuid().ToString("N") + ".bundle")
@@ -752,10 +758,16 @@ try {
         $parts = $line.Trim() -split "\s+", 2
         if ($parts.Count -ne 2 -or $parts[0] -notmatch "^[0-9a-f]{16}$" -or $parts[1] -notmatch "^[0-9a-f]{64}$") { continue }
         # Hex -> bytes without [Convert]::FromHexString, which Windows PowerShell 5.1 lacks.
-        $raw = New-Object byte[] 32
-        for ($i = 0; $i -lt 32; $i++) { $raw[$i] = [Convert]::ToByte($parts[1].Substring($i * 2, 2), 16) }
+        $raw = New-Object byte[] $Ed25519PublicKeyBytes
+        for ($i = 0; $i -lt $Ed25519PublicKeyBytes; $i++) {
+            $raw[$i] = [Convert]::ToByte($parts[1].Substring($i * 2, 2), 16)
+        }
         $sha = [System.Security.Cryptography.SHA256]::Create()
-        $derived = -join (($sha.ComputeHash($raw))[0..7] | ForEach-Object { $_.ToString("x2") })
+        try {
+            $derived = -join (($sha.ComputeHash($raw))[0..7] | ForEach-Object { $_.ToString("x2") })
+        } finally {
+            $sha.Dispose()
+        }
         # The bundle's own filename is attacker-controlled; the id is derived from the
         # key bytes and must agree with it.
         if ($derived -ne $parts[0]) { continue }
@@ -809,7 +821,6 @@ if (-not $SkipDbMigration) {
 if ($VerboseMode) {
     Write-Host "[6/6] Exposing 'trace' command to User PATH..." -ForegroundColor Yellow
 }
-$UserBin = Join-Path $Home ".local\bin"
 if (-not (Test-Path $UserBin)) {
     New-Item -ItemType Directory -Force -Path $UserBin | Out-Null
 }
@@ -822,16 +833,16 @@ $Lines = @(
 [System.IO.File]::WriteAllLines($LauncherBat, $Lines)
 
 $UserPath = [Environment]::GetEnvironmentVariable("PATH", "User")
-if ($UserPath -notlike "*$UserBin*") {
+if (-not (Test-PathEntry $UserPath $UserBin)) {
     $NewPath = "$UserBin;$UserPath"
     [Environment]::SetEnvironmentVariable("PATH", $NewPath, "User")
     $env:PATH = "$UserBin;$env:PATH"
     Write-Trace ("  [OK] Added '{0}' to User PATH." -f $UserBin)
 } else {
-    if ($env:PATH -notlike "*$UserBin*") {
+    if (-not (Test-PathEntry $env:PATH $UserBin)) {
         $env:PATH = "$UserBin;$env:PATH"
     }
     Write-Trace ("  [OK] '{0}' is already in PATH." -f $UserBin)
 }
 
-Show-Success -Ver ("v{0}" -f $script:DisplayVersion)
+Show-Success -Ver ("v{0}" -f $InstallVersion)

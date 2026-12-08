@@ -28,14 +28,20 @@ class _CurrentStderr(io.TextIOBase):
             pass
 
 
+_CONFIGURED = False
+
+
 def configure_logging() -> None:
+    global _CONFIGURED
     import structlog
 
     structlog.configure(logger_factory=structlog.PrintLoggerFactory(file=cast(TextIO, _CurrentStderr())))
+    _CONFIGURED = True
 
 
 def get_logger() -> Any:
-    configure_logging()
+    if not _CONFIGURED:
+        configure_logging()
     import structlog
 
     return structlog.get_logger()

@@ -5,6 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, "src")
 
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from trace_core.core.fs import check_contained, sha256_file
@@ -13,16 +14,10 @@ from trace_core.updates.signing import canonical_manifest_bytes, key_id_for_pubk
 from trace_core.updates.verifier import safe_filename_or_exit
 
 
-def _safe_filename(name: str) -> str:
-    return safe_filename_or_exit(name)
-
-
 def main() -> None:
     if len(sys.argv) != 2:
         raise SystemExit("usage: sign_release.py <manifest>")
     manifest_path = check_contained(Path(sys.argv[1]), Path.cwd())
-    from cryptography.hazmat.primitives import serialization
-
     try:
         raw_priv = os.environ["TRACE_RELEASE_SIGNING_KEY"].strip()
     except KeyError:
@@ -34,7 +29,7 @@ def main() -> None:
     key_id = key_id_for_pubkey(raw_pub)
     data = json.loads(manifest_path.read_text(encoding="utf-8"))
     for artifact in data["artifacts"].values():
-        path = check_contained(Path("dist") / _safe_filename(artifact["filename"]), Path.cwd())
+        path = check_contained(Path("dist") / safe_filename_or_exit(artifact["filename"]), Path.cwd())
         digest = sha256_file(path)
         if digest != artifact["sha256"]:
             raise SystemExit(f"artifact drift before signing: {artifact['filename']}")
