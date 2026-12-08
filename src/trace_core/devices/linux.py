@@ -14,6 +14,7 @@ import ctypes
 import errno
 import os
 import sys
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -378,23 +379,23 @@ def _rows_by_name(document: Any) -> dict[str, dict[str, Any]]:
     return rows
 
 
-def _entries(document: Any) -> list[dict[str, Any]]:
+def _entries(document: Any) -> Iterator[dict[str, Any]]:
     if not isinstance(document, dict):
-        return []
+        return
     blockdevices = document.get("blockdevices")
     if not isinstance(blockdevices, list):
-        return []
-    return [entry for entry in _flatten(blockdevices) if isinstance(entry, dict)]
+        return
+    for entry in _flatten(blockdevices):
+        if isinstance(entry, dict):
+            yield entry
 
 
-def _flatten(entries: list[Any]) -> list[Any]:
+def _flatten(entries: list[Any]) -> Iterator[Any]:
     """`lsblk` nests partitions and holders inside their parent as `children`."""
-    out: list[Any] = []
     for entry in entries:
-        out.append(entry)
+        yield entry
         if isinstance(entry, dict) and isinstance(entry.get("children"), list):
-            out.extend(_flatten(entry["children"]))
-    return out
+            yield from _flatten(entry["children"])
 
 
 def _sysfs_value(name: str, key: str) -> str | None:

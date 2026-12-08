@@ -27,7 +27,7 @@ from trace_core.tui.design.text import NO_SELECTION_CASE, section_head, state_la
 from trace_core.tui.design.tokens import TITLE_STYLE
 from trace_core.tui.design.widgets import ListDetailConfig, ListDetailPane, unknown_command
 from trace_core.tui.forms import CaseForm, RawModal, TextInputModal, TypedConfirmModal, YesNoModal
-from trace_core.tui.theme import status_text
+from trace_core.tui.theme import SELECT_PREFIX, UNSELECTED_PREFIX, status_text
 from trace_core.tui.widgets import TablePane
 
 TABLE_ID = "case-table"
@@ -111,6 +111,7 @@ class CasesView(TablePane[CaseResponseDto]):
         self._device_cache: dict[str, list[_LinkedDevice] | None] = {}
         self._imaging_cache: dict[str, list[ImagingOperation] | None] = {}
         self._case_versions: dict[str, datetime] = {}
+        self._integrity_cache: dict[str, bool | None] = {}
 
     def compose(self) -> ComposeResult:
         yield ListDetailPane(
@@ -153,8 +154,6 @@ class CasesView(TablePane[CaseResponseDto]):
         self.fill_table(self._cases, [c.number for c in self._cases])
 
     def row_cells(self, case: CaseResponseDto, selected: bool) -> list:  # type: ignore[no-untyped-def]
-        from trace_core.tui.theme import SELECT_PREFIX, UNSELECTED_PREFIX
-
         first = f"{SELECT_PREFIX}{case.number}" if selected else f"{UNSELECTED_PREFIX}{case.number}"
         return [sanitize_terminal(first), status_text(case.status, case.is_deleted)]
 
@@ -186,24 +185,29 @@ class CasesView(TablePane[CaseResponseDto]):
         from trace_core.audit.verifier import verify_event
         from trace_core.tui.theme import integrity_line
 
-        verified: bool | None = None if events is None else True
-        if events:
-            for e in events:
-                try:
-                    if not verify_event(
-                        e.payload_json,
-                        e.payload_hash,
-                        e.prev_chain,
-                        e.chain_hash,
-                        e.seq,
-                        signature=e.signature,
-                        key_id=e.key_id,
-                    ):
+        if case_number in self._integrity_cache:
+            verified = self._integrity_cache[case_number]
+        else:
+            verified = None if events is None else True
+            if events:
+                for e in events:
+                    try:
+                        if not verify_event(
+                            e.payload_json,
+                            e.payload_hash,
+                            e.prev_chain,
+                            e.chain_hash,
+                            e.seq,
+                            signature=e.signature,
+                            key_id=e.key_id,
+                        ):
+                            verified = False
+                            break
+                    except Exception:
                         verified = False
                         break
-                except Exception:
-                    verified = False
-                    break
+            if events is not None:
+                self._integrity_cache[case_number] = verified
         section_head(body, "SELF-CHECK")
         body.append_text(integrity_line(verified, len(events or ()), sampled=self._dossier_total(case_number)))
         body.append("\n")
@@ -307,6 +311,7 @@ class CasesView(TablePane[CaseResponseDto]):
         body.append("\n\n")
 
     def drop_dossier(self, case_number: str) -> None:
+        self._integrity_cache.pop(case_number, None)
         self._event_cache.pop(case_number, None)
         self._event_total.pop(case_number, None)
         self._device_cache.pop(case_number, None)

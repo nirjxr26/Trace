@@ -176,11 +176,13 @@ class CaseService(BaseService):
                 # Allocation locks the year row, so it contends. It sat outside this
                 # handler, which leaked a raw IntegrityError on the savepoint race and
                 # SQLite's "database is locked" OperationalError to the caller.
-                case_number = dto.number.strip() if dto.number else repo.get_next_sequence_number()
-
-                # Check duplicate case number upfront; tombstoned numbers stay reserved
-                if repo.get_by_number(case_number) or repo.is_purged(case_number):
-                    raise DuplicateCaseNumberError(case_number)
+                if dto.number:
+                    case_number = dto.number.strip()
+                    # Check duplicate case number upfront; tombstoned numbers stay reserved
+                    if repo.number_exists(case_number) or repo.is_purged(case_number):
+                        raise DuplicateCaseNumberError(case_number)
+                else:
+                    case_number = repo.get_next_sequence_number()
 
                 case_entity = Case(
                     id=uuid.uuid4(),

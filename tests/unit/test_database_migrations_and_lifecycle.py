@@ -1,5 +1,6 @@
 """Tests for database lifecycle, connection health checks, migrations, and CLI db commands."""
 
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -35,6 +36,19 @@ def test_database_check_connection_failure() -> None:
     assert "failed" in message.lower()
 
 
+def test_a_file_database_creates_its_parent_directory(tmp_path: Path) -> None:
+    from trace_core.core.database.session import DatabaseSessionManager
+
+    target = tmp_path / "box" / "e2e.db"
+    manager = DatabaseSessionManager(f"sqlite:///{target.as_posix()}")
+    try:
+        with manager.session():
+            pass
+    finally:
+        manager.engine.dispose()
+    assert target.parent.is_dir()
+
+
 def test_settings_construction_does_not_touch_storage() -> None:
     with patch("pathlib.Path.mkdir", side_effect=AssertionError("settings import must not create directories")):
         Settings()
@@ -42,7 +56,7 @@ def test_settings_construction_does_not_touch_storage() -> None:
 
 def test_settings_storage_error_logging() -> None:
     """Verify ensure_storage logs a warning on OSError rather than crashing."""
-    with patch("pathlib.Path.mkdir", side_effect=OSError("Permission denied")):
+    with patch("trace_core.core.fs.ensure_dir", side_effect=OSError("Permission denied")):
         with patch("trace_core.core.settings.logger.warning") as mock_warning:
             Settings().ensure_storage()
             storage_warnings = [call for call in mock_warning.call_args_list if "storage" in str(call)]

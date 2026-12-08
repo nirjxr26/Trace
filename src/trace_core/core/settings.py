@@ -19,12 +19,30 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _ENV_FILES = (str(_REPO_ROOT / ".env"), str(_TRACE_HOME / ".env"))
 
 
+_ENV_FILE_CACHE: dict[str, tuple[int, int, str]] = {}
+
+
+def _env_file_text(path: str) -> str | None:
+    try:
+        info = os.stat(path)
+    except OSError:
+        return None
+    cached = _ENV_FILE_CACHE.get(path)
+    if cached is not None and cached[0] == info.st_mtime_ns and cached[1] == info.st_size:
+        return cached[2]
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError:
+        return None
+    _ENV_FILE_CACHE[path] = (info.st_mtime_ns, info.st_size, text)
+    return text
+
+
 def _unknown_trace_settings(known: set[str]) -> set[str]:
     unknown = {name for name in os.environ if name.upper().startswith("TRACE_") and name.upper() not in known}
     for path in _ENV_FILES:
-        try:
-            text = Path(path).read_text(encoding="utf-8")
-        except OSError:
+        text = _env_file_text(path)
+        if text is None:
             continue
         for line in text.splitlines():
             if "=" not in line:
@@ -38,7 +56,7 @@ def _unknown_trace_settings(known: set[str]) -> set[str]:
 class Settings(BaseSettings):
     """Trace runtime settings."""
 
-    version: str = "0.6.8"
+    version: str = "0.6.9"
     # Alias-only binding: the documented TRACE_DEBUG name wins, and a stray
     # bare DEBUG in the environment can no longer crash startup with a bool error.
     debug: bool = Field(default=False, alias="TRACE_DEBUG")

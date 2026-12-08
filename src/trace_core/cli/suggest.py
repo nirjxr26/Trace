@@ -104,6 +104,7 @@ class TraceShellCompleter(Completer):
 
     def __init__(self, shell: "InteractiveShell") -> None:
         self.shell = shell
+        self._root_option_cache: list[tuple[str, str]] | None = None
 
     _ROOT_EXTRAS: list[tuple[str, str]] = [
         ("status", "Display system & database status"),
@@ -145,7 +146,9 @@ class TraceShellCompleter(Completer):
         # One list always: hiding mutating verbs on empty input hid `case create`
         # exactly when an active case made it most likely. Delegated completions
         # below already stay context-aware.
-        for cmd, meta in filter_completions(self._root_options(self.shell), text.lower(), limit=8):
+        if self._root_option_cache is None:
+            self._root_option_cache = self._root_options(self.shell)
+        for cmd, meta in filter_completions(self._root_option_cache, text.lower(), limit=8):
             yield Completion(cmd, start_position=-len(word), display_meta=meta)
 
     def _delegated_completions(self, text: str, word: str) -> Any:

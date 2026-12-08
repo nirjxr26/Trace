@@ -58,3 +58,22 @@ def test_size_guard_rejects_oversized_payload() -> None:
     with pytest.raises(ToolFailure) as caught:
         size_guard({"data": "x" * (MAX_RESPONSE_BYTES + 1)})
     assert caught.value.code == "RESPONSE_TOO_LARGE"
+
+
+def test_json_safe_converts_only_what_json_cannot_carry() -> None:
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
+    from trace_core.mcp.serialize import json_safe
+
+    native = {"items": [1, "a", True, None], "total": 2}
+    assert json_safe(native) == native
+
+    identifier = uuid4()
+    safe = json_safe({"id": identifier, "at": datetime(2026, 1, 1, tzinfo=UTC), "tags": ("a", "b")})
+    assert safe["id"] == str(identifier)
+    assert safe["at"] == "2026-01-01T00:00:00+00:00"
+    assert safe["tags"] == ["a", "b"]
+
+    with pytest.raises(ToolFailure):
+        json_safe({"at": datetime(2026, 1, 1)})

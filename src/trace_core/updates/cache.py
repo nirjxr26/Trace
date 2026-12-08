@@ -26,8 +26,6 @@ def _now() -> float:
 
 def read_check_cache(max_age: int = TTL_SECONDS) -> dict[str, Any] | None:
     p = cache_path()
-    if not p.exists():
-        return None
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):

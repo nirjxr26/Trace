@@ -4,6 +4,7 @@ import csv
 import json
 import os
 import re
+import stat
 import struct
 import subprocess
 import tempfile
@@ -99,13 +100,21 @@ def _current_user_sid() -> str:
     return _USER_SID
 
 
-def _restrict_windows_acl(path: Path, *, directory: bool, recursive: bool = False, force: bool = False) -> None:
+def _restrict_windows_acl(
+    path: Path,
+    *,
+    directory: bool,
+    recursive: bool = False,
+    force: bool = False,
+    info: os.stat_result | None = None,
+) -> None:
     if os.name != "nt":
         return
-    try:
-        info = path.stat()
-    except OSError:
-        return
+    if info is None:
+        try:
+            info = path.stat()
+        except OSError:
+            return
     marker = (info.st_dev, info.st_ino)
     if not force and _TIGHTENED.get(str(path)) == marker:
         return
@@ -153,13 +162,30 @@ def _restrict_windows_acl(path: Path, *, directory: bool, recursive: bool = Fals
 def ensure_dir(path: str | Path, mode: int = 0o700) -> Path:
     """mkdir -p with explicit owner-only mode. Fails loudly instead of inheriting umask."""
     target = Path(path)
-    created = not target.exists()
-    target.mkdir(parents=True, exist_ok=True, mode=mode)
-    current_mode = target.stat().st_mode & 0o777
-    os.chmod(target, mode if created else current_mode & mode)
+    try:
+        info = target.stat()
+        created = False
+    except OSError:
+        target.mkdir(parents=True, exist_ok=True, mode=mode)
+        info = target.stat()
+        created = True
+    else:
+        if not stat.S_ISDIR(info.st_mode):
+            target.mkdir(parents=True, exist_ok=True, mode=mode)
+    current_mode = info.st_mode & 0o777
+    desired = mode if created else current_mode & mode
+    if desired != current_mode and (os.name != "nt" or (desired ^ current_mode) & 0o200):
+        os.chmod(target, desired)
     if mode & 0o077 == 0:
-        _restrict_windows_acl(target, directory=True)
+        _restrict_windows_acl(target, directory=True, info=info)
     return target
+
+
+def _apply_mode(path: Path, mode: int) -> None:
+    current = path.stat().st_mode & 0o777
+    if current == mode or (os.name == "nt" and not (mode ^ current) & 0o200):
+        return
+    os.chmod(path, mode)
 
 
 def tighten_tree(path: str | Path) -> None:
@@ -169,6 +195,52 @@ def tighten_tree(path: str | Path) -> None:
 
 def _refuse(what: str) -> NoReturn:
     raise ValueError(f"Refusing {what} escaping storage root")
+
+
+_ROOT_CACHE: dict[str, tuple[int, int, Path, Path]] = {}
+_ROOT_CACHE_MAX = 64
+
+
+def _resolved_root(base: Path, what: str) -> Path:
+    try:
+        base_abs = base.absolute()
+    except OSError:
+        _refuse(what)
+    try:
+        info = base.stat()
+    except OSError:
+        try:
+            base_real = base.resolve()
+        except OSError:
+            _refuse(what)
+        if base_real != base_abs:
+            _refuse(what)
+        return base_real
+    cached = _ROOT_CACHE.get(str(base))
+    if cached is not None and cached[0] == info.st_dev and cached[1] == info.st_ino and cached[2] == base_abs:
+        return cached[3]
+    try:
+        base_real = base.resolve()
+    except OSError:
+        _refuse(what)
+    if base_real != base_abs:
+        _refuse(what)
+    if len(_ROOT_CACHE) >= _ROOT_CACHE_MAX:
+        _ROOT_CACHE.pop(next(iter(_ROOT_CACHE)))
+    _ROOT_CACHE[str(base)] = (info.st_dev, info.st_ino, base_abs, base_real)
+    return base_real
+
+
+def _contained(path: str | Path, base_real: Path, what: str) -> Path:
+    try:
+        resolved = Path(path).resolve()
+    except OSError:
+        _refuse(what)
+    try:
+        resolved.relative_to(base_real)
+    except ValueError:
+        _refuse(what)
+    return resolved
 
 
 def check_contained(path: str | Path, root: str | Path, *, what: str = "path") -> Path:
@@ -181,23 +253,7 @@ def check_contained(path: str | Path, root: str | Path, *, what: str = "path") -
     refused outright; only the candidate is resolved, so a candidate that is itself
     a symlink is resolved to its target and must still land inside the boundary.
     """
-    base = Path(root)
-    try:
-        base_abs = base.absolute()
-        base_real = base.resolve()
-    except OSError:
-        _refuse(what)
-    if base_real != base_abs:
-        _refuse(what)
-    try:
-        resolved = Path(path).resolve()
-    except OSError:
-        _refuse(what)
-    try:
-        resolved.relative_to(base_real)
-    except ValueError:
-        _refuse(what)
-    return resolved
+    return _contained(path, _resolved_root(Path(root), what), what)
 
 
 def _refuse_device(what: str, reason: str) -> NoReturn:
@@ -312,7 +368,7 @@ def _atomic_write(
             write(handle)
             handle.flush()
             os.fsync(handle.fileno())
-        os.chmod(tmp, mode)
+        _apply_mode(tmp, mode)
         os.replace(tmp, target)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -371,14 +427,14 @@ def read_json_record(path: str | Path, root: str | Path) -> dict[str, Any] | Non
     validate that content before calling; containment alone cannot sanitize a tainted
     path. Containment is rechecked before each filesystem probe for TOCTOU safety.
     """
-    base = Path(root)
     try:
-        target = check_contained(path, base)
-        if not _safe_record_parts(target, base):
+        base_real = _resolved_root(Path(root), "path")
+        target = _contained(path, base_real, "path")
+        if not _safe_record_parts(target, base_real):
             return None
-        if not check_contained(target, base).is_file():
+        if not _contained(target, base_real, "path").is_file():
             return None
-        target = check_contained(target, base)
+        target = _contained(target, base_real, "path")
         data = json.loads(target.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
@@ -392,7 +448,7 @@ def _safe_record_parts(target: Path, base: Path) -> bool:
     like `..%2f` decoded into a segment never reaches `is_file` or `read_text`.
     """
     try:
-        relative = target.relative_to(base.resolve())
+        relative = target.relative_to(base)
     except ValueError:
         return False
     return all(_RECORD_PART_RE.fullmatch(part) for part in relative.parts)
@@ -469,7 +525,7 @@ def file_lock(path: str | Path, *, blocking: bool = True, raise_on_fail: bool = 
         acquired = False
         try:
             try:
-                os.chmod(target, 0o600)
+                _apply_mode(target, 0o600)
             except OSError as exc:
                 get_logger().debug("cannot restrict lock file permissions", path=str(target), error=str(exc))
             acquired = _acquire(handle.fileno(), blocking)

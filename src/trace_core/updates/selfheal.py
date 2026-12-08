@@ -135,9 +135,10 @@ def heal_schema_drift(manager: "DatabaseSessionManager") -> bool:
 
     healed: list[str] = []
     with manager.engine.connect() as conn:
+        recorded = _recorded_versions(conn)
         for version, name, action in MIGRATIONS:
             verifier = MIGRATION_VERIFIERS.get(version)
-            if verifier is None or not _recorded(conn, version):
+            if verifier is None or version not in recorded:
                 continue
             if verifier(conn):
                 continue
@@ -151,15 +152,12 @@ def heal_schema_drift(manager: "DatabaseSessionManager") -> bool:
     return bool(healed)
 
 
-def _recorded(conn: "Connection", version: int) -> bool:
+def _recorded_versions(conn: "Connection") -> set[int]:
     from sqlalchemy import select
 
     from trace_core.core.database.migrations import schema_migrations
 
-    return (
-        conn.execute(select(schema_migrations.c.version).where(schema_migrations.c.version == version)).first()
-        is not None
-    )
+    return set(conn.execute(select(schema_migrations.c.version)).scalars())
 
 
 CHECKS = (check_trust_dirs, check_trust_anchor)

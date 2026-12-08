@@ -66,7 +66,6 @@ from trace_core.imaging.repository import SqlAlchemyImagingRepository
 from trace_core.imaging.software_block import preflight_software_write_block
 from trace_core.imaging.source import SourceReader, open_source
 from trace_core.imaging.stream import (
-    CHUNK_SIZE,
     PIECE_SIZE,
     Cancelled,
     HashLike,
@@ -78,6 +77,8 @@ from trace_core.imaging.stream import (
 
 _CHECKPOINT_BYTES = 64 * 1024 * 1024
 _PARTIAL_MISMATCH = "The partial image does not match the resume checkpoint."
+
+_AcquiringState = tuple[int, str, tuple[ImagingBadRegion, ...], HashLike]
 
 
 class HardwareOptInDevice(Protocol):
@@ -99,9 +100,10 @@ class AcquisitionWorkflow(BaseService):
         offset: int,
         progress: Progress | None,
         cancelled: Cancelled | None,
+        state: _AcquiringState | None = None,
     ) -> ImagingOperation:
         verifying, bad_regions = self._acquire_bytes(
-            operation, source, source_stat, paths, offset, progress=progress, cancelled=cancelled
+            operation, source, source_stat, paths, offset, progress=progress, cancelled=cancelled, state=state
         )
         return self._verify_and_publish(verifying, source, paths, bad_regions)
 
@@ -283,8 +285,11 @@ class AcquisitionWorkflow(BaseService):
             )
             return claimed
 
-    def _checkpoint_payload(self, operation: ImagingOperation, paths: OperationPaths) -> dict[str, object]:
-        payload = read_checkpoint(paths.checkpoint)
+    def _checkpoint_payload(
+        self, operation: ImagingOperation, paths: OperationPaths, payload: dict[str, object] | None = None
+    ) -> dict[str, object]:
+        if payload is None:
+            payload = read_checkpoint(paths.checkpoint)
         if payload is None or not paths.case_dir.is_dir() or not paths.partial.is_file():
             raise ImagingDestinationError("No usable resume checkpoint exists for this operation.")
         if payload.get("source_serial") != operation.source_serial:
@@ -302,16 +307,17 @@ class AcquisitionWorkflow(BaseService):
         return payload
 
     def _acquiring_state(
-        self, operation: ImagingOperation, paths: OperationPaths
-    ) -> tuple[int, str, tuple[ImagingBadRegion, ...]]:
-        payload = self._checkpoint_payload(operation, paths)
+        self, operation: ImagingOperation, paths: OperationPaths, payload: dict[str, object] | None = None
+    ) -> _AcquiringState:
+        payload = self._checkpoint_payload(operation, paths, payload)
         offset = payload.get("offset")
         digest = payload.get("digest")
         if not isinstance(offset, int) or not isinstance(digest, str) or len(digest) != SHA256_HEX_LENGTH:
             raise ImagingDestinationError("The checkpoint has no completed-copy digest.")
-        if self._partial_digest(paths.partial) != digest:
+        hasher = hashlib.sha256()
+        if self._partial_digest(paths.partial, hasher) != digest:
             raise ImagingDestinationError(_PARTIAL_MISMATCH)
-        return offset, digest, bad_regions_from_payload(payload)
+        return offset, digest, bad_regions_from_payload(payload), hasher
 
     def _resume_claim(
         self, operation: ImagingOperation, source: ImagingSource, started_at: datetime
@@ -346,7 +352,7 @@ class AcquisitionWorkflow(BaseService):
             return claimed
 
     @staticmethod
-    def _prepare_writer(case_dir: Path, partial: Path, offset: int, initial_digest: str, hasher: HashLike) -> BinaryIO:
+    def _prepare_writer(case_dir: Path, partial: Path, offset: int, hasher: HashLike) -> BinaryIO:
         if offset == 0:
             try:
                 case_dir.mkdir(exist_ok=False, mode=0o700)
@@ -357,16 +363,6 @@ class AcquisitionWorkflow(BaseService):
             return open_partial(partial)
         if not case_dir.is_dir() or not partial.is_file():
             raise ImagingDestinationError("The partial image disappeared before resume.")
-        remaining = offset
-        with partial.open("rb") as handle:
-            while remaining > 0:
-                chunk = handle.read(min(CHUNK_SIZE, remaining))
-                if not chunk:
-                    raise ImagingDestinationError(_PARTIAL_MISMATCH)
-                hasher.update(chunk)
-                remaining -= len(chunk)
-        if hasher.hexdigest() != initial_digest:
-            raise ImagingDestinationError(_PARTIAL_MISMATCH)
         return open_partial(partial, resume=True)
 
     @staticmethod
@@ -386,21 +382,27 @@ class AcquisitionWorkflow(BaseService):
         *,
         progress: Progress | None,
         cancelled: Cancelled | None,
+        state: _AcquiringState | None = None,
     ) -> tuple[ImagingOperation, tuple[ImagingBadRegion, ...]]:
         case_dir, partial, checkpoint = paths.case_dir, paths.partial, paths.checkpoint
         writer: BinaryIO | None = None
         reader = open_source(source, source_stat)
-        prior_regions = bad_regions_from_payload(read_checkpoint(checkpoint) or {}) if offset else ()
+        if offset:
+            if state is None:
+                state = self._acquiring_state(operation, paths)
+            offset, initial_digest, prior_regions, hasher = state
+        else:
+            initial_digest = ""
+            prior_regions = ()
+            hasher = hashlib.sha256()
         live_regions = list(prior_regions)
-        initial_digest = self._acquiring_state(operation, paths)[1] if offset else ""
         resume_progress, resume_cancelled = self._checkpoint_callbacks(
             operation, source, checkpoint, offset, progress, cancelled, live_regions, initial_digest
         )
 
-        hasher = hashlib.sha256()
         try:
             ensure_dir(case_dir.parent)
-            writer = self._prepare_writer(case_dir, partial, offset, initial_digest, hasher)
+            writer = self._prepare_writer(case_dir, partial, offset, hasher)
             reader.open(offset)
             self._guard_destination(partial, source)
             copied, stream_digest, new_regions = copy_raw_with_regions(
@@ -507,9 +509,9 @@ class AcquisitionWorkflow(BaseService):
             pass
 
     @staticmethod
-    def _partial_digest(partial: Path) -> str:
+    def _partial_digest(partial: Path, hasher: HashLike) -> str:
         with partial.open("rb") as handle:
-            return hash_stream(handle)
+            return hash_stream(handle, hasher)
 
     def _mark_verifying(
         self,

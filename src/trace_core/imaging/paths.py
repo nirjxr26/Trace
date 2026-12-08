@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from trace_core.core.fs import check_contained
 from trace_core.core.settings import settings
-from trace_core.imaging.destination import checkpoint_path, partial_path, read_checkpoint, relative_locator
+from trace_core.imaging.destination import checkpoint_path, partial_path, read_checkpoint
 from trace_core.imaging.domain import (
     BASE_MANIFEST_LIMITATIONS,
     NO_BLOCKER_LIMITATION,
@@ -40,14 +40,15 @@ def operation_paths(case_number: str, operation_id: UUID) -> OperationPaths:
     check_contained(case_dir, root, what="imaging operation directory")
     image = case_dir / "image.raw"
     manifest = case_dir / "manifest.json"
+    resolved_root = root.absolute()
     return OperationPaths(
         case_dir=case_dir,
         partial=partial_path(case_dir),
         checkpoint=checkpoint_path(case_dir),
         image=image,
         manifest=manifest,
-        image_relpath=relative_locator(root, image),
-        manifest_relpath=relative_locator(root, manifest),
+        image_relpath=check_contained(image, root, what="imaging artifact").relative_to(resolved_root).as_posix(),
+        manifest_relpath=check_contained(manifest, root, what="imaging manifest").relative_to(resolved_root).as_posix(),
     )
 
 

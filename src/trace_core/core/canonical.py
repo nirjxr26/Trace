@@ -58,24 +58,43 @@ def _normalize_value(value: Any) -> Any:
         return canonical_ts(value)
     if isinstance(value, dict):
         # json.dumps(sort_keys=True) does the ordering; normalisation only recurses.
-        return {k: _normalize_value(v) for k, v in value.items()}
+        normalized_dict: dict[Any, Any] | None = None
+        for key, item in value.items():
+            normalized_item = _normalize_value(item)
+            if normalized_dict is None:
+                if normalized_item is item:
+                    continue
+                normalized_dict = dict(value)
+            normalized_dict[key] = normalized_item
+        return value if normalized_dict is None else normalized_dict
     if isinstance(value, (list, tuple)):
-        return [_normalize_value(v) for v in value]
+        normalized_list: list[Any] | None = None
+        for index, item in enumerate(value):
+            normalized_item = _normalize_value(item)
+            if normalized_list is None:
+                if normalized_item is item:
+                    continue
+                normalized_list = list(value)
+            normalized_list[index] = normalized_item
+        return value if normalized_list is None else normalized_list
     return value
 
 
-def canonical_json(obj: dict[str, Any]) -> bytes:
-    """Serialize dict to canonical JSON bytes for hashing."""
-    normalized = _normalize_value(obj)
+def _canonical_text(obj: dict[str, Any]) -> str:
     return json.dumps(
-        normalized,
+        _normalize_value(obj),
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
         allow_nan=False,
-    ).encode("utf-8")
+    )
+
+
+def canonical_json(obj: dict[str, Any]) -> bytes:
+    """Serialize dict to canonical JSON bytes for hashing."""
+    return _canonical_text(obj).encode("utf-8")
 
 
 def canonical_json_str(obj: dict[str, Any]) -> str:
     """Canonical JSON text single source for export/audit payloads."""
-    return canonical_json(obj).decode("utf-8")
+    return _canonical_text(obj)

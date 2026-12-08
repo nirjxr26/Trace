@@ -178,10 +178,14 @@ class SqlAlchemyAuditRepository:
 
     def head(self) -> tuple[int, str]:
         """Ledger tip (seq, chain) in one indexed row. Single source for anchors + tail checks."""
-        head = self.session.scalar(select(AuditChainStateModel).where(AuditChainStateModel.id == 1))
-        if head is None:
+        row = self.session.execute(
+            select(AuditChainStateModel.last_seq, AuditChainStateModel.last_chain_hash).where(
+                AuditChainStateModel.id == 1
+            )
+        ).one_or_none()
+        if row is None:
             return 0, GENESIS_CHAIN
-        return head.last_seq, head.last_chain_hash
+        return row.last_seq, row.last_chain_hash
 
     def _filtered(self, filt: AuditFilterDto):  # type: ignore[no-untyped-def]
         stmt = select(AuditEventModel)

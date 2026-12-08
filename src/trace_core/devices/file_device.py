@@ -111,8 +111,7 @@ class FileDevice:
         return tuple(sorted(path.name for path in self._root.iterdir()))
 
     def inspect(self, device: DeviceInfo) -> DeviceInspection:
-        path = self._path(device)
-        present = path.exists()
+        path, present = self._locate(device)
         if not present and self._profile.cause is not UnknownCause.DEVICE_DISAPPEARED:
             raise DeviceGoneError(device.node)
         try:
@@ -154,7 +153,7 @@ class FileDevice:
         )
         return GateCheck(verdict=verdict, evidence=evidence, checked_at=now_utc())
 
-    def _path(self, device: DeviceInfo) -> Path:
+    def _locate(self, device: DeviceInfo) -> tuple[Path, bool]:
         """Resolve a node inside the root, deferring to the shared device containment check.
 
         The strict helper refuses the root itself, the parent and anything a symlink
@@ -163,8 +162,8 @@ class FileDevice:
         """
         candidate = self._root / Path(device.node).name
         if candidate.exists():
-            return check_device_contained(candidate, self._root, what="device node")
-        return check_contained(candidate, self._root, what="device node")
+            return check_device_contained(candidate, self._root, what="device node"), True
+        return check_contained(candidate, self._root, what="device node"), False
 
     def _info(self, path: Path) -> DeviceInfo | None:
         try:
@@ -182,8 +181,7 @@ class FileDevice:
         )
 
     def _evidence(self, device: DeviceInfo) -> ProtectionEvidence:
-        path = self._path(device)
-        present = path.exists()
+        _, present = self._locate(device)
         cause = self._cause(present)
         profile = self._profile
         checks = (

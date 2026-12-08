@@ -188,7 +188,8 @@ def enrich_fingerprint(node: str, interface: DeviceInterface) -> tuple[UnknownCa
         return failure.cause, None, None
     if not isinstance(document, dict) or not smartctl_reported_no_error(document):
         return UnknownCause.SMARTCTL_MALFORMED, None, None
-    return None, deep_text(document, "firmware_version"), deep_text(document, "wwn")
+    fields = deep_texts(document, ("firmware_version", "wwn"))
+    return None, fields["firmware_version"], fields["wwn"]
 
 
 def parse_version(raw: bytes) -> tuple[int, ...] | None:
@@ -279,17 +280,28 @@ def non_negative_int(raw: Any) -> int | None:
 
 def deep_text(document: Any, key: str) -> str | None:
     """First non-blank string under `key`, anywhere in a nested smartctl document."""
+    return deep_texts(document, (key,))[key]
+
+
+def deep_texts(document: Any, keys: tuple[str, ...]) -> dict[str, str | None]:
+    """First non-blank string for each key in one walk of a nested smartctl document."""
+    found: dict[str, str | None] = {}
+    _collect_text(document, keys, found)
+    return {key: found.get(key) for key in keys}
+
+
+def _collect_text(document: Any, keys: tuple[str, ...], found: dict[str, str | None]) -> None:
+    if len(found) == len(keys):
+        return
     if isinstance(document, dict):
-        found = document.get(key)
-        if isinstance(found, str) and found.strip():
-            return found.strip()
+        for key in keys:
+            if key in found:
+                continue
+            value = document.get(key)
+            if isinstance(value, str) and value.strip():
+                found[key] = value.strip()
         for nested in document.values():
-            deeper = deep_text(nested, key)
-            if deeper is not None:
-                return deeper
+            _collect_text(nested, keys, found)
     elif isinstance(document, list):
         for item in document:
-            deeper = deep_text(item, key)
-            if deeper is not None:
-                return deeper
-    return None
+            _collect_text(item, keys, found)

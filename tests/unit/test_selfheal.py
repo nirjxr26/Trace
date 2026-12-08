@@ -87,7 +87,7 @@ def _patch_drift(monkeypatch) -> list[int]:
     monkeypatch.setattr(migrations_mod, "MIGRATION_VERIFIERS", {18: lambda conn: bool(applied)})
     monkeypatch.setattr(migrations_mod, "apply_migrations", lambda engine: None)
     monkeypatch.setattr(session_mod, "db_manager", _StubManager())
-    monkeypatch.setattr(selfheal, "_recorded", lambda conn, version: True)
+    monkeypatch.setattr(selfheal, "_recorded_versions", lambda conn: {18})
     return applied
 
 

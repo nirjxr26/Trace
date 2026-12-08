@@ -10,6 +10,12 @@ def main() -> None:
         run_tui()
         return
 
+    if sys.argv[1:] in (["--version"], ["-v"]):
+        from trace_core import __version__
+
+        print(f"Trace v{__version__}")
+        return
+
     from trace_core.cli.main import app
 
     app()

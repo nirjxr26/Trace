@@ -24,9 +24,9 @@ from trace_core.core.sealed import (
     b64 as _b64,
 )
 from trace_core.imaging.destination import publish_exclusive
-from trace_core.imaging.stream import CHUNK_SIZE
 
 AAD = b"trace-imaging-seal-v1"
+SEAL_CHUNK_SIZE = 4 * 1024 * 1024
 MAX_HEADER = 4096
 GCM_TAG_BYTES = 16
 _HEADER_MALFORMED = "Sealed image header is malformed."
@@ -84,7 +84,7 @@ def seal_file(source: Path, target: Path, passphrase: str, plaintext_sha256: str
         digest = hashlib.sha256()
         with source.open("rb") as reader:
             while True:
-                chunk = reader.read(CHUNK_SIZE)
+                chunk = reader.read(SEAL_CHUNK_SIZE)
                 if not chunk:
                     break
                 digest.update(chunk)
@@ -140,7 +140,7 @@ def open_sealed(source: Path, target: Path, passphrase: str) -> str:
             with _temp_output(target) as out:
                 left = tag
                 while left:
-                    chunk = reader.read(min(CHUNK_SIZE, left))
+                    chunk = reader.read(min(SEAL_CHUNK_SIZE, left))
                     if not chunk:
                         raise ValidationError("Sealed image body is truncated.")
                     plain = decryptor.update(chunk)

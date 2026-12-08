@@ -9,7 +9,7 @@ no adapter module [D31].
 import os
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from typing import Any
 from uuid import UUID
 
@@ -118,7 +118,7 @@ class DeviceService(BaseService):
     def _record_recognition(self, devices: list[DeviceInfo], kind: str) -> None:
         with self.transaction() as uow:
             actor = self._mutator_actor(uow)
-            observed = SqlAlchemyDeviceRepository(uow.session).observed_devices()
+            observed = SqlAlchemyDeviceRepository(uow.session).observed_devices([device.node for device in devices])
             entries = [
                 {
                     "node": device.node,
@@ -182,12 +182,12 @@ class DeviceService(BaseService):
             self._mutator_actor(uow)
             return SqlAlchemyDeviceRepository(uow.session).observation_history(serial, limit)
 
-    def observed_devices(self) -> dict[str, ObservedDevice]:
+    def observed_devices(self, nodes: Collection[str] | None = None) -> dict[str, ObservedDevice]:
         """What the newest observation recorded per node. A read; `list_devices` itself
         stays persistence-free [D10], [D23], so the lookup lives on its own path."""
         with self.transaction() as uow:
             self._mutator_actor(uow)
-            return SqlAlchemyDeviceRepository(uow.session).observed_devices()
+            return SqlAlchemyDeviceRepository(uow.session).observed_devices(nodes)
 
     def links_for_case(self, case_number: str, limit: int = 100) -> list[CaseDeviceLink]:
         """Devices filed under one case. Backs the case dossier's device section."""

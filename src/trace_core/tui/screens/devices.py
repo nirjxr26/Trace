@@ -15,7 +15,7 @@ from textual.widgets import DataTable, Input, Static
 from textual.worker import Worker
 
 from trace_core.core.database.session import DatabaseSessionManager
-from trace_core.core.ui.renderers import format_india_datetime, sanitize_terminal
+from trace_core.core.ui.renderers import fit_text, format_india_datetime, sanitize_terminal
 from trace_core.core.ui.theme import THEME_HEX, THEME_TOKENS
 from trace_core.devices.domain import WpVerdict
 from trace_core.devices.dto import DeviceInfoDto, InspectionDto, ObservationDto, WpCheckDto
@@ -24,6 +24,7 @@ from trace_core.tui.actions import confirm_overwrite, notify_error, run_guarded
 from trace_core.tui.design.text import NO_SELECTION_DEVICE, format_enum_label, kv_row, section_head, state_label
 from trace_core.tui.design.tokens import LABEL_MD
 from trace_core.tui.design.widgets import ListDetailConfig, ListDetailPane, unknown_command
+from trace_core.tui.theme import SELECT_PREFIX, UNSELECTED_PREFIX
 from trace_core.tui.widgets import TablePane, active_tab, matches_query
 
 TABLE_ID = "device-table"
@@ -91,6 +92,9 @@ class DevicesView(TablePane[DeviceInfoDto]):
         self._scan_generation = 0
         self._all_devices: list[DeviceInfoDto] = []
         self._cases_cache: dict[str, list[str]] = {}
+        self._imaging_cache: dict[str, list | None] = {}
+        self._audit_refs_cache: dict[str, list | None] = {}
+        self._summary_widget: Static | None = None
         self._serials: dict[str, str] = {}
         self._history: list[ObservationDto] = []
 
@@ -131,6 +135,9 @@ class DevicesView(TablePane[DeviceInfoDto]):
         )
 
     def activate(self) -> None:
+        self._cases_cache.clear()
+        self._imaging_cache.clear()
+        self._audit_refs_cache.clear()
         self._refresh_if_changed()
 
     def refresh_data(self) -> None:
@@ -230,14 +237,12 @@ class DevicesView(TablePane[DeviceInfoDto]):
         self.fill_table(devices, [d.node for d in devices])
 
     def _render_summary(self) -> None:
-        summary = self.query_one(f"#{DEVICE_SUMMARY_ID}", Static)
+        if self._summary_widget is None:
+            self._summary_widget = self.query_one(f"#{DEVICE_SUMMARY_ID}", Static)
         label = f"kind: {self._kind}"
-        summary.update(f"{label} · scanning…" if self._scanning else label)
+        self._summary_widget.update(f"{label} · scanning…" if self._scanning else label)
 
     def row_cells(self, device: DeviceInfoDto, selected: bool) -> list:  # type: ignore[no-untyped-def]
-        from trace_core.core.ui.renderers import fit_text
-        from trace_core.tui.theme import SELECT_PREFIX, UNSELECTED_PREFIX
-
         prefix = SELECT_PREFIX if selected else UNSELECTED_PREFIX
         width = TABLE_COLUMNS[0][1] - len(prefix)
         name = fit_text(sanitize_terminal(_display_name(device)), width)
@@ -288,6 +293,8 @@ class DevicesView(TablePane[DeviceInfoDto]):
         """Drop one node's cached cases and repaint. Every mutation that can change which
         cases a device is filed under ends here."""
         self._cases_cache.pop(node, None)
+        self._imaging_cache.pop(node, None)
+        self._audit_refs_cache.clear()
         self.render_detail()
 
     def _cases_for(self, node: str) -> list[str]:
@@ -333,11 +340,17 @@ class DevicesView(TablePane[DeviceInfoDto]):
     def _append_imaging(self, body: Text, node: str) -> None:
         from trace_core.imaging.service import ImagingService
 
-        try:
-            operations = [
-                op for op in ImagingService(self._manager).list_recent(_RECENT_IMAGING_LIMIT) if op.source_node == node
-            ]
-        except Exception:
+        if node not in self._imaging_cache:
+            try:
+                self._imaging_cache[node] = [
+                    op
+                    for op in ImagingService(self._manager).list_recent(_RECENT_IMAGING_LIMIT)
+                    if op.source_node == node
+                ]
+            except Exception:
+                self._imaging_cache[node] = None
+        operations = self._imaging_cache[node]
+        if operations is None:
             body.append("  Imaging records unavailable.\n", style="dim")
             return
         if not operations:
@@ -389,9 +402,15 @@ class DevicesView(TablePane[DeviceInfoDto]):
         if not serial:
             body.append("  No device serial recorded.\n", style="dim")
             return
-        try:
-            events = AuditService(self._manager).list_events(AuditFilterDto(device_serial=serial, limit=3))
-        except Exception:
+        if serial in self._audit_refs_cache:
+            events = self._audit_refs_cache[serial]
+        else:
+            try:
+                events = AuditService(self._manager).list_events(AuditFilterDto(device_serial=serial, limit=3))
+            except Exception:
+                events = None
+            self._audit_refs_cache[serial] = events
+        if events is None:
             body.append("  Audit references unavailable.\n", style="dim")
             return
         for event in events:

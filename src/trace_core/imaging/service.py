@@ -229,18 +229,22 @@ class ImagingService(AcquisitionWorkflow, SealingWorkflow):
             if operation.state is ImagingState.PREPARING:
                 claimed = self._claim(operation, source, paths)
                 return self._finish_copy(claimed, source, source_stat, paths, 0, progress, cancelled)
-            self._require_evidence_class_match(source, paths)
-            self._require_blocker_mode_match(source, paths)
+            checkpoint_payload = read_checkpoint(paths.checkpoint)
+            self._require_evidence_class_match(source, paths, checkpoint_payload)
+            self._require_blocker_mode_match(source, paths, checkpoint_payload)
             if operation.state is ImagingState.INTERRUPTED:
-                offset, _, _ = self._acquiring_state(operation, paths)
+                offset, _, _, _ = self._acquiring_state(operation, paths)
                 claimed = self._resume_claim(operation, source, now_utc())
                 return self._finish_copy(claimed, source, source_stat, paths, offset, progress, cancelled)
             if operation.state is ImagingState.ACQUIRING:
-                offset, digest, bad_regions = self._acquiring_state(operation, paths)
+                state = self._acquiring_state(operation, paths)
+                offset, digest, bad_regions, _ = state
                 if offset == operation.expected_bytes:
                     verifying = self._mark_verifying(operation, offset, digest, bad_regions)
                     return self._verify_and_publish(verifying, source, paths, bad_regions)
-                return self._finish_copy(operation, source, source_stat, paths, offset, progress, cancelled)
+                return self._finish_copy(
+                    operation, source, source_stat, paths, offset, progress, cancelled, state=state
+                )
             return self._verify_and_publish(operation, source, paths, checkpoint_regions(paths))
 
     @staticmethod
@@ -253,21 +257,28 @@ class ImagingService(AcquisitionWorkflow, SealingWorkflow):
         return evidence_class(source)
 
     @staticmethod
-    def _checkpoint_value(paths: OperationPaths, key: str) -> tuple[bool, object]:
-        payload = read_checkpoint(paths.checkpoint)
+    def _checkpoint_value(
+        paths: OperationPaths, key: str, payload: dict[str, object] | None = None
+    ) -> tuple[bool, object]:
+        if payload is None:
+            payload = read_checkpoint(paths.checkpoint)
         return (False, None) if payload is None else (True, payload.get(key))
 
     @classmethod
-    def _require_evidence_class_match(cls, source: ImagingSource, paths: OperationPaths) -> None:
-        present, recorded = cls._checkpoint_value(paths, "evidence_class")
+    def _require_evidence_class_match(
+        cls, source: ImagingSource, paths: OperationPaths, payload: dict[str, object] | None = None
+    ) -> None:
+        present, recorded = cls._checkpoint_value(paths, "evidence_class", payload)
         if present and recorded != cls._evidence_class(source):
             raise ImagingSourceUnavailableError(
                 "The resume opt-in does not match the original evidence class; pass the original write-blocking flag."
             )
 
     @classmethod
-    def _require_blocker_mode_match(cls, source: ImagingSource, paths: OperationPaths) -> None:
-        present, recorded = cls._checkpoint_value(paths, "blocker_mode")
+    def _require_blocker_mode_match(
+        cls, source: ImagingSource, paths: OperationPaths, payload: dict[str, object] | None = None
+    ) -> None:
+        present, recorded = cls._checkpoint_value(paths, "blocker_mode", payload)
         if present and recorded is not None and recorded != source.blocker_mode.value:
             raise ImagingSourceUnavailableError(
                 "The resume write-blocker mode does not match the original selection; pass the original flag."
