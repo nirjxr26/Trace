@@ -5924,6 +5924,11 @@ irjxr26, which would imply changelog/nirjxr26/. Appended to the existing changel
 - Verification: regression test passes; full suite 1819 passed, 21 skipped.
 
 ## 2026-12-09
+- Summary: TUI export works when the TUI was started without an injected database manager. export_bundle now accepts None and resolves the global db_manager like other services, and the export hub guards were removed. Add a regression test.
+- Files: src/trace_core/bundles/service.py, src/trace_core/tui/forms.py, tests/unit/test_bundles_service.py, changelog/nirjxr26/changelog.md.
+- Verification: bundle and TUI tests 55 passed; ruff and mypy clean on touched files.
+
+## 2026-12-09
 - Summary: Extensible export bundles. New trace_core.bundles package: self-describing container (TRCB v2) with signed header/manifest/footer, record registry, declarative profiles (audit-full, audit-extract, case-dossier, device-export, imaging-export), selection filters, streaming verification, legacy readers and jsonl/json/csv/html renderers. Streaming passphrase sealing in core/sealed_stream.py (chunked AEAD, AAD, truncation detection, armored mode). Domain producers for cases, devices, imaging and audit. Service layer with one read session per bundle and real ledger tip. CLI trace export create/list/verify/decrypt. MCP export tools and trace://exports resource. TUI export hub rebuilt on the standard popup pattern with in-place receipts and verdicts. Format spec in docs/specs/export-bundles.md.
 - Files: src/trace_core/bundles/*, src/trace_core/core/sealed_stream.py, src/trace_core/{audit,devices,imaging,cases}/export.py, src/trace_core/bundles/service.py, src/trace_core/cli/export_commands.py, src/trace_core/core/cli/catalog.py, src/trace_core/mcp/{tools/export.py,constants.py,resources.py,formatting.py,schemas.py}, src/trace_core/tui/{forms.py,screens/audit.py,design/css.py,palette.py}, tests/unit/{test_bundles_core,test_bundles_service,test_bundle_producers,test_sealed_stream,test_export_cli,test_tui}.py, tests/mcp/test_export.py, docs/specs/export-bundles.md, changelog/nirjxr26/changelog.md.
 - Verification: ruff format --check and ruff check clean (341 files); mypy clean (337 files); full suite 1933 passed, 21 skipped. End-to-end probe exported every profile and format, verified sealed round-trip, refused a wrong passphrase and a tampered bundle.

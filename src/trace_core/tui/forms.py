@@ -615,9 +615,6 @@ class ExportHubModal(_BaseModal):
         return self._job
 
     def _begin_export(self) -> None:
-        if self._manager is None:
-            self.app.notify("No database session available.", severity="error")
-            return
         job = self._begin_job("Export receipt")
         self.app.run_worker(self._export_job(job), name=f"export-job-{job}")
 
@@ -627,9 +624,6 @@ class ExportHubModal(_BaseModal):
         from trace_core.bundles.service import ExportRequest
 
         manager = self._manager
-        if manager is None:
-            self.call_later(self._job_failed, job, RuntimeError("No database session available."))
-            return
         request = ExportRequest(
             profile=self._profile,
             query=BundleQuery(case_number=self._case) if self._case else None,

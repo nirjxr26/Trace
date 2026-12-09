@@ -142,6 +142,17 @@ def test_a_non_seq_profile_bundle_verifies_against_the_ledger_tip(tmp_path: Path
     assert verdict.ok, verdict.first_problem
 
 
+def test_export_resolves_the_global_manager(session_manager: DatabaseSessionManager, tmp_path: Path) -> None:
+    from trace_core.cases.dto import CaseCreateDto
+    from trace_core.cases.service import CaseService
+
+    CaseService(session_manager).create_case(CaseCreateDto(title="Global", lead_examiner="Ex"))
+    out = tmp_path / "global.trcb"
+    receipt = service.export_bundle(None, service.ExportRequest(profile="audit-full", out=out))
+    assert receipt.records["audit_event"] >= 1
+    assert service.verify_bundle(out).ok
+
+
 def test_extract_requires_filters_and_rejects_unsupported(
     session_manager: DatabaseSessionManager,
     tmp_path: Path,
