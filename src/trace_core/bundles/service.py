@@ -127,12 +127,16 @@ def decrypt_bundle(
             sealed = True
         else:
             atomic_write_bytes(destination, source.read_bytes())
-    return _receipt_for_plain(
-        destination,
-        sealed=sealed,
-        kdf_iterations=kdf_iterations,
-        elapsed_seconds=time.monotonic() - started,
-    )
+    try:
+        return _receipt_for_plain(
+            destination,
+            sealed=sealed,
+            kdf_iterations=kdf_iterations,
+            elapsed_seconds=time.monotonic() - started,
+        )
+    except BaseException:
+        destination.unlink(missing_ok=True)
+        raise
 
 
 def verify_bundle(
@@ -140,6 +144,7 @@ def verify_bundle(
     passphrase: str | None = None,
     anchor: str | Path | None = None,
 ) -> BundleVerdict:
+    _load_producers()
     with BundleReader(path, passphrase) as reader:
         verdict = reader.verify()
         if anchor is not None and verdict.ok:
@@ -294,6 +299,8 @@ def _export_container(
             if request.include_artifacts:
                 for name, media_type, source in attachments:
                     writer.add_attachment(name, media_type, source)
+            elif attachments:
+                writer.mark_subset()
         receipt = writer.close()
     return receipt
 

@@ -247,12 +247,16 @@ class TextInputModal(_BaseModal):
     @on(Button.Pressed, "#ok")
     @on(Input.Submitted, "#text-confirm")
     def _ok(self) -> None:
-        value = self.query_one("#text-input", Input).value.strip()
+        value = self.query_one("#text-input", Input).value
+        if not self._password:
+            value = value.strip()
         if self._required and not value:
             self.app.notify("A value is required.", severity="warning")
             return
         if self._confirm:
-            repeated = self.query_one("#text-confirm", Input).value.strip()
+            repeated = self.query_one("#text-confirm", Input).value
+            if not self._password:
+                repeated = repeated.strip()
             if value != repeated:
                 self.app.notify("Passphrases do not match.", severity="warning")
                 return

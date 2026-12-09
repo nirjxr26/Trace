@@ -4,6 +4,7 @@ import hashlib
 import json
 import struct
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -27,10 +28,14 @@ KIND = "test/event"
 
 
 @pytest.fixture
-def registry() -> Iterator[dict[str, RecordSpec]]:
+def registry(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, RecordSpec]]:
+    from trace_core.bundles.profiles import PROFILES
+
     saved = dict(REGISTRY)
     REGISTRY.clear()
     register_record(RecordSpec(kind=KIND, version=1, parse=lambda payload: payload))
+    profile = PROFILES["audit-full"]
+    monkeypatch.setitem(PROFILES, "audit-full", replace(profile, record_kinds=(*profile.record_kinds, KIND)))
     try:
         yield REGISTRY
     finally:
@@ -52,8 +57,11 @@ def _write_bundle(
     with writer:
         for payload in records:
             writer.add(KIND, payload)
+        from trace_core.core.settings import settings
+
         for attachment_name, media_type, data in attachments:
-            source = tmp_path / f"source-{attachment_name}"
+            source = Path(settings.storage_root) / f"source-{attachment_name}"
+            source.parent.mkdir(parents=True, exist_ok=True)
             source.write_bytes(data)
             writer.add_attachment(attachment_name, media_type, source)
     return path, writer.close()

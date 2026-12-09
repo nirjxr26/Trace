@@ -5924,6 +5924,11 @@ irjxr26, which would imply changelog/nirjxr26/. Appended to the existing changel
 - Verification: regression test passes; full suite 1819 passed, 21 skipped.
 
 ## 2026-12-09
+- Summary: Harden export bundles after the independent gap review. The writer now refuses missing output parents instead of mutating them, rejects non-JSON/non-finite payloads, enforces profile membership and ascending sequence order, validates attachment names and confines attachment sources to storage, and marks a bundle subset when artifacts are omitted. The service loads producer modules before verification, cleans up a failed decrypt, and the reader refuses default-key signatures and maps compression/encoding failures to a verdict. The TUI no longer strips passphrase input.
+- Files: src/trace_core/bundles/{writer,reader,service}.py, src/trace_core/tui/forms.py, tests/unit/test_bundles_core.py, changelog/nirjxr26/changelog.md.
+- Verification: ruff and mypy clean (337 files); full suite 1934 passed, 21 skipped; end-to-end export probe all OK.
+
+## 2026-12-09
 - Summary: TUI export works when the TUI was started without an injected database manager. export_bundle now accepts None and resolves the global db_manager like other services, and the export hub guards were removed. Add a regression test.
 - Files: src/trace_core/bundles/service.py, src/trace_core/tui/forms.py, tests/unit/test_bundles_service.py, changelog/nirjxr26/changelog.md.
 - Verification: bundle and TUI tests 55 passed; ruff and mypy clean on touched files.

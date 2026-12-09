@@ -42,13 +42,17 @@ from trace_core.bundles.spec import (
 from trace_core.core import sealed_stream
 from trace_core.core.canonical import canonical_json, canonical_ts
 from trace_core.core.clock import now_utc
-from trace_core.core.fs import _atomic_write, ensure_dir, fsync_dir, sha256_file
+from trace_core.core.fs import _atomic_write, fsync_dir, sha256_file
 
 _CHUNK_SIZE = 1024 * 1024
 
 
 def _json_bytes(value: Mapping[str, Any]) -> bytes:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    try:
+        text = json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError) as exc:
+        raise BundleFormatError(f"Record is not serializable JSON: {exc}") from exc
+    return text.encode("utf-8")
 
 
 def _frame(raw: bytes, cap: int, what: str) -> bytes:
@@ -101,11 +105,13 @@ class BundleWriter:
         self._closed = False
         self._receipt: BundleReceipt | None = None
         self._started = 0.0
+        self._subset_override = False
 
     def __enter__(self) -> Self:
         if self._entered:
             raise BundleFormatError("Bundle writer already entered")
-        ensure_dir(self._path.parent)
+        if not self._path.parent.is_dir():
+            raise BundleFormatError(f"Output directory does not exist: {self._path.parent}")
         fd, name = tempfile.mkstemp(dir=self._path.parent, prefix=f".{self._path.name}.", suffix=".body")
         self._body_path = Path(name)
         self._body = os.fdopen(fd, "w+b")
@@ -133,6 +139,8 @@ class BundleWriter:
         spec = get_record(kind)
         if spec is None:
             raise BundleUnsupportedError(f"Unregistered record kind: {kind}")
+        if kind not in self._profile.record_kinds:
+            raise BundleUnsupportedError(f"Record kind {kind} is not part of profile {self._profile.name}")
         reserved = tuple(key for key in RECORD_RESERVED_FIELDS if key in payload)
         if reserved:
             raise BundleFormatError(f"Record payload uses reserved fields: {reserved}")
@@ -148,10 +156,19 @@ class BundleWriter:
         self._track_seq(payload)
 
     def add_attachment(self, name: str, media_type: str, source: Path) -> None:
+        import re
+
+        from trace_core.core.fs import check_contained
+        from trace_core.core.settings import settings
+
         body = self._require_open()
         if name in self._attachment_names:
             raise BundleFormatError(f"Duplicate attachment name: {name}")
-        source_path = Path(source)
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", name):
+            raise BundleFormatError(f"Attachment name is not one safe path component: {name!r}")
+        source_path = check_contained(Path(source), settings.storage_root, what="attachment")
+        if not source_path.is_file():
+            raise BundleFormatError(f"Attachment is not a regular file: {source_path}")
         if source_path.stat().st_size > ATTACHMENT_MAX_BYTES:
             raise BundleFormatError(f"Attachment {name} exceeds the {ATTACHMENT_MAX_BYTES} byte cap")
         self._finish_record_stream()
@@ -253,11 +270,12 @@ class BundleWriter:
         seq = payload.get("seq")
         if isinstance(seq, int) and not isinstance(seq, bool):
             self._first_seq = seq if self._first_seq is None else min(self._first_seq, seq)
-            if self._last_seq is None or seq >= self._last_seq:
-                self._last_seq = seq
-                chain = payload.get("chain_hash") or payload.get("chain")
-                if isinstance(chain, str):
-                    self._last_chain = chain
+            if self._last_seq is not None and seq <= self._last_seq:
+                raise BundleFormatError(f"Records must be in ascending sequence order: {seq} after {self._last_seq}")
+            self._last_seq = seq
+            chain = payload.get("chain_hash") or payload.get("chain")
+            if isinstance(chain, str):
+                self._last_chain = chain
 
     def _finish_record_stream(self) -> None:
         if self._record_stream is not None:
@@ -279,8 +297,11 @@ class BundleWriter:
             created_at=created_at,
         )
 
+    def mark_subset(self) -> None:
+        self._subset_override = True
+
     def _subset(self) -> bool:
-        if self._profile.subset:
+        if self._profile.subset or self._subset_override:
             return True
         return bool(self._query is not None and any(value is not None for value in self._query.to_dict().values()))
 

@@ -367,8 +367,10 @@ class BundleReader:
                 problems.append(f"Unknown record kind: {unknown[0]}")
         except BundleError as exc:
             problems.append(str(exc))
-        except (OSError, ValueError, struct.error) as exc:
+        except (OSError, ValueError, struct.error, UnicodeDecodeError, RecursionError) as exc:
             problems.append(f"Bundle unreadable: {exc}")
+        except zlib.error as exc:
+            problems.append(f"Bundle compression error: {exc}")
         return self._verdict(problems, key_problem, unknown, records_checked, attachments_checked)
 
     def _scan_for_verify(self) -> _ScanResult:
@@ -439,6 +441,12 @@ class BundleReader:
             signature = section.get("signature")
             if not isinstance(key_id, str) or not isinstance(signature, str):
                 problems.append(f"{label} signature missing")
+                continue
+            from trace_core.audit.signing import is_default_key
+
+            if key_id == "hmac-v1" and is_default_key():
+                problems.append(f"{label} is signed with the shipped default key")
+                key_problem = "the shipped default signing key is active"
                 continue
             if not verify_bytes(key_id, canonical_json(_signable(section)), signature):
                 problems.append(f"{label} signature invalid")
