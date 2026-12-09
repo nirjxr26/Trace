@@ -1,4 +1,5 @@
 import re
+from datetime import datetime
 from typing import Annotated, Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
@@ -40,6 +41,9 @@ TargetVersion = Annotated[str, Field(min_length=1, max_length=64)]
 KeyLabel = Annotated[str, Field(min_length=1, max_length=64)]
 KeyConfirm = Annotated[str, Field(min_length=1, max_length=128)]
 BundleFilename = Annotated[str, Field(min_length=1, max_length=128)]
+ExportConfirm = Annotated[str | None, Field(max_length=128)]
+ExportProfile = Annotated[str, Field(pattern="^(audit-full|audit-extract|case-dossier|device-export|imaging-export)$")]
+ExportFormat = Annotated[str, Field(pattern="^(bundle|legacy|jsonl|json|csv|html)$")]
 
 
 class StrictModel(BaseModel):
@@ -122,15 +126,19 @@ class DeviceMutationArgs(StrictModel):
         return self
 
 
+def _safe_bundle_name(value: str) -> str:
+    if not _FILENAME_RE.fullmatch(value) or value.endswith(".."):
+        raise ValueError("filename must be a simple file name without separators or traversal.")
+    return value
+
+
 class BundleArgs(StrictModel):
     filename: BundleFilename
 
     @field_validator("filename")
     @classmethod
     def validate_filename(cls, value: str) -> str:
-        if not _FILENAME_RE.fullmatch(value) or value.endswith(".."):
-            raise ValueError("filename must be a simple file name without separators or traversal.")
-        return value
+        return _safe_bundle_name(value)
 
 
 class OverwriteConfirmArgs(BundleArgs):
@@ -150,6 +158,57 @@ class AuditExportArgs(OverwriteConfirmArgs):
 
 class AuditDecryptArgs(OverwriteConfirmArgs):
     pass
+
+
+class ExportFilters(StrictModel):
+    case_number: CaseNumber | None = None
+    action: ShortText = None
+    actor: ShortText = None
+    device_serial: ShortText = None
+    since: datetime | None = None
+    until: datetime | None = None
+    from_seq: Seq | None = None
+    to_seq: Seq | None = None
+
+    @field_validator("since", "until")
+    @classmethod
+    def timezone_aware(cls, value: datetime | None) -> datetime | None:
+        if value is not None and (value.tzinfo is None or value.utcoffset() is None):
+            raise ValueError("must be timezone-aware")
+        return value
+
+
+class ExportOverwriteArgs(BundleArgs):
+    overwrite: bool = False
+    confirm: ExportConfirm = None
+
+    @model_validator(mode="after")
+    def confirm_overwrite(self) -> "ExportOverwriteArgs":
+        if self.overwrite and self.confirm != self.filename:
+            raise ValueError("confirm must repeat filename when overwrite is true.")
+        return self
+
+
+class ExportCreateArgs(ExportOverwriteArgs):
+    profile: ExportProfile = "audit-full"
+    format: ExportFormat = "bundle"
+    filters: ExportFilters | None = None
+    encrypt: bool = False
+    gzip: bool = False
+    include_artifacts: bool = False
+
+
+class ExportDecryptArgs(ExportOverwriteArgs):
+    pass
+
+
+class ExportVerifyArgs(StrictModel):
+    path: BundleFilename
+
+    @field_validator("path")
+    @classmethod
+    def validate_path(cls, value: str) -> str:
+        return _safe_bundle_name(value)
 
 
 class KeyArgs(StrictModel):

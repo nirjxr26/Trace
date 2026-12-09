@@ -1,8 +1,5 @@
 """Audit tab: live ledger stream + detail + scope + raw drawer."""
 
-from collections.abc import Callable
-from typing import TYPE_CHECKING
-
 from rich.text import Text
 from textual import on
 from textual.app import ComposeResult
@@ -16,16 +13,12 @@ from trace_core.audit.service import AuditService
 from trace_core.core.database.session import DatabaseSessionManager
 from trace_core.core.ui.renderers import sanitize_terminal
 from trace_core.core.ui.theme import THEME_TOKENS
-from trace_core.tui.actions import confirm_overwrite, notify_error, run_guarded
+from trace_core.tui.actions import notify_error, run_guarded
 from trace_core.tui.design.text import format_enum_label, kv_row, section_head
-from trace_core.tui.design.tokens import LABEL_SM
 from trace_core.tui.design.widgets import ListDetailConfig, ListDetailPane, unknown_command
 from trace_core.tui.forms import RawModal, TextInputModal
 from trace_core.tui.theme import SELECT_PREFIX, UNSELECTED_PREFIX
-from trace_core.tui.widgets import DossierScroll, TablePane
-
-if TYPE_CHECKING:
-    from trace_core.audit.helpers import BundleReceipt
+from trace_core.tui.widgets import TablePane
 
 TABLE_ID = "audit-table"
 AUDIT_HEADER_ID = "audit-header"
@@ -64,7 +57,7 @@ class AuditView(TablePane[AuditEventSummaryDto]):
         self._detail_seq: int | None = None
         self._detail: AuditEventDto | None = None
         self._observed_cache: dict | None = None
-        self._last_sealed: str | None = None
+        self._last_export: Text | None = None
 
     @property
     def _svc(self) -> AuditService:
@@ -362,101 +355,14 @@ class AuditView(TablePane[AuditEventSummaryDto]):
     def action_export(self) -> None:
         from trace_core.tui.forms import ExportHubModal
 
-        self.app.push_screen(ExportHubModal("Whole ledger — tab scope and search do not apply."), self._export_chosen)
-
-    def _export_chosen(self, choice: str | None) -> None:
-        from trace_core.audit.helpers import default_export_path
-
-        if choice == "plain":
-            self.app.push_screen(
-                TextInputModal("Export bundle to", str(default_export_path()), required=True),
-                self._plain_chosen,
-            )
-        elif choice == "sealed":
-            self.app.push_screen(
-                TextInputModal("Sealed bundle to", str(default_export_path(sealed=True)), required=True),
-                self._sealed_chosen,
-            )
-        elif choice == "open":
-            self.app.push_screen(
-                TextInputModal("Sealed bundle to open", self._last_sealed or "bundle.jsonl.sealed", required=True),
-                self._open_chosen,
-            )
-
-    def _plain_chosen(self, path: str | None) -> None:
-        if path:
-            confirm_overwrite(self, path, lambda: self._export_to(path, None))
-
-    def _sealed_chosen(self, path: str | None) -> None:
-        if not path:
-            return
         self.app.push_screen(
-            TextInputModal("Passphrase", "not stored, never logged", required=True, password=True, confirm=True),
-            lambda value: self._sealed_confirmed(path, value),
+            ExportHubModal(
+                "Whole ledger — tab scope and search do not apply.",
+                last_result=self._last_export,
+                session_manager=self._manager,
+                on_receipt=self._remember_export,
+            )
         )
 
-    def _sealed_confirmed(self, path: str, passphrase: str | None) -> None:
-        from trace_core.audit.helpers import sealed_destination
-
-        if not passphrase:
-            return
-        confirm_overwrite(self, str(sealed_destination(path)), lambda: self._export_to(path, passphrase))
-
-    def _open_chosen(self, path: str | None) -> None:
-        from trace_core.audit.helpers import plain_destination
-
-        if not path:
-            return
-        confirm_overwrite(self, str(plain_destination(path)), lambda: self._ask_open_passphrase(path))
-
-    def _ask_open_passphrase(self, path: str) -> None:
-        self.app.push_screen(
-            TextInputModal("Passphrase", "exact passphrase used when sealing", required=True, password=True),
-            lambda value: self._decrypt_from(path, value) if value else None,
-        )
-
-    def _receipted(self, work: Callable[[], tuple["BundleReceipt", str, str]]) -> None:
-        try:
-            receipt, message, next_step = work()
-        except Exception as exc:
-            notify_error(self.app, exc)
-            return
-        self.app.notify(message)
-        self._show_receipt(receipt, message, next_step)
-
-    def _export_to(self, path: str, passphrase: str | None) -> None:
-        from trace_core.audit.helpers import do_export, next_step_for
-
-        def work():
-            receipt = do_export(self._svc, path, passphrase, force=True)
-            message = "Bundle sealed." if receipt.sealed else "Bundle exported."
-            if receipt.sealed:
-                self._last_sealed = str(receipt.path)
-            return receipt, message, next_step_for(receipt)
-
-        self._receipted(work)
-
-    def _decrypt_from(self, in_path: str, passphrase: str) -> None:
-        from trace_core.audit.helpers import do_decrypt, plain_destination
-
-        def work():
-            receipt = do_decrypt(in_path, str(plain_destination(in_path)), passphrase, force=True)
-            return receipt, "Bundle decrypted.", ""
-
-        self._receipted(work)
-
-    def _show_receipt(self, receipt: "BundleReceipt", message: str, next_step: str = "") -> None:
-        from trace_core.audit.helpers import receipt_rows
-
-        rows = receipt_rows(receipt)
-        if next_step:
-            rows.append(("Next", next_step))
-        pane = self.query_one("#audit-right", DossierScroll)
-        rule = pane.divider()
-        body = Text()
-        body.append(message + "\n", style=THEME_TOKENS["accent"])
-        body.append(rule)
-        body.append("\n")
-        for key, value in rows:
-            kv_row(body, key, value, LABEL_SM)
-        self.query_one(f"#{AUDIT_DETAIL_ID}", Static).update(body)
+    def _remember_export(self, receipt: Text) -> None:
+        self._last_export = receipt

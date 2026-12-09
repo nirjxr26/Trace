@@ -11,10 +11,10 @@ from textual.widget import Widget
 from textual.widgets import Input, Label, ListItem, ListView, Static
 
 from trace_core.core.cli.completion import filter_completions
+from trace_core.tui.design.css import PALETTE_CSS, PALETTE_LIST_SELECTOR
 from trace_core.tui.forms import _BaseModal
 
 _CONFIRM_HINT = "y/N confirm"
-PALETTE_LIST_SELECTOR = "#palette-list"
 
 
 class _PaletteRow(NamedTuple):
@@ -81,30 +81,6 @@ def command_scope(command: str) -> str | None:
         return None
     return meta[0].lower()
 
-
-PALETTE_CSS = """
-    PaletteModal { align: center middle; }
-    #palette-box { width: 56; height: auto; max-height: 22; border: none; background: $surface-elevated; padding: 2 3; }
-    #palette-head { height: 1; margin-bottom: 1; }
-    #palette-esc { width: auto; color: $muted; text-align: right; }
-    #palette-input { width: 1fr; height: 1; border: none; background: $surface-elevated; padding: 0 0 0 1; }
-    #palette-input:focus { border: none; background: $surface-elevated; background-tint: transparent; }
-    #palette-list { height: auto; max-height: 12; margin-top: 1; scrollbar-size: 0 0; background: transparent; }
-    #palette-list > ListItem { height: 1; background: transparent; }
-    #palette-list > ListItem.group-head { background: transparent; margin-top: 1; }
-    #palette-list > ListItem.group-head:first-child { margin-top: 0; }
-    #palette-list > ListItem.-highlight,
-    #palette-list > ListItem:hover { background: $surface-active; color: $text; border-left: heavy $palette-bar; }
-    #palette-list > ListItem.-highlight Static,
-    #palette-list > ListItem:hover Static { color: $text; }
-    #palette-list > ListItem.-highlight .cmd-key,
-    #palette-list > ListItem:hover .cmd-key { color: $muted; }
-    .group-label { color: $accent; padding-left: 1; }
-    .category-label { color: $text; padding-left: 1; }
-    .cmd-columns { height: 1; padding: 0 1; }
-    .cmd-label { width: 1fr; }
-    .cmd-key { width: auto; min-width: 4; text-align: right; color: $muted; }
-    """
 
 PALETTE_TITLE_CSS = """
     #status-title { width: 1fr; color: $accent; padding-left: 1; }

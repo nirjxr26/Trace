@@ -28,9 +28,10 @@ DESTRUCTIVE = _annotation("DESTRUCTIVE")
 
 
 def register_all(server: MCPServer, ctx: ServerContext) -> None:
-    from trace_core.mcp.tools import audit, cases, devices, system
+    from trace_core.mcp.tools import audit, cases, devices, export, system
 
     system.register(server, ctx)
     cases.register(server, ctx)
     audit.register(server, ctx)
+    export.register(server, ctx)
     devices.register(server, ctx)

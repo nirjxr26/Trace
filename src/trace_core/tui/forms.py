@@ -4,8 +4,11 @@ Every modal backs out on Esc with cancel semantics. Scrollable bodies keep butto
 reachable on short terminals.
 """
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING
 
 from rich.text import Text
 from textual import on
@@ -16,10 +19,17 @@ from textual.events import Key
 from textual.screen import ModalScreen
 from textual.widgets import Button, Input, Label, ListItem, ListView, Static
 
-from trace_core.tui.design.css import MODAL_CSS_PREFIX
+from trace_core.core.ui.renderers import sanitize_terminal
+from trace_core.tui.design.css import MODAL_CSS_PREFIX, PALETTE_CSS, PALETTE_LIST_SELECTOR
+from trace_core.tui.design.text import kv_row
+from trace_core.tui.design.tokens import LABEL_SM
 from trace_core.tui.design.widgets import FlatButton, ModalFrame
-from trace_core.tui.theme import SELECT_PREFIX, UNSELECTED_PREFIX
+from trace_core.tui.theme import DOT_BAD, DOT_OK, SELECT_PREFIX
 from trace_core.tui.widgets import SearchDebounce
+
+if TYPE_CHECKING:
+    from trace_core.bundles.receipt import BundleReceipt, BundleVerdict
+    from trace_core.core.database.session import DatabaseSessionManager
 
 ESCAPES: list[Binding | tuple[str, str] | tuple[str, str, str]] = [("escape", "dismiss_cancel", "Back")]
 CASE_PICK_LIST_SELECTOR = "#case-pick-list"
@@ -254,86 +264,450 @@ class TextInputModal(_BaseModal):
 
 
 @dataclass(frozen=True)
-class _ExportChoice:
+class _HubRow:
     key: str
     label: str
-    note: str
+    value: str = ""
+    disabled: bool = False
+
+
+def _format_bytes(size: int) -> str:
+    if size < 1024:
+        return f"{size} B"
+    if size < 1024 * 1024:
+        return f"{size / 1024:.1f} KB"
+    return f"{size / (1024 * 1024):.1f} MB"
+
+
+def _records_label(records: dict[str, int]) -> str:
+    total = sum(records.values())
+    if len(records) <= 1:
+        return str(total)
+    kinds = ", ".join(f"{name} {count}" for name, count in records.items())
+    return f"{total} ({kinds})"
+
+
+def _receipt_text(receipt: "BundleReceipt") -> Text:
+    body = Text()
+    kv_row(body, "Path", str(receipt.path), LABEL_SM)
+    kv_row(body, "Profile", receipt.profile, LABEL_SM)
+    kv_row(body, "Format", receipt.format, LABEL_SM)
+    kv_row(body, "Records", _records_label(receipt.records), LABEL_SM)
+    kv_row(body, "First seq", "" if receipt.first_seq is None else str(receipt.first_seq), LABEL_SM)
+    kv_row(body, "Last seq", "" if receipt.last_seq is None else str(receipt.last_seq), LABEL_SM)
+    kv_row(body, "SHA-256", receipt.sha256[:12], LABEL_SM)
+    kv_row(body, "Sealed", "yes" if receipt.sealed else "no", LABEL_SM)
+    kv_row(body, "Key id", receipt.key_id, LABEL_SM)
+    kv_row(body, "Elapsed", f"{receipt.elapsed_seconds:.2f} s", LABEL_SM)
+    return body
+
+
+def _verdict_text(verdict: "BundleVerdict") -> Text:
+    body = Text()
+    body.append(
+        "Verification passed\n" if verdict.ok else "Verification FAILED\n", style=DOT_OK if verdict.ok else DOT_BAD
+    )
+    kv_row(body, "Ok", "yes" if verdict.ok else "no", LABEL_SM)
+    kv_row(body, "Profile", verdict.profile or "", LABEL_SM)
+    kv_row(body, "Subset", "yes" if verdict.subset else "no", LABEL_SM)
+    kv_row(body, "Records", str(verdict.records_checked), LABEL_SM)
+    kv_row(body, "First problem", verdict.first_problem or "", LABEL_SM)
+    kv_row(body, "Key problem", verdict.key_problem or "", LABEL_SM)
+    return body
 
 
 class ExportHubModal(_BaseModal):
+    """In-place export hub: create, open, verify, last receipt."""
+
     CSS = (
-        MODAL_CSS_PREFIX
+        PALETTE_CSS
         + """
     ExportHubModal { align: center middle; }
-    #export-box { width: 72; height: auto; border: none; background: $elevated; padding: 0; }
-    #export-head { height: auto; background: $form-bg; padding: 1 3; }
-    #export-title { color: $accent; text-style: bold; }
-    #export-body { height: auto; padding: 1 3 1 3; }
-    #export-scope { color: $muted; margin-bottom: 1; }
-    #export-list { height: 3; background: transparent; scrollbar-size-vertical: 0; scrollbar-size-horizontal: 0; }
-    #export-list > ListItem { background: transparent; padding: 0; }
-    #export-list > ListItem.-highlight { background: transparent; }
-    .export-row { height: 1; }
-    .export-caret { width: 2; color: $accent; }
-    .export-label { width: 24; color: $text; text-style: bold; }
-    .export-note { color: $muted; }
+    ExportHubModal #palette-box { width: 72; }
+    #export-title { width: 1fr; color: $accent; padding-left: 1; }
+    #export-scope { color: $muted; }
+    #export-detail { height: auto; max-height: 16; color: $muted; padding-left: 1; display: none; }
+    ExportHubModal .cmd-value { width: auto; max-width: 40; text-align: right; color: $muted; }
     """
     )
 
-    CHOICES = (
-        _ExportChoice("plain", "Bundle (JSONL)", "plain, readable"),
-        _ExportChoice("sealed", "Sealed bundle", "passphrase protected"),
-        _ExportChoice("open", "Open a sealed bundle", "decrypt to JSONL"),
-    )
+    BINDINGS = [
+        Binding("escape", "back_or_cancel", "Back"),
+        Binding("down", "list_down", "Next", priority=True),
+        Binding("up", "list_up", "Prev", priority=True),
+    ]
 
-    def __init__(self, scope: str = "") -> None:
+    FORMATS = ("bundle", "jsonl", "json", "csv", "html")
+    FORMAT_NOTES = {
+        "bundle": "container",
+        "legacy": "jsonl (audit-full)",
+        "jsonl": "json lines",
+        "json": "json array",
+        "csv": "table",
+        "html": "report",
+    }
+    TITLES = {
+        "root": "Export",
+        "create": "Create bundle",
+        "profile": "Profile",
+        "format": "Format",
+        "encrypt": "Encrypt",
+        "open": "Open a sealed bundle",
+        "verify": "Verify a bundle",
+    }
+
+    def __init__(
+        self,
+        scope: str = "",
+        last_result: str | Text | None = None,
+        session_manager: "DatabaseSessionManager | None" = None,
+        on_receipt: Callable[[Text], None] | None = None,
+    ) -> None:
         super().__init__()
         self._scope = scope
-        self._carets: list[Static] = []
+        self._last_result = last_result
+        self._manager = session_manager
+        self._on_receipt = on_receipt
+        self._stack: list[str] = ["root"]
+        self._rows: list[_HubRow] = []
+        self._files: list[tuple[str, Path, bool, int]] = []
+        self._profile = "audit-full"
+        self._format = "bundle"
+        self._encrypt = False
+        self._passphrase: str | None = None
+        self._case: str | None = None
+        self._detail_open = False
+        self._job = 0
+
+    @property
+    def _level(self) -> str:
+        return self._stack[-1]
 
     def compose(self) -> ComposeResult:
-        with ModalFrame(widget_id="export-box"):
-            with Vertical(id="export-head"):
-                yield Label("Export", id="export-title")
-            with Vertical(id="export-body"):
-                if self._scope:
-                    yield Static(self._scope, id="export-scope")
-                yield ListView(id="export-list")
+        with Vertical(id="palette-box"):
+            with Horizontal(id="palette-head"):
+                yield Static("Export", id="export-title")
+                yield Static("esc", id="palette-esc")
+            if self._scope:
+                yield Static(self._scope, id="export-scope")
+            yield ListView(id="palette-list")
+            yield Static("", id="export-detail")
 
     def on_mount(self) -> None:
-        listing = self.query_one("#export-list", ListView)
-        for choice in self.CHOICES:
-            caret = Static("", classes="export-caret")
-            self._carets.append(caret)
-            listing.append(
+        self._render_current()
+
+    def _summary(self) -> str:
+        parts = [self._profile, self._format, "encrypted" if self._encrypt else "plain"]
+        if self._case:
+            parts.append(self._case)
+        return " · ".join(parts)
+
+    def _rows_for(self, level: str) -> list[_HubRow]:
+        if level == "root":
+            return [
+                _HubRow("create", "Create bundle", "profile · format · filter"),
+                _HubRow("open", "Open a sealed bundle", "decrypt"),
+                _HubRow("verify", "Verify a bundle", "check"),
+                _HubRow(
+                    "last",
+                    "Last export",
+                    "receipt" if self._last_result is not None else "none",
+                    disabled=self._last_result is None,
+                ),
+            ]
+        if level == "create":
+            return [
+                _HubRow("profile", "Profile", self._profile),
+                _HubRow("format", "Format", self._format),
+                _HubRow("encrypt", "Encrypt", "yes" if self._encrypt else "no"),
+                _HubRow("case", "Case filter", self._case or "all cases"),
+                _HubRow("create", "Create bundle", self._summary()),
+            ]
+        if level == "profile":
+            from trace_core.bundles.profiles import PROFILES
+
+            return [_HubRow(name, name, "subset" if profile.subset else "full") for name, profile in PROFILES.items()]
+        if level == "format":
+            formats = list(self.FORMATS)
+            if self._profile == "audit-full":
+                formats.append("legacy")
+            return [_HubRow(name, name, self.FORMAT_NOTES[name]) for name in formats]
+        if level == "encrypt":
+            return [_HubRow("no", "No", "plain bundle"), _HubRow("yes", "Yes", "passphrase")]
+        if level == "open":
+            return self._file_rows(sealed_only=True, empty="No sealed bundles found")
+        if level == "verify":
+            return self._file_rows(sealed_only=False, empty="No bundles found")
+        return []
+
+    def _exports_root(self) -> Path:
+        from trace_core.core.settings import settings
+
+        return Path(settings.storage_root) / "exports"
+
+    def _resolve(self, name: str) -> Path:
+        path = Path(name)
+        return path if path.is_absolute() else self._exports_root() / path
+
+    def _file_rows(self, *, sealed_only: bool, empty: str) -> list[_HubRow]:
+        from trace_core.bundles import service as bundle_service
+
+        try:
+            entries = list(bundle_service.list_bundles())
+        except Exception as exc:  # boundary: a failed listing is a toast, never a crash
+            self.app.notify(f"Bundle list unavailable: {sanitize_terminal(str(exc))}", severity="error")
+            entries = []
+        self._files = []
+        for entry in entries:
+            sealed = bool(entry.get("sealed"))
+            if sealed_only and not sealed:
+                continue
+            name = str(entry.get("name") or "")
+            size = int(entry.get("size") or 0)
+            self._files.append((name, self._resolve(name), sealed, size))
+        if not self._files:
+            return [_HubRow("empty", empty, "", disabled=True)]
+        return [
+            _HubRow(f"file-{index}", name, f"{'sealed' if sealed else 'plain'} · {_format_bytes(size)}")
+            for index, (name, _path, sealed, size) in enumerate(self._files)
+        ]
+
+    def _render_current(self) -> None:
+        level = self._level
+        self._detail_open = False
+        self.query_one("#export-detail", Static).display = False
+        self.query_one("#export-title", Static).update(self.TITLES[level])
+        rows = self._rows_for(level)
+        self._rows = rows
+        view = self.query_one(PALETTE_LIST_SELECTOR, ListView)
+        view.display = True
+        view.clear()
+        for row in rows:
+            view.append(
                 ListItem(
                     Horizontal(
-                        caret,
-                        Static(choice.label, classes="export-label"),
-                        Static(choice.note, classes="export-note"),
-                        classes="export-row",
-                    )
+                        Static(row.label, classes="cmd-label"),
+                        Static(row.value, classes="cmd-value"),
+                        classes="cmd-columns",
+                    ),
+                    disabled=row.disabled,
                 )
             )
-        listing.index = 0
-        self._render_carets(0)
-        listing.focus()
+        view.index = next((index for index, row in enumerate(rows) if not row.disabled), None)
+        view.focus()
 
-    def _render_carets(self, selected: int) -> None:
-        for index, caret in enumerate(self._carets):
-            caret.update(SELECT_PREFIX if index == selected else UNSELECTED_PREFIX)
+    def _push(self, level: str) -> None:
+        self._stack.append(level)
+        self._render_current()
 
-    @on(ListView.Highlighted, "#export-list")
-    def _highlighted(self, event: ListView.Highlighted) -> None:
+    def _pop(self) -> None:
+        if len(self._stack) > 1:
+            self._stack.pop()
+        self._render_current()
+
+    def _show_detail(self, title: str, body: str | Text) -> None:
+        self._detail_open = True
+        self.query_one("#export-title", Static).update(title)
+        self.query_one(PALETTE_LIST_SELECTOR, ListView).display = False
+        target = self.query_one("#export-detail", Static)
+        target.update(body)
+        target.display = True
+
+    def _hide_detail(self) -> None:
+        self._detail_open = False
+        self.query_one("#export-detail", Static).display = False
+        self.query_one("#export-title", Static).update(self.TITLES[self._level])
+        view = self.query_one(PALETTE_LIST_SELECTOR, ListView)
+        view.display = True
+        view.focus()
+
+    @on(ListView.Selected, PALETTE_LIST_SELECTOR)
+    def _selected(self, event: ListView.Selected) -> None:
         index = event.list_view.index
-        if index is not None:
-            self._render_carets(index)
+        if index is None or not 0 <= index < len(self._rows):
+            return
+        row = self._rows[index]
+        if not row.disabled:
+            self._chosen(row.key)
 
-    @on(ListView.Selected, "#export-list")
-    def _picked(self, event: ListView.Selected) -> None:
-        index = event.list_view.index
-        if index is not None and 0 <= index < len(self.CHOICES):
-            self.dismiss(self.CHOICES[index].key)
+    def _chosen(self, key: str) -> None:
+        level = self._level
+        if level == "root":
+            self._root_chosen(key)
+        elif level == "create":
+            self._create_chosen(key)
+        elif level == "profile":
+            self._choose_profile(key)
+        elif level == "format":
+            self._format = key
+            self._pop()
+        elif level == "encrypt":
+            self._encrypt_chosen(key)
+        else:
+            self._file_chosen(level, key)
+
+    def _root_chosen(self, key: str) -> None:
+        if key == "last" and self._last_result is not None:
+            self._show_detail("Last export", self._last_result)
+        elif key in ("create", "open", "verify"):
+            self._push(key)
+
+    def _create_chosen(self, key: str) -> None:
+        if key == "create":
+            self._begin_export()
+        elif key == "case":
+            self._ask_case()
+        else:
+            self._push(key)
+
+    def _choose_profile(self, key: str) -> None:
+        self._profile = key
+        if self._format == "legacy" and key != "audit-full":
+            self._format = "bundle"
+        self._pop()
+
+    def _encrypt_chosen(self, key: str) -> None:
+        if key == "no":
+            self._encrypt = False
+            self._passphrase = None
+            self._pop()
+            return
+        self.app.push_screen(
+            TextInputModal("Passphrase", "not stored, never logged", required=True, password=True, confirm=True),
+            self._encrypt_with,
+        )
+
+    def _file_chosen(self, level: str, key: str) -> None:
+        if not key.startswith("file-"):
+            return
+        index = int(key.removeprefix("file-"))
+        if not 0 <= index < len(self._files):
+            return
+        path = self._files[index][1]
+        if level == "open":
+            self.app.push_screen(
+                TextInputModal("Passphrase", "exact passphrase used when sealing", required=True, password=True),
+                lambda value: self._decrypt(path, value) if value else None,
+            )
+        else:
+            self._begin_verify(path)
+
+    def _ask_case(self) -> None:
+        self.app.push_screen(
+            TextInputModal("Case filter (blank clears)", self._case or "all cases"),
+            self._case_filtered,
+        )
+
+    def _case_filtered(self, value: str | None) -> None:
+        self._case = value or None
+        self._render_current()
+
+    def _encrypt_with(self, value: str | None) -> None:
+        if not value:
+            return
+        self._encrypt = True
+        self._passphrase = value
+        self._pop()
+
+    def _begin_job(self, title: str) -> int:
+        self._job += 1
+        self._show_detail(title, "Working…")
+        return self._job
+
+    def _begin_export(self) -> None:
+        if self._manager is None:
+            self.app.notify("No database session available.", severity="error")
+            return
+        job = self._begin_job("Export receipt")
+        self.app.run_worker(self._export_job(job), name=f"export-job-{job}")
+
+    async def _export_job(self, job: int) -> None:
+        from trace_core.bundles import service as bundle_service
+        from trace_core.bundles.selection import BundleQuery
+        from trace_core.bundles.service import ExportRequest
+
+        manager = self._manager
+        if manager is None:
+            self.call_later(self._job_failed, job, RuntimeError("No database session available."))
+            return
+        request = ExportRequest(
+            profile=self._profile,
+            query=BundleQuery(case_number=self._case) if self._case else None,
+            format=self._format,
+            encrypt=self._encrypt,
+            passphrase=self._passphrase if self._encrypt else None,
+        )
+        try:
+            receipt = await asyncio.to_thread(bundle_service.export_bundle, manager, request)
+        except Exception as exc:  # boundary: service failure is a toast, the popup stays open
+            self.call_later(self._job_failed, job, exc)
+            return
+        self.call_later(self._job_receipt, job, "Export receipt", _receipt_text(receipt))
+
+    def _decrypt(self, path: Path, passphrase: str) -> None:
+        job = self._begin_job("Open receipt")
+        self.app.run_worker(self._decrypt_job(job, path, passphrase), name=f"export-job-{job}")
+
+    async def _decrypt_job(self, job: int, path: Path, passphrase: str) -> None:
+        from trace_core.bundles import service as bundle_service
+
+        try:
+            receipt = await asyncio.to_thread(bundle_service.decrypt_bundle, path, passphrase=passphrase)
+        except Exception as exc:  # boundary: service failure is a toast, the popup stays open
+            self.call_later(self._job_failed, job, exc)
+            return
+        self.call_later(self._job_receipt, job, "Open receipt", _receipt_text(receipt))
+
+    def _begin_verify(self, path: Path) -> None:
+        job = self._begin_job("Bundle verdict")
+        self.app.run_worker(self._verify_job(job, path), name=f"export-job-{job}")
+
+    async def _verify_job(self, job: int, path: Path) -> None:
+        from trace_core.bundles import service as bundle_service
+
+        try:
+            verdict = await asyncio.to_thread(bundle_service.verify_bundle, path)
+        except Exception as exc:  # boundary: service failure is a toast, the popup stays open
+            self.call_later(self._job_failed, job, exc)
+            return
+        self.call_later(self._job_verdict, job, verdict)
+
+    def _job_receipt(self, job: int, title: str, body: Text) -> None:
+        if job != self._job:
+            return
+        self._last_result = body
+        if self._on_receipt is not None:
+            self._on_receipt(body)
+        self._show_detail(title, body)
+
+    def _job_verdict(self, job: int, verdict: "BundleVerdict") -> None:
+        if job != self._job:
+            return
+        self._show_detail("Bundle verdict", _verdict_text(verdict))
+
+    def _job_failed(self, job: int, exc: Exception) -> None:
+        if job != self._job:
+            return
+        self._hide_detail()
+        self.app.notify(sanitize_terminal(str(exc))[:500], severity="error")
+
+    def action_back_or_cancel(self) -> None:
+        if self._detail_open:
+            self._hide_detail()
+            return
+        if len(self._stack) > 1:
+            self._stack.pop()
+            self._render_current()
+            return
+        self.dismiss(None)
+
+    def action_list_down(self) -> None:
+        if not self._detail_open:
+            self.query_one(PALETTE_LIST_SELECTOR, ListView).action_cursor_down()
+
+    def action_list_up(self) -> None:
+        if not self._detail_open:
+            self.query_one(PALETTE_LIST_SELECTOR, ListView).action_cursor_up()
 
 
 class TypedConfirmModal(_BaseModal):

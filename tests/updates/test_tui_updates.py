@@ -31,12 +31,28 @@ async def _wait_detail(pilot, modal, needle: str) -> str:  # type: ignore[no-unt
     return _text(modal.query_one("#status-detail", Static))
 
 
-async def test_check_updates_shows_static_status_first(session_manager: DatabaseSessionManager) -> None:
+async def test_check_updates_shows_static_status_first(
+    session_manager: DatabaseSessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from trace_core.tui import status as status_mod
+
+    gate = asyncio.Event()
+
+    async def held(self) -> None:  # type: ignore[no-untyped-def]
+        await gate.wait()
+        self._update_detail("\u2713 System is up to date")
+
+    monkeypatch.setattr(status_mod.StatusModal, "_load_updates", held)
     app = TraceApp(session_manager)
     async with app.run_test() as pilot:
         modal = await _open_updates(pilot, app)
         assert "Checking for updates…" in _text(modal.query_one("#status-detail", Static))
         assert not modal.query("#update-apply")
+        gate.set()
+        await pilot.pause()
+        assert "System is up to date" in _text(modal.query_one("#status-detail", Static))
 
 
 async def test_check_updates_reports_available_version(
