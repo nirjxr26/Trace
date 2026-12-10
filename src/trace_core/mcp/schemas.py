@@ -2,7 +2,7 @@ import re
 from datetime import datetime
 from typing import Annotated, Any, ClassVar
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from trace_core.mcp.constants import (
     CONFIRM_MIGRATE,
@@ -13,6 +13,7 @@ from trace_core.mcp.constants import (
 from trace_core.mcp.errors import ToolFailure
 
 _FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_WINDOWS_RESERVED_RE = re.compile(r"^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$", re.IGNORECASE)
 
 Identifier = Annotated[str, Field(min_length=1, max_length=200)]
 CaseNumber = Annotated[str, Field(min_length=1, max_length=100)]
@@ -42,7 +43,17 @@ KeyLabel = Annotated[str, Field(min_length=1, max_length=64)]
 KeyConfirm = Annotated[str, Field(min_length=1, max_length=128)]
 BundleFilename = Annotated[str, Field(min_length=1, max_length=128)]
 ExportConfirm = Annotated[str | None, Field(max_length=128)]
-ExportProfile = Annotated[str, Field(pattern="^(audit-full|audit-extract|case-dossier|device-export|imaging-export)$")]
+
+
+def _known_profile(value: str) -> str:
+    from trace_core.bundles.profiles import PROFILES
+
+    if value not in PROFILES:
+        raise ValueError(f"unknown profile; expected one of: {', '.join(sorted(PROFILES))}")
+    return value
+
+
+ExportProfile = Annotated[str, Field(min_length=1, max_length=64), AfterValidator(_known_profile)]
 ExportFormat = Annotated[str, Field(pattern="^(bundle|legacy|jsonl|json|csv|html)$")]
 
 
@@ -127,9 +138,19 @@ class DeviceMutationArgs(StrictModel):
 
 
 def _safe_bundle_name(value: str) -> str:
-    if not _FILENAME_RE.fullmatch(value) or value.endswith(".."):
+    if not _FILENAME_RE.fullmatch(value) or value.endswith(("..", ".")):
         raise ValueError("filename must be a simple file name without separators or traversal.")
+    if _WINDOWS_RESERVED_RE.fullmatch(value):
+        raise ValueError("filename must not be a Windows reserved device name.")
     return value
+
+
+def is_safe_bundle_name(value: str) -> bool:
+    try:
+        _safe_bundle_name(value)
+    except ValueError:
+        return False
+    return True
 
 
 class BundleArgs(StrictModel):

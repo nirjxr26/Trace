@@ -5923,6 +5923,11 @@ irjxr26, which would imply changelog/nirjxr26/. Appended to the existing changel
 - Files: src/trace_core/core/database/session.py, tests/unit/test_database_migrations_and_lifecycle.py, changelog/nirjxr26/changelog.md.
 - Verification: regression test passes; full suite 1819 passed, 21 skipped.
 
+## 2026-12-10
+- Summary: Close the remaining export review gaps. Bundle: header/manifest cross-checks, tip-chain comparison, format and timestamp safety, symlink-safe listing, unique default names, BundleError to verdict, public allow_unknown, producer timestamps canonical. Surfaces: MCP profile validation from PROFILES, reserved filename rejection, CLI/TUI option parity with gzip/artifacts/filters, TUI verify passphrase, ModalFrame pattern, and TUI tests updated. Test clock pinned in the producer suite.
+- Files: src/trace_core/bundles/{formats,reader,service}.py, src/trace_core/{cases,devices}/export.py, src/trace_core/mcp/{schemas.py,tools/export.py}, src/trace_core/cli/export_commands.py, src/trace_core/tui/forms.py, tests/unit/{test_bundles_core,test_bundle_producers,test_tui}.py, changelog/nirjxr26/changelog.md.
+- Verification: ruff format --check and ruff check clean (341 files); mypy clean (337 files); full suite 1934 passed, 21 skipped.
+
 ## 2026-12-09
 - Summary: Harden export bundles after the independent gap review. The writer now refuses missing output parents instead of mutating them, rejects non-JSON/non-finite payloads, enforces profile membership and ascending sequence order, validates attachment names and confines attachment sources to storage, and marks a bundle subset when artifacts are omitted. The service loads producer modules before verification, cleans up a failed decrypt, and the reader refuses default-key signatures and maps compression/encoding failures to a verdict. The TUI no longer strips passphrase input.
 - Files: src/trace_core/bundles/{writer,reader,service}.py, src/trace_core/tui/forms.py, tests/unit/test_bundles_core.py, changelog/nirjxr26/changelog.md.

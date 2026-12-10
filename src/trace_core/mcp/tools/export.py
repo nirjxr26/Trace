@@ -36,6 +36,7 @@ from trace_core.mcp.schemas import (
     ExportProfile,
     ExportVerifyArgs,
     checked,
+    is_safe_bundle_name,
 )
 from trace_core.mcp.serialize import to_result
 from trace_core.mcp.server import ServerContext, execute, mcp_tool
@@ -109,7 +110,7 @@ def register(server: MCPServer, ctx: ServerContext) -> None:
         overwrite: bool = False,
         confirm: ExportConfirm = None,
     ) -> dict:
-        return execute(ctx, TOOL_EXPORT_DECRYPT, lambda: _decrypt(filename, overwrite, confirm))
+        return execute(ctx, TOOL_EXPORT_DECRYPT, lambda: _decrypt(ctx, filename, overwrite, confirm))
 
 
 def _export_root(*, create: bool = False) -> Path:
@@ -154,6 +155,26 @@ def _verdict_payload(verdict: BundleVerdict) -> dict[str, Any]:
     return to_result(asdict(verdict))
 
 
+def _claim(target: Path, *, hint: str) -> os.stat_result:
+    try:
+        fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        raise ValidationError(f"Refusing to overwrite existing file: {target} ({hint})") from None
+    os.close(fd)
+    return target.stat()
+
+
+def _release(target: Path, claimed: os.stat_result | None) -> None:
+    if claimed is None:
+        return
+    try:
+        current = target.stat()
+    except OSError:
+        return
+    if (current.st_dev, current.st_ino) == (claimed.st_dev, claimed.st_ino):
+        target.unlink(missing_ok=True)
+
+
 def _create(ctx: ServerContext, **values: Any) -> dict[str, Any]:
     args = checked(ExportCreateArgs, values)
     with ctx.session_manager.session() as session:
@@ -162,26 +183,30 @@ def _create(ctx: ServerContext, **values: Any) -> dict[str, Any]:
     if args.encrypt and passphrase is None:
         raise ToolFailure("VALIDATION", _PASSPHRASE_MISSING)
     target = _contained(args.filename, what="export destination", create=True)
-    if target.exists() and not args.overwrite:
-        raise ValidationError(f"Refusing to overwrite existing file: {args.filename} (set overwrite and confirm)")
-    receipt = export_bundle(
-        ctx.session_manager,
-        ExportRequest(
-            profile=args.profile,
-            query=_query(args.filters),
-            format=args.format,
-            encrypt=args.encrypt,
-            gzip=args.gzip,
-            include_artifacts=args.include_artifacts,
-            out=target,
-            passphrase=passphrase if args.encrypt else None,
-        ),
-    )
+    claimed = None if args.overwrite else _claim(target, hint="set overwrite and confirm")
+    try:
+        receipt = export_bundle(
+            ctx.session_manager,
+            ExportRequest(
+                profile=args.profile,
+                query=_query(args.filters),
+                format=args.format,
+                encrypt=args.encrypt,
+                gzip=args.gzip,
+                include_artifacts=args.include_artifacts,
+                out=target,
+                passphrase=passphrase if args.encrypt else None,
+            ),
+        )
+    except BaseException:
+        _release(target, claimed)
+        raise
     return _receipt_payload(receipt)
 
 
 def _list() -> dict[str, Any]:
-    return to_result({"items": list_bundles(_export_root())})
+    items = [entry for entry in list_bundles(_export_root()) if is_safe_bundle_name(str(entry.get("name", "")))]
+    return to_result({"items": items})
 
 
 def _verify(path: str) -> dict[str, Any]:
@@ -190,9 +215,21 @@ def _verify(path: str) -> dict[str, Any]:
     return _verdict_payload(verify_bundle(target, _passphrase()))
 
 
-def _decrypt(filename: str, overwrite: bool, confirm: str | None) -> dict[str, Any]:
+def _decrypt(ctx: ServerContext, filename: str, overwrite: bool, confirm: str | None) -> dict[str, Any]:
     args = checked(ExportDecryptArgs, {"filename": filename, "overwrite": overwrite, "confirm": confirm})
+    with ctx.session_manager.session() as session:
+        require_mutator(session, action="export bundles")
     source = _contained(args.filename, what="bundle source")
     destination = _contained(_plain_destination(source).name, what="decrypt destination", create=True)
-    receipt = decrypt_bundle(source, out=destination, passphrase=_passphrase(), force=args.overwrite)
+    claimed = None if args.overwrite else _claim(destination, hint="set overwrite and confirm")
+    try:
+        receipt = decrypt_bundle(
+            source,
+            out=destination,
+            passphrase=_passphrase(),
+            force=args.overwrite or claimed is not None,
+        )
+    except BaseException:
+        _release(destination, claimed)
+        raise
     return _receipt_payload(receipt)

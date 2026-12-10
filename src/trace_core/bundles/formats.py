@@ -7,7 +7,7 @@ import json
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-_FORMULA_PREFIXES = ("=", "+", "-", "@")
+_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 
 def render_jsonl(records: Iterable[Mapping[str, Any]]) -> str:
@@ -21,7 +21,7 @@ def render_json(records: Iterable[Mapping[str, Any]]) -> str:
 def render_csv(rows: Iterable[Iterable[Any]], columns: Sequence[str]) -> str:
     buffer = io.StringIO()
     writer = csv.writer(buffer, lineterminator="\n")
-    writer.writerow(columns)
+    writer.writerow([_csv_cell(column) for column in columns])
     for row in rows:
         writer.writerow([_csv_cell(cell) for cell in row])
     return buffer.getvalue()
@@ -43,7 +43,7 @@ def render_html(title: str, sections: Iterable[tuple[str, Sequence[Mapping[str, 
         parts.append("<section>")
         parts.append(f"<h2>{html.escape(heading)}</h2>")
         if rows:
-            columns = list(rows[0].keys())
+            columns = list(dict.fromkeys(key for row in rows for key in row))
             parts.append("<table>")
             parts.append(
                 "<thead><tr>" + "".join(f"<th>{html.escape(str(column))}</th>" for column in columns) + "</tr></thead>"

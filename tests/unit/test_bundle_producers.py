@@ -91,6 +91,25 @@ def _operation(
     )
 
 
+@pytest.fixture(autouse=True)
+def _tick_clock() -> Iterator[None]:
+    from trace_core.core.clock import reset_clock, set_clock
+
+    class _TickClock:
+        def __init__(self) -> None:
+            self.current = datetime(2026, 1, 1, tzinfo=UTC)
+
+        def now(self) -> datetime:
+            self.current += timedelta(seconds=1)
+            return self.current
+
+    set_clock(_TickClock())
+    try:
+        yield
+    finally:
+        reset_clock()
+
+
 @pytest.fixture
 def seed(session_manager: DatabaseSessionManager, temp_storage_root: Path) -> Iterator[Seed]:
     service = CaseService(session_manager)

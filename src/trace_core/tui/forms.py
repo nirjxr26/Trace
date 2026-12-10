@@ -29,10 +29,20 @@ from trace_core.tui.widgets import SearchDebounce
 
 if TYPE_CHECKING:
     from trace_core.bundles.receipt import BundleReceipt, BundleVerdict
+    from trace_core.bundles.selection import BundleQuery
     from trace_core.core.database.session import DatabaseSessionManager
 
 ESCAPES: list[Binding | tuple[str, str] | tuple[str, str, str]] = [("escape", "dismiss_cancel", "Back")]
 CASE_PICK_LIST_SELECTOR = "#case-pick-list"
+_FILTER_FIELDS: tuple[tuple[str, str], ...] = (
+    ("action", "Action"),
+    ("actor", "Actor"),
+    ("device_serial", "Device serial"),
+    ("since", "Since (ISO 8601)"),
+    ("until", "Until (ISO 8601)"),
+    ("from_seq", "From seq"),
+    ("to_seq", "To seq"),
+)
 
 
 class _BaseModal(ModalScreen):
@@ -356,6 +366,7 @@ class ExportHubModal(_BaseModal):
         "profile": "Profile",
         "format": "Format",
         "encrypt": "Encrypt",
+        "filters": "Filters",
         "open": "Open a sealed bundle",
         "verify": "Verify a bundle",
     }
@@ -380,6 +391,9 @@ class ExportHubModal(_BaseModal):
         self._encrypt = False
         self._passphrase: str | None = None
         self._case: str | None = None
+        self._gzip = False
+        self._include_artifacts = False
+        self._filters: dict[str, str] = {}
         self._detail_open = False
         self._job = 0
 
@@ -388,7 +402,7 @@ class ExportHubModal(_BaseModal):
         return self._stack[-1]
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="palette-box"):
+        with ModalFrame(widget_id="palette-box"):
             with Horizontal(id="palette-head"):
                 yield Static("Export", id="export-title")
                 yield Static("esc", id="palette-esc")
@@ -402,9 +416,20 @@ class ExportHubModal(_BaseModal):
 
     def _summary(self) -> str:
         parts = [self._profile, self._format, "encrypted" if self._encrypt else "plain"]
+        if self._gzip:
+            parts.append("gzip")
+        if self._include_artifacts:
+            parts.append("artifacts")
         if self._case:
             parts.append(self._case)
+        if self._filters:
+            parts.append(f"{len(self._filters)} filter(s)")
         return " · ".join(parts)
+
+    def _filters_summary(self) -> str:
+        if not self._filters:
+            return "none"
+        return ", ".join(f"{key}={value}" for key, value in self._filters.items())
 
     def _rows_for(self, level: str) -> list[_HubRow]:
         if level == "root":
@@ -420,11 +445,20 @@ class ExportHubModal(_BaseModal):
                 ),
             ]
         if level == "create":
+            container = self._format == "bundle"
             return [
                 _HubRow("profile", "Profile", self._profile),
                 _HubRow("format", "Format", self._format),
-                _HubRow("encrypt", "Encrypt", "yes" if self._encrypt else "no"),
+                _HubRow("encrypt", "Encrypt", "yes" if self._encrypt else "no", disabled=not container),
+                _HubRow("gzip", "Gzip records", "yes" if self._gzip else "no", disabled=not container),
+                _HubRow(
+                    "artifacts",
+                    "Include artifacts",
+                    "yes" if self._include_artifacts else "no",
+                    disabled=not container,
+                ),
                 _HubRow("case", "Case filter", self._case or "all cases"),
+                _HubRow("filters", "More filters", self._filters_summary()),
                 _HubRow("create", "Create bundle", self._summary()),
             ]
         if level == "profile":
@@ -438,6 +472,8 @@ class ExportHubModal(_BaseModal):
             return [_HubRow(name, name, self.FORMAT_NOTES[name]) for name in formats]
         if level == "encrypt":
             return [_HubRow("no", "No", "plain bundle"), _HubRow("yes", "Yes", "passphrase")]
+        if level == "filters":
+            return [_HubRow(key, label, self._filters.get(key, "any")) for key, label in _FILTER_FIELDS]
         if level == "open":
             return self._file_rows(sealed_only=True, empty="No sealed bundles found")
         if level == "verify":
@@ -544,9 +580,16 @@ class ExportHubModal(_BaseModal):
             self._choose_profile(key)
         elif level == "format":
             self._format = key
+            if key != "bundle":
+                self._encrypt = False
+                self._passphrase = None
+                self._gzip = False
+                self._include_artifacts = False
             self._pop()
         elif level == "encrypt":
             self._encrypt_chosen(key)
+        elif level == "filters":
+            self._ask_filter(key)
         else:
             self._file_chosen(level, key)
 
@@ -561,6 +604,12 @@ class ExportHubModal(_BaseModal):
             self._begin_export()
         elif key == "case":
             self._ask_case()
+        elif key == "gzip":
+            self._gzip = not self._gzip
+            self._render_current()
+        elif key == "artifacts":
+            self._include_artifacts = not self._include_artifacts
+            self._render_current()
         else:
             self._push(key)
 
@@ -588,10 +637,16 @@ class ExportHubModal(_BaseModal):
         if not 0 <= index < len(self._files):
             return
         path = self._files[index][1]
+        sealed = self._files[index][2]
         if level == "open":
             self.app.push_screen(
                 TextInputModal("Passphrase", "exact passphrase used when sealing", required=True, password=True),
                 lambda value: self._decrypt(path, value) if value else None,
+            )
+        elif sealed:
+            self.app.push_screen(
+                TextInputModal("Passphrase", "exact passphrase used when sealing", required=True, password=True),
+                lambda value: self._begin_verify(path, value) if value else None,
             )
         else:
             self._begin_verify(path)
@@ -605,6 +660,61 @@ class ExportHubModal(_BaseModal):
     def _case_filtered(self, value: str | None) -> None:
         self._case = value or None
         self._render_current()
+
+    def _ask_filter(self, key: str) -> None:
+        label = dict(_FILTER_FIELDS)[key]
+        self.app.push_screen(
+            TextInputModal(f"{label} filter (blank clears)", self._filters.get(key, "")),
+            lambda value: self._filter_set(key, value),
+        )
+
+    def _filter_set(self, key: str, value: str | None) -> None:
+        if value:
+            if key in ("since", "until"):
+                from datetime import datetime
+
+                try:
+                    if datetime.fromisoformat(value).tzinfo is None:
+                        raise ValueError
+                except ValueError:
+                    self.app.notify("Use ISO 8601 with a timezone offset.", severity="warning")
+                    return
+            elif key in ("from_seq", "to_seq"):
+                try:
+                    if int(value) < 1:
+                        raise ValueError
+                except ValueError:
+                    self.app.notify("Sequence filters must be positive integers.", severity="warning")
+                    return
+            self._filters[key] = value
+        else:
+            self._filters.pop(key, None)
+        self._render_current()
+
+    def _query(self) -> "BundleQuery | None":
+        from datetime import datetime
+
+        from trace_core.bundles.selection import BundleQuery
+
+        def when(name: str) -> datetime | None:
+            raw = self._filters.get(name)
+            return datetime.fromisoformat(raw) if raw else None
+
+        def seq(name: str) -> int | None:
+            raw = self._filters.get(name)
+            return int(raw) if raw else None
+
+        query = BundleQuery(
+            case_number=self._case,
+            action=self._filters.get("action"),
+            actor=self._filters.get("actor"),
+            device_serial=self._filters.get("device_serial"),
+            since=when("since"),
+            until=when("until"),
+            from_seq=seq("from_seq"),
+            to_seq=seq("to_seq"),
+        )
+        return query if query.to_dict() else None
 
     def _encrypt_with(self, value: str | None) -> None:
         if not value:
@@ -656,15 +766,15 @@ class ExportHubModal(_BaseModal):
             return
         self.call_later(self._job_receipt, job, "Open receipt", _receipt_text(receipt))
 
-    def _begin_verify(self, path: Path) -> None:
+    def _begin_verify(self, path: Path, passphrase: str | None = None) -> None:
         job = self._begin_job("Bundle verdict")
-        self.app.run_worker(self._verify_job(job, path), name=f"export-job-{job}")
+        self.app.run_worker(self._verify_job(job, path, passphrase), name=f"export-job-{job}")
 
-    async def _verify_job(self, job: int, path: Path) -> None:
+    async def _verify_job(self, job: int, path: Path, passphrase: str | None = None) -> None:
         from trace_core.bundles import service as bundle_service
 
         try:
-            verdict = await asyncio.to_thread(bundle_service.verify_bundle, path)
+            verdict = await asyncio.to_thread(bundle_service.verify_bundle, path, passphrase)
         except Exception as exc:  # boundary: service failure is a toast, the popup stays open
             self.call_later(self._job_failed, job, exc)
             return

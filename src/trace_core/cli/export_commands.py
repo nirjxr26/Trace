@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -19,7 +20,13 @@ if TYPE_CHECKING:
     from trace_core.bundles.selection import BundleQuery
     from trace_core.core.database.session import DatabaseSessionManager
 
-export_app = typer.Typer(name="export", help="Create, list, verify, and decrypt export bundles.")
+export_app = typer.Typer(
+    name="export",
+    help=(
+        "Create, list, verify, and decrypt export bundles. "
+        "Not available in the interactive shell; use the TUI Export hub or the CLI."
+    ),
+)
 
 
 def _manager() -> DatabaseSessionManager:
@@ -193,27 +200,39 @@ def export_create(
     output: str = typer.Option("table", "--output", "-o", help=OUTPUT_HELP),
 ) -> None:
     """Create a bundle or rendered export from the ledger and case records."""
+    normalized_format = fmt.lower()
+    if normalized_format != "bundle":
+        ignored = [
+            flag
+            for flag, enabled in (
+                ("--encrypt", encrypt),
+                ("--gzip", gzip),
+                ("--include-artifacts", include_artifacts),
+            )
+            if enabled
+        ]
+        if ignored:
+            raise typer.BadParameter(f"{', '.join(ignored)} require --format bundle.")
     with capture_cli_errors("Export Failed"):
         from trace_core.audit.helpers import check_export_dest, prompt_passphrase
-        from trace_core.bundles.service import ExportRequest, export_bundle
+        from trace_core.bundles.service import ExportRequest, _destination, export_bundle
 
         output_format = parse_output_format(["--output", output])
-        if out:
-            check_export_dest(out, force)
-        passphrase = prompt_passphrase(confirm=True) if encrypt else None
-        receipt = export_bundle(
-            _manager(),
-            ExportRequest(
-                profile=profile,
-                query=_query(case, action, actor, device, since, until, from_seq, to_seq),
-                format=fmt,
-                encrypt=encrypt,
-                gzip=gzip,
-                include_artifacts=include_artifacts,
-                out=out,
-                passphrase=passphrase,
-            ),
+        request = ExportRequest(
+            profile=profile,
+            query=_query(case, action, actor, device, since, until, from_seq, to_seq),
+            format=fmt,
+            encrypt=encrypt,
+            gzip=gzip,
+            include_artifacts=include_artifacts,
+            out=out,
         )
+        if request.out is None:
+            request = replace(request, out=_destination(request, normalized_format, sealed=encrypt))
+        check_export_dest(str(request.out), force)
+        if encrypt:
+            request = replace(request, passphrase=prompt_passphrase(confirm=True))
+        receipt = export_bundle(_manager(), request)
         render_output(output_format, _receipt_payload(receipt), lambda: _print_receipt(receipt))
 
 

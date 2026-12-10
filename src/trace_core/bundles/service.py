@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from trace_core import __version__
 from trace_core.audit.repository import SqlAlchemyAuditRepository
 from trace_core.bundles import formats
-from trace_core.bundles.errors import BundleFormatError, BundleUnsupportedError
+from trace_core.bundles.errors import BundleError, BundleFormatError, BundleUnsupportedError
 from trace_core.bundles.profiles import PROFILES, Profile
 from trace_core.bundles.reader import BundleReader, legacy_envelope
 from trace_core.bundles.receipt import AttachmentReceipt, BundleReceipt, BundleVerdict
@@ -27,7 +27,7 @@ from trace_core.core.canonical import canonical_ts
 from trace_core.core.clock import now_utc
 from trace_core.core.database.session import DatabaseSessionManager, db_manager, sanitized_db_identity
 from trace_core.core.errors import ValidationError
-from trace_core.core.fs import atomic_write_bytes, atomic_write_lines, ensure_dir, sha256_file
+from trace_core.core.fs import atomic_write_bytes, atomic_write_lines, check_contained, ensure_dir, sha256_file
 from trace_core.core.operators import current_identity, find_operator
 from trace_core.core.settings import settings
 
@@ -145,11 +145,23 @@ def verify_bundle(
     anchor: str | Path | None = None,
 ) -> BundleVerdict:
     _load_producers()
-    with BundleReader(path, passphrase) as reader:
-        verdict = reader.verify()
-        if anchor is not None and verdict.ok:
-            verdict = _apply_anchor(anchor, verdict, reader.header, reader.footer)
-    return verdict
+    try:
+        with BundleReader(path, passphrase) as reader:
+            verdict = reader.verify()
+            if anchor is not None and verdict.ok:
+                verdict = _apply_anchor(anchor, verdict, reader.header, reader.footer)
+        return verdict
+    except BundleError as exc:
+        return BundleVerdict(
+            ok=False,
+            profile=None,
+            subset=False,
+            records_checked=0,
+            first_problem=str(exc),
+            key_problem=None,
+            unknown_kinds=(),
+            attachments_checked=0,
+        )
 
 
 def list_bundles(root: str | Path | None = None) -> list[dict[str, Any]]:
@@ -158,7 +170,11 @@ def list_bundles(root: str | Path | None = None) -> list[dict[str, Any]]:
         return []
     entries: list[dict[str, Any]] = []
     for path in sorted(base.rglob("*")):
-        if not path.is_file():
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            check_contained(path, base, what="export listing")
+        except ValueError:
             continue
         try:
             info = path.stat()
@@ -204,7 +220,7 @@ def _load_producers() -> None:
 def _destination(request: ExportRequest, fmt: str, *, sealed: bool) -> Path:
     if request.out is not None:
         return Path(request.out)
-    stamp = now_utc().strftime("%Y-%m-%d-%H%M%S")
+    stamp = now_utc().strftime("%Y-%m-%d-%H%M%S-%f")
     name = f"{request.profile}-{stamp}.{_SUFFIXES[fmt]}"
     if sealed:
         name += ".sealed"

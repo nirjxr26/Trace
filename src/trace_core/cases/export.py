@@ -11,6 +11,7 @@ from trace_core.bundles.selection import BundleQuery
 from trace_core.cases.domain import normalize_number
 from trace_core.cases.dto import CaseResponseDto
 from trace_core.cases.models import CaseModel
+from trace_core.core.canonical import canonical_ts, coerce_utc_required
 from trace_core.devices.models import CaseDeviceModel
 
 KIND_CASE = "case"
@@ -49,7 +50,7 @@ def _device_payload(row: CaseDeviceModel) -> dict[str, Any]:
         "node": row.node,
         "serial": row.serial,
         "label": row.label,
-        "linked_at": row.linked_at.isoformat(),
+        "linked_at": canonical_ts(coerce_utc_required(row.linked_at)),
         "linked_by": row.linked_by,
     }
 

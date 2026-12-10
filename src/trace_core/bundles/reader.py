@@ -467,6 +467,12 @@ class BundleReader:
             problems.append("Header and manifest profile mismatch")
         if bool(scan.header.get("subset")) != bool(scan.manifest.get("subset")):
             problems.append("Header and manifest subset mismatch")
+        if scan.header.get("filters") != scan.manifest.get("filters"):
+            problems.append("Header and manifest filters mismatch")
+        if scan.header.get("profile_version") != scan.manifest.get("profile_version"):
+            problems.append("Header and manifest profile version mismatch")
+        if scan.header.get("created_at") != scan.manifest.get("created_at"):
+            problems.append("Header and manifest created time mismatch")
         return problems
 
     def _check_counts(self, scan: _ScanResult) -> list[str]:
@@ -490,8 +496,15 @@ class BundleReader:
             problems.append("Last chain does not match the footer")
         subset = bool(scan.header.get("subset") or scan.manifest.get("subset"))
         tip = scan.header.get("ledger_tip")
-        if not subset and scan.seqs and isinstance(tip, dict) and tip.get("last_seq") != scan.footer.get("last_seq"):
-            problems.append("Header ledger tip does not match the footer")
+        if not subset and scan.seqs and isinstance(tip, dict):
+            if tip.get("last_seq") != scan.footer.get("last_seq"):
+                problems.append("Header ledger tip does not match the footer")
+            if (
+                tip.get("last_chain") is not None
+                and scan.footer.get("last_chain") is not None
+                and tip.get("last_chain") != scan.footer.get("last_chain")
+            ):
+                problems.append("Header ledger tip chain does not match the footer")
         return problems
 
     def _check_attachments(self, scan: _ScanResult) -> list[str]:

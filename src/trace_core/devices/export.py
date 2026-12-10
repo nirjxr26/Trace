@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 from trace_core.bundles.registry import RecordSpec, register_producer, register_record
 from trace_core.bundles.selection import BundleQuery
 from trace_core.cases.domain import normalize_number
+from trace_core.core.canonical import canonical_ts, coerce_utc_required
 from trace_core.devices.exporter import _record_dict
 from trace_core.devices.models import CaseDeviceModel, DeviceFingerprintModel
 
@@ -56,7 +57,7 @@ def _link_payload(row: CaseDeviceModel) -> dict[str, Any]:
         "node": row.node,
         "serial": row.serial,
         "label": row.label,
-        "linked_at": row.linked_at.isoformat(),
+        "linked_at": canonical_ts(coerce_utc_required(row.linked_at)),
         "linked_by": row.linked_by,
     }
 

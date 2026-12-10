@@ -800,7 +800,10 @@ async def test_export_drills_in_and_escape_goes_back(session_manager: DatabaseSe
             "Profile",
             "Format",
             "Encrypt",
+            "Gzip records",
+            "Include artifacts",
             "Case filter",
+            "More filters",
             "Create bundle",
         ]
         view.index = 0
@@ -878,7 +881,7 @@ async def test_export_create_shows_the_service_receipt(
         view.index = 0
         await pilot.press("enter")
         await pilot.pause()
-        view.index = 4
+        view.index = 7
         await pilot.press("enter")
         text = await _export_detail(pilot, modal, "Elapsed")
         assert calls == [(session_manager, ExportRequest())]
@@ -902,7 +905,7 @@ async def test_export_verify_failure_is_rendered_in_detail(
     monkeypatch.setattr(
         bundle_service,
         "verify_bundle",
-        lambda path: BundleVerdict(
+        lambda path, passphrase=None: BundleVerdict(
             ok=False,
             profile="audit-full",
             subset=False,
