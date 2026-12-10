@@ -25,7 +25,8 @@ from trace_core.bundles.writer import BundleWriter
 from trace_core.core import sealed_stream
 from trace_core.core.canonical import canonical_ts
 from trace_core.core.clock import now_utc
-from trace_core.core.database.session import DatabaseSessionManager, db_manager, sanitized_db_identity
+from trace_core.core.database import session as session_mod
+from trace_core.core.database.session import DatabaseSessionManager, sanitized_db_identity
 from trace_core.core.errors import ValidationError
 from trace_core.core.fs import atomic_write_bytes, atomic_write_lines, check_contained, ensure_dir, sha256_file
 from trace_core.core.operators import current_identity, find_operator
@@ -71,7 +72,7 @@ class ExportRequest:
 
 
 def export_bundle(manager: DatabaseSessionManager | None, request: ExportRequest) -> BundleReceipt:
-    manager = manager or db_manager
+    manager = manager or session_mod.db_manager
     started = time.monotonic()
     profile = _profile(request.profile)
     query = request.query.normalize() if request.query is not None else None

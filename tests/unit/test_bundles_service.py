@@ -178,10 +178,14 @@ def test_a_non_seq_profile_bundle_verifies_against_the_ledger_tip(tmp_path: Path
     assert verdict.ok, verdict.first_problem
 
 
-def test_export_resolves_the_global_manager(session_manager: DatabaseSessionManager, tmp_path: Path) -> None:
+def test_export_resolves_the_global_manager(
+    session_manager: DatabaseSessionManager, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from trace_core.cases.dto import CaseCreateDto
     from trace_core.cases.service import CaseService
+    from trace_core.core.database import session as session_mod
 
+    monkeypatch.setattr(session_mod, "db_manager", session_manager)
     CaseService(session_manager).create_case(CaseCreateDto(title="Global", lead_examiner="Ex"))
     out = tmp_path / "global.trcb"
     receipt = service.export_bundle(None, service.ExportRequest(profile="audit-full", out=out))
