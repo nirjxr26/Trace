@@ -53,7 +53,7 @@ def test_shared_css_classes_are_applied() -> None:
         assert applied in pane_source
 
     forms_source = (TUI_ROOT / "forms.py").read_text(encoding="utf-8")
-    assert forms_source.count("with ModalFrame(") >= 6
+    assert forms_source.count("with ModalFrame(") >= 7
     assert 'classes="modal-input"' in forms_source
     assert 'classes="modal-button"' in forms_source
     assert (
