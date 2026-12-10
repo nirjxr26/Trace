@@ -5924,6 +5924,11 @@ irjxr26, which would imply changelog/nirjxr26/. Appended to the existing changel
 - Verification: regression test passes; full suite 1819 passed, 21 skipped.
 
 ## 2026-12-10
+- Summary: Release v0.7.0. Export bundles: an extensible TRCB v2 container (signed header, manifest, self-describing records, attachments, signed footer), declarative profiles, streaming passphrase sealing, domain producers, a service with one read session per bundle, CLI/MCP/TUI surfaces, jsonl/json/csv/html formats and a written spec. Also restructures MCP tool text output and fixes all open SonarCloud issues. Version bumped in project metadata, README, settings, lockfile and sample tool version.
+- Files: README.md, pyproject.toml, uv.lock, src/trace_core/__init__.py, src/trace_core/core/settings.py, src/trace_core/tui/screens/imaging.py, tests/unit/test_imaging_blocker_mode.py, plus the export feature files, changelog/nirjxr26/changelog.md.
+- Verification: ruff format --check and ruff check clean (341 files); mypy clean (337 files); full suite 1974 passed, 21 skipped; end-to-end export probe all profiles and formats OK.
+
+## 2026-12-10
 - Summary: Close the remaining export review gaps. Bundle: header/manifest cross-checks, tip-chain comparison, format and timestamp safety, symlink-safe listing, unique default names, BundleError to verdict, public allow_unknown, producer timestamps canonical. Surfaces: MCP profile validation from PROFILES, reserved filename rejection, CLI/TUI option parity with gzip/artifacts/filters, TUI verify passphrase, ModalFrame pattern, and TUI tests updated. Test clock pinned in the producer suite.
 - Files: src/trace_core/bundles/{formats,reader,service}.py, src/trace_core/{cases,devices}/export.py, src/trace_core/mcp/{schemas.py,tools/export.py}, src/trace_core/cli/export_commands.py, src/trace_core/tui/forms.py, tests/unit/{test_bundles_core,test_bundle_producers,test_tui}.py, changelog/nirjxr26/changelog.md.
 - Verification: ruff format --check and ruff check clean (341 files); mypy clean (337 files); full suite 1934 passed, 21 skipped.

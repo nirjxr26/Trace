@@ -18,7 +18,7 @@ from trace_core.bundles.profiles import PROFILES, Profile
 from trace_core.bundles.reader import BundleReader, legacy_envelope
 from trace_core.bundles.receipt import AttachmentReceipt, BundleReceipt, BundleVerdict
 from trace_core.bundles.records import SYSTEM_KIND, ensure_system_record
-from trace_core.bundles.registry import producer_for
+from trace_core.bundles.registry import get_record, producer_for
 from trace_core.bundles.selection import BundleQuery
 from trace_core.bundles.spec import CONTAINER_VERSION, SEAL_AAD, SPEC
 from trace_core.bundles.writer import BundleWriter
@@ -149,7 +149,7 @@ def verify_bundle(
         with BundleReader(path, passphrase) as reader:
             verdict = reader.verify()
             if anchor is not None and verdict.ok:
-                verdict = _apply_anchor(anchor, verdict, reader.header, reader.footer)
+                verdict = _apply_anchor(anchor, verdict, reader)
         return verdict
     except BundleError as exc:
         return BundleVerdict(
@@ -251,9 +251,10 @@ def _iter_records(
     manager: DatabaseSessionManager,
     profile: Profile,
     query: BundleQuery,
+    system: dict[str, Any] | None = None,
 ) -> Iterator[tuple[str, dict[str, Any]]]:
     ensure_system_record()
-    yield SYSTEM_KIND, _system_record(session, manager)
+    yield SYSTEM_KIND, system if system is not None else _system_record(session, manager)
     for kind in profile.record_kinds:
         if kind == SYSTEM_KIND:
             continue
@@ -321,6 +322,58 @@ def _export_container(
     return receipt
 
 
+class _SeqBounds:
+    __slots__ = ("first", "last")
+
+    def __init__(self) -> None:
+        self.first: int | None = None
+        self.last: int | None = None
+
+    def add(self, value: Any) -> None:
+        if isinstance(value, int) and not isinstance(value, bool):
+            self.first = value if self.first is None else min(self.first, value)
+            self.last = value if self.last is None else max(self.last, value)
+
+
+def _record_version(kind: str) -> int:
+    spec = get_record(kind)
+    return spec.version if spec is not None else 1
+
+
+def _rendered_payload(kind: str, payload: dict[str, Any]) -> dict[str, Any]:
+    data, _attachments = _split_attachments(payload)
+    return {"kind": kind, "v": _record_version(kind), **data}
+
+
+def _rendered_rows(
+    session: Session,
+    manager: DatabaseSessionManager,
+    profile: Profile,
+    query: BundleQuery,
+    system: dict[str, Any],
+    counts: dict[str, int],
+    bounds: _SeqBounds,
+) -> Iterator[dict[str, Any]]:
+    for kind, payload in _iter_records(session, manager, profile, query, system=system):
+        row = _rendered_payload(kind, payload)
+        counts[kind] = counts.get(kind, 0) + 1
+        bounds.add(row.get("seq"))
+        yield row
+
+
+def _csv_columns(
+    session: Session,
+    manager: DatabaseSessionManager,
+    profile: Profile,
+    query: BundleQuery,
+    system: dict[str, Any],
+) -> list[str]:
+    columns: dict[str, None] = {}
+    for kind, payload in _iter_records(session, manager, profile, query, system=system):
+        columns.update(dict.fromkeys(_rendered_payload(kind, payload)))
+    return list(columns)
+
+
 def _export_rendered(
     manager: DatabaseSessionManager,
     request: ExportRequest,
@@ -334,33 +387,41 @@ def _export_rendered(
     target = _destination(request, fmt, sealed=False)
     _load_producers()
     selected = query if query is not None else BundleQuery()
-    rows_by_kind: dict[str, list[dict[str, Any]]] = {}
+    counts: dict[str, int] = {}
+    bounds = _SeqBounds()
     with manager.session() as session:
-        for kind, payload in _iter_records(session, manager, profile, selected):
-            data, _attachments = _split_attachments(payload)
-            rows_by_kind.setdefault(kind, []).append(data)
-    records = [record for rows in rows_by_kind.values() for record in rows]
-    if fmt == "jsonl":
-        text = formats.render_jsonl(records)
-    elif fmt == "json":
-        text = formats.render_json(records)
-    elif fmt == "csv":
-        columns = list(dict.fromkeys(key for record in records for key in record))
-        text = formats.render_csv(([record.get(column) for column in columns] for record in records), columns)
-    else:
-        text = formats.render_html(profile.name, list(rows_by_kind.items()))
-    atomic_write_lines(target, text.splitlines(keepends=True))
-    first_seq, last_seq = _seq_bounds(records)
+        system = _system_record(session, manager)
+        if fmt == "html":
+            rows_by_kind: dict[str, list[dict[str, Any]]] = {}
+            for kind, payload in _iter_records(session, manager, profile, selected, system=system):
+                row = _rendered_payload(kind, payload)
+                rows_by_kind.setdefault(kind, []).append(row)
+                counts[kind] = counts.get(kind, 0) + 1
+                bounds.add(row.get("seq"))
+            sections = [(f"{kind} (v{_record_version(kind)})", rows) for kind, rows in rows_by_kind.items()]
+            text = formats.render_html(profile.name, sections)
+            atomic_write_lines(target, text.splitlines(keepends=True))
+        elif fmt == "csv":
+            columns = _csv_columns(session, manager, profile, selected, system)
+            rows = _rendered_rows(session, manager, profile, selected, system, counts, bounds)
+            projected = ([row.get(column) for column in columns] for row in rows)
+            atomic_write_lines(target, formats.iter_csv(projected, columns))
+        else:
+            rows = _rendered_rows(session, manager, profile, selected, system, counts, bounds)
+            if fmt == "jsonl":
+                atomic_write_lines(target, formats.iter_jsonl(rows))
+            else:
+                atomic_write_lines(target, formats.iter_json(rows))
     return BundleReceipt(
         path=target,
         profile=profile.name,
         format=fmt,
         filters=query.to_dict() if query is not None else None,
-        records={kind: len(rows) for kind, rows in rows_by_kind.items()},
+        records=counts,
         attachments=(),
-        first_seq=first_seq,
-        last_seq=last_seq,
-        tip_seq=last_seq,
+        first_seq=bounds.first,
+        last_seq=bounds.last,
+        tip_seq=bounds.last,
         sha256=sha256_file(target),
         key_id="",
         sealed=False,
@@ -403,11 +464,6 @@ def _export_legacy(
 def _legacy_rows(path: Path) -> int:
     with path.open("r", encoding="utf-8", errors="replace") as handle:
         return max(sum(1 for line in handle if line.strip()) - 1, 0)
-
-
-def _seq_bounds(records: list[dict[str, Any]]) -> tuple[int | None, int | None]:
-    seqs = [seq for record in records if isinstance((seq := record.get("seq")), int) and not isinstance(seq, bool)]
-    return (min(seqs), max(seqs)) if seqs else (None, None)
 
 
 def _plain_destination(path: Path) -> Path:
@@ -505,15 +561,15 @@ def _receipt_for_plain(
     )
 
 
-def _apply_anchor(
-    anchor: str | Path,
-    verdict: BundleVerdict,
-    header: dict[str, Any],
-    footer: dict[str, Any] | None,
-) -> BundleVerdict:
-    from trace_core.audit.anchor import read_anchor
-    from trace_core.audit.signing import verify_bytes
-    from trace_core.core.canonical import canonical_json
+@dataclass(frozen=True)
+class _AnchorResult:
+    is_valid: bool
+    last_seq: int | None
+
+
+def _apply_anchor(anchor: str | Path, verdict: BundleVerdict, reader: BundleReader) -> BundleVerdict:
+    from trace_core.audit.anchor import check_anchor_match, read_anchor
+    from trace_core.core.errors import AuditTamperError
 
     try:
         data = read_anchor(anchor)
@@ -521,37 +577,31 @@ def _apply_anchor(
         return replace(verdict, ok=False, first_problem=f"Unreadable anchor file: {anchor} ({exc})")
     if not isinstance(data, dict):
         return replace(verdict, ok=False, first_problem=f"Anchor file {anchor} is not an anchor")
-    key_id = data.get("key_id")
-    signature = data.get("signature")
-    if not isinstance(key_id, str) or not isinstance(signature, str):
-        return replace(verdict, ok=False, first_problem="Anchor is unsigned")
-    unsigned = {key: value for key, value in data.items() if key not in ("key_id", "signature")}
-    if not verify_bytes(key_id, canonical_json(unsigned), signature):
-        return replace(
-            verdict,
-            ok=False,
-            first_problem="Anchor signature invalid",
-            key_problem=f"anchor key {key_id} rejected",
-        )
-    tip = header.get("ledger_tip")
-    tip_seq = tip.get("last_seq") if isinstance(tip, dict) else None
-    tip_chain = tip.get("last_chain") if isinstance(tip, dict) else None
-    if tip_seq is None and footer is not None:
-        tip_seq = footer.get("last_seq")
-        tip_chain = footer.get("last_chain")
+    footer = reader.footer or {}
+    tip_seq: object = footer.get("last_seq")
+    if not verdict.subset:
+        tip = reader.header.get("ledger_tip")
+        if isinstance(tip, dict) and tip.get("last_seq") is not None:
+            tip_seq = tip.get("last_seq")
+    result = _AnchorResult(
+        is_valid=True,
+        last_seq=tip_seq if isinstance(tip_seq, int) and not isinstance(tip_seq, bool) else None,
+    )
     anchor_seq = data.get("last_seq")
-    anchor_chain = data.get("last_chain")
-    if isinstance(anchor_seq, int) and isinstance(tip_seq, int) and anchor_seq > tip_seq:
+    chains = reader.chain_map()
+    anchored_chain = None
+    if isinstance(anchor_seq, int) and not isinstance(anchor_seq, bool):
+        anchored_chain = chains.get(anchor_seq)
+    try:
+        check_anchor_match(result, data, anchored_chain)
+    except AuditTamperError as exc:
+        return replace(verdict, ok=False, first_problem=str(exc))
+    if not isinstance(anchor_seq, int) or isinstance(anchor_seq, bool):
+        return replace(verdict, ok=False, first_problem="Anchor is missing an integer last_seq")
+    if anchored_chain is None:
         return replace(
             verdict,
             ok=False,
-            first_problem=f"Anchor is for record {anchor_seq}, but this bundle stops at {tip_seq}",
+            first_problem=f"Anchor is for record {anchor_seq}, but this bundle does not contain it",
         )
-    if (
-        anchor_seq == tip_seq
-        and isinstance(anchor_chain, str)
-        and isinstance(tip_chain, str)
-        and anchor_chain != tip_chain
-    ):
-        return replace(verdict, ok=False, first_problem=f"Bundle tip does not match the anchored record {anchor_seq}")
     return verdict

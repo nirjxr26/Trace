@@ -35,7 +35,7 @@ def _observation_statement(query: BundleQuery) -> Select[tuple[DeviceFingerprint
         stmt = stmt.where(DeviceFingerprintModel.inspected_at >= query.since)
     if query.until is not None:
         stmt = stmt.where(DeviceFingerprintModel.inspected_at <= query.until)
-    return stmt.order_by(DeviceFingerprintModel.inspected_at.asc())
+    return stmt.order_by(DeviceFingerprintModel.inspected_at.asc(), DeviceFingerprintModel.id.asc())
 
 
 def _link_statement(query: BundleQuery) -> Select[tuple[CaseDeviceModel]]:
@@ -48,7 +48,7 @@ def _link_statement(query: BundleQuery) -> Select[tuple[CaseDeviceModel]]:
         stmt = stmt.where(CaseDeviceModel.linked_at >= query.since)
     if query.until is not None:
         stmt = stmt.where(CaseDeviceModel.linked_at <= query.until)
-    return stmt.order_by(CaseDeviceModel.linked_at.asc(), CaseDeviceModel.node.asc())
+    return stmt.order_by(CaseDeviceModel.linked_at.asc(), CaseDeviceModel.node.asc(), CaseDeviceModel.id.asc())
 
 
 def _link_payload(row: CaseDeviceModel) -> dict[str, Any]:
@@ -64,7 +64,9 @@ def _link_payload(row: CaseDeviceModel) -> dict[str, Any]:
 
 def produce_device_observations(session: Session, query: BundleQuery) -> Iterable[dict[str, Any]]:
     for row in session.scalars(_observation_statement(query)).yield_per(500):
-        yield _record_dict(row)
+        payload = _record_dict(row)
+        payload["inspected_at"] = canonical_ts(coerce_utc_required(row.inspected_at))
+        yield payload
 
 
 def produce_device_links(session: Session, query: BundleQuery) -> Iterable[dict[str, Any]]:

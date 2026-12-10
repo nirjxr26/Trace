@@ -3,7 +3,7 @@
 import json
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from trace_core.bundles.errors import BundleFormatError
 
@@ -18,6 +18,8 @@ LEGACY_DEVICE_OBSERVATION = "legacy_device_observation"
 
 _HEADER_KINDS = {FORMAT_AUDIT: LEGACY_AUDIT_HEADER, FORMAT_DEVICES: LEGACY_DEVICE_HEADER}
 _RECORD_KINDS = {FORMAT_AUDIT: LEGACY_AUDIT_EVENT, FORMAT_DEVICES: LEGACY_DEVICE_OBSERVATION}
+
+Source = Path | BinaryIO
 
 
 def detect_legacy(first_line: str) -> str | None:
@@ -37,27 +39,39 @@ def detect_legacy(first_line: str) -> str | None:
     return None
 
 
-def read_header(path: Path) -> dict[str, Any]:
-    with path.open("r", encoding="utf-8") as handle:
-        first = handle.readline()
+def _lines(source: Source) -> Iterator[str]:
+    try:
+        if isinstance(source, Path):
+            with source.open("r", encoding="utf-8") as handle:
+                yield from handle
+            return
+        source.seek(0)
+        for raw in source:
+            yield raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise BundleFormatError("Legacy export is not valid UTF-8") from exc
+
+
+def read_header(source: Source) -> dict[str, Any]:
+    first = next(_lines(source), "")
     if detect_legacy(first) is None:
         raise BundleFormatError("Unrecognized legacy export header")
     return _parse_object(first, 1)
 
 
-def iter_legacy(path: Path) -> Iterator[dict[str, Any]]:
-    with path.open("r", encoding="utf-8") as handle:
-        first = handle.readline()
-        detected = detect_legacy(first)
-        if detected is None:
-            raise BundleFormatError("Unrecognized legacy export header")
-        header = _parse_object(first, 1)
-        yield {**header, "kind": _HEADER_KINDS[detected], "v": LEGACY_RECORD_VERSION}
-        record_kind = _RECORD_KINDS[detected]
-        for number, line in enumerate(handle, start=2):
-            if not line.strip():
-                continue
-            yield {**_parse_object(line, number), "kind": record_kind, "v": LEGACY_RECORD_VERSION}
+def iter_legacy(source: Source) -> Iterator[dict[str, Any]]:
+    lines = _lines(source)
+    first = next(lines, "")
+    detected = detect_legacy(first)
+    if detected is None:
+        raise BundleFormatError("Unrecognized legacy export header")
+    header = _parse_object(first, 1)
+    yield {**header, "kind": _HEADER_KINDS[detected], "v": LEGACY_RECORD_VERSION}
+    record_kind = _RECORD_KINDS[detected]
+    for number, line in enumerate(lines, start=2):
+        if not line.strip():
+            continue
+        yield {**_parse_object(line, number), "kind": record_kind, "v": LEGACY_RECORD_VERSION}
 
 
 def _parse_object(line: str, number: int) -> dict[str, Any]:

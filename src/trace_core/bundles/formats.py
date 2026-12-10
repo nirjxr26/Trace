@@ -4,27 +4,59 @@ import csv
 import html
 import io
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 
 
+def iter_jsonl(records: Iterable[Mapping[str, Any]]) -> Iterator[str]:
+    for record in records:
+        yield json.dumps(record, ensure_ascii=False) + "\n"
+
+
+def iter_json(records: Iterable[Mapping[str, Any]]) -> Iterator[str]:
+    iterator = iter(records)
+    try:
+        first = next(iterator)
+    except StopIteration:
+        yield "[]"
+        return
+    yield "[\n"
+    yield _indent_json(first)
+    for record in iterator:
+        yield ",\n"
+        yield _indent_json(record)
+    yield "\n]"
+
+
+def _indent_json(record: Mapping[str, Any]) -> str:
+    text = json.dumps(record, ensure_ascii=False, indent=2)
+    return "\n".join("  " + line for line in text.splitlines())
+
+
+def iter_csv(rows: Iterable[Iterable[Any]], columns: Sequence[str]) -> Iterator[str]:
+    yield _csv_line(columns)
+    for row in rows:
+        yield _csv_line(row)
+
+
+def _csv_line(cells: Iterable[Any]) -> str:
+    buffer = io.StringIO()
+    csv.writer(buffer, lineterminator="\n").writerow([_csv_cell(cell) for cell in cells])
+    return buffer.getvalue()
+
+
 def render_jsonl(records: Iterable[Mapping[str, Any]]) -> str:
-    return "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records)
+    return "".join(iter_jsonl(records))
 
 
 def render_json(records: Iterable[Mapping[str, Any]]) -> str:
-    return json.dumps(list(records), ensure_ascii=False, indent=2)
+    return "".join(iter_json(records))
 
 
 def render_csv(rows: Iterable[Iterable[Any]], columns: Sequence[str]) -> str:
-    buffer = io.StringIO()
-    writer = csv.writer(buffer, lineterminator="\n")
-    writer.writerow([_csv_cell(column) for column in columns])
-    for row in rows:
-        writer.writerow([_csv_cell(cell) for cell in row])
-    return buffer.getvalue()
+    return "".join(iter_csv(rows, columns))
 
 
 def render_html(title: str, sections: Iterable[tuple[str, Sequence[Mapping[str, Any]]]]) -> str:

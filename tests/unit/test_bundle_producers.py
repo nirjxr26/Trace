@@ -15,14 +15,21 @@ from trace_core.audit.dto import AuditEventDto
 from trace_core.audit.export import produce_audit_events
 from trace_core.audit.repository import SqlAlchemyAuditRepository
 from trace_core.bundles.selection import BundleQuery
+from trace_core.bundles.spec import RECORD_MAX_BYTES
 from trace_core.cases.dto import CaseCreateDto, CaseResponseDto
-from trace_core.cases.export import produce_case_devices, produce_cases
+from trace_core.cases.export import CaseExportV1, produce_case_devices, produce_cases
 from trace_core.cases.service import CaseService
+from trace_core.core.canonical import canonical_ts
 from trace_core.core.database.session import DatabaseSessionManager
 from trace_core.devices.export import produce_device_links, produce_device_observations
 from trace_core.devices.models import CaseDeviceModel, DeviceFingerprintModel
 from trace_core.imaging.domain import ImagingOperation, ImagingState
-from trace_core.imaging.export import produce_imaging_manifests, produce_imaging_operations
+from trace_core.imaging.export import (
+    ATTACHMENTS_KEY,
+    ImagingOperationExportV1,
+    produce_imaging_manifests,
+    produce_imaging_operations,
+)
 from trace_core.imaging.models import ImagingOperationModel
 
 pytestmark = pytest.mark.unit
@@ -120,10 +127,12 @@ def seed(session_manager: DatabaseSessionManager, temp_storage_root: Path) -> It
     operation_a2 = _operation(case_a.id, CASE_A, BASE, None)
     operation_b = _operation(case_b.id, CASE_B, BASE + timedelta(hours=1), None)
     operation_a1.manifest_relpath = f"cases/{CASE_A}/imaging/{operation_a1.id}/manifest.json"
+    operation_a1.image_relpath = f"cases/{CASE_A}/imaging/{operation_a1.id}/image.raw"
     operation_a2.manifest_relpath = f"cases/{CASE_A}/imaging/{operation_a2.id}/missing.json"
     manifest_path = temp_storage_root / operation_a1.manifest_relpath
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps({"operation": str(operation_a1.id)}), encoding="utf-8")
+    (temp_storage_root / operation_a1.image_relpath).write_bytes(b"image-bytes")
 
     with session_manager.session() as session:
         repository = SqlAlchemyAuditRepository(session)
@@ -227,8 +236,8 @@ def test_audit_filters(seed: Seed) -> None:
 def test_device_observations_filter_by_case_link_and_serial_and_order_by_inspection(seed: Seed) -> None:
     rows = list(produce_device_observations(seed.session, BundleQuery(case_number=CASE_A)))
     assert [row["inspected_at"] for row in rows] == [
-        (BASE + timedelta(hours=2)).isoformat(),
-        (BASE + timedelta(hours=3)).isoformat(),
+        canonical_ts(BASE + timedelta(hours=2)),
+        canonical_ts(BASE + timedelta(hours=3)),
     ]
     assert {row["node"] for row in rows} == {NODE_A}
 
@@ -265,7 +274,7 @@ def test_device_links_filter_by_case_and_node(seed: Seed) -> None:
 def test_imaging_operations_filter_by_case_and_order_by_creation(seed: Seed) -> None:
     rows = list(produce_imaging_operations(seed.session, BundleQuery(case_number=CASE_A)))
     assert [row["id"] for row in rows] == [str(seed.operation_a2), str(seed.operation_a1)]
-    assert set(rows[0]) == set(ImagingOperation.model_fields)
+    assert set(rows[0]) == set(ImagingOperationExportV1.model_fields) == set(ImagingOperation.model_fields)
     assert rows[0]["state"] == ImagingState.PREPARING.value
 
     all_rows = list(produce_imaging_operations(seed.session, BundleQuery()))
@@ -282,17 +291,20 @@ def test_imaging_manifests_read_present_files_and_keep_missing_ones_as_null(seed
     }
     assert rows[str(seed.operation_a1)]["manifest_relpath"] == seed.manifest_relpath
     assert rows[str(seed.operation_a1)]["manifest"] == {"operation": str(seed.operation_a1)}
+    assert rows[str(seed.operation_a1)]["reason"] is None
     assert rows[str(seed.operation_a2)]["manifest"] is None
+    assert rows[str(seed.operation_a2)]["reason"] == "manifest file is missing"
 
     all_rows = {row["operation_id"]: row for row in produce_imaging_manifests(seed.session, BundleQuery())}
     assert all_rows[str(seed.operation_b)]["manifest"] is None
     assert all_rows[str(seed.operation_b)]["manifest_relpath"] is None
+    assert all_rows[str(seed.operation_b)]["reason"] == "operation has no manifest path"
 
 
-def test_cases_filter_by_number_and_use_the_response_dto_shape(seed: Seed) -> None:
+def test_cases_filter_by_number_and_use_the_export_dto_shape(seed: Seed) -> None:
     rows = list(produce_cases(seed.session, BundleQuery(case_number=CASE_A.lower())))
     assert [row["number"] for row in rows] == [CASE_A]
-    assert set(rows[0]) == set(CaseResponseDto.model_fields)
+    assert set(rows[0]) == set(CaseExportV1.model_fields) == set(CaseResponseDto.model_fields)
     assert rows[0]["id"] == str(seed.case_a.id)
     assert rows[0]["status"] == seed.case_a.status.value
 
@@ -306,7 +318,7 @@ def test_time_range_filters_are_inclusive(seed: Seed) -> None:
             seed.session, BundleQuery(since=BASE + timedelta(hours=2), until=BASE + timedelta(hours=2))
         )
     )
-    assert [row["inspected_at"] for row in observations] == [(BASE + timedelta(hours=2)).isoformat()]
+    assert [row["inspected_at"] for row in observations] == [canonical_ts(BASE + timedelta(hours=2))]
 
     links = list(produce_device_links(seed.session, BundleQuery(until=BASE)))
     assert [row["case_number"] for row in links] == [CASE_A]
@@ -330,3 +342,95 @@ def test_case_devices_filter_by_case(seed: Seed) -> None:
 
     all_rows = list(produce_case_devices(seed.session, BundleQuery()))
     assert [row["case_number"] for row in all_rows] == [CASE_A, CASE_B]
+
+
+def test_manifest_over_the_record_cap_is_refused_with_a_reason(seed: Seed, temp_storage_root: Path) -> None:
+    manifest_path = temp_storage_root / seed.manifest_relpath
+    with manifest_path.open("wb") as handle:
+        handle.seek(RECORD_MAX_BYTES)
+        handle.write(b" ")
+    rows = {
+        row["operation_id"]: row for row in produce_imaging_manifests(seed.session, BundleQuery(case_number=CASE_A))
+    }
+    row = rows[str(seed.operation_a1)]
+    assert row["manifest"] is None
+    assert row["reason"] is not None
+    assert "record cap" in row["reason"]
+
+
+def test_manifest_parse_failure_records_a_reason(seed: Seed, temp_storage_root: Path) -> None:
+    (temp_storage_root / seed.manifest_relpath).write_text("{not json", encoding="utf-8")
+    rows = {
+        row["operation_id"]: row for row in produce_imaging_manifests(seed.session, BundleQuery(case_number=CASE_A))
+    }
+    row = rows[str(seed.operation_a1)]
+    assert row["manifest"] is None
+    assert row["reason"] == "manifest is not valid JSON"
+
+
+def test_manifest_path_outside_the_storage_root_records_a_reason(seed: Seed, temp_storage_root: Path) -> None:
+    (temp_storage_root.parent / "outside.json").write_text(json.dumps({"secret": True}), encoding="utf-8")
+    operation = seed.session.get(ImagingOperationModel, seed.operation_a1)
+    assert operation is not None
+    operation.manifest_relpath = "../outside.json"
+    seed.session.commit()
+    rows = {
+        row["operation_id"]: row for row in produce_imaging_manifests(seed.session, BundleQuery(case_number=CASE_A))
+    }
+    row = rows[str(seed.operation_a1)]
+    assert row["manifest"] is None
+    assert row["reason"] == "manifest path escapes the storage root"
+
+
+def test_manifest_attachments_are_contained_and_safely_named(seed: Seed, temp_storage_root: Path) -> None:
+    rows = {
+        row["operation_id"]: row for row in produce_imaging_manifests(seed.session, BundleQuery(case_number=CASE_A))
+    }
+    entries = rows[str(seed.operation_a1)][ATTACHMENTS_KEY]
+    assert [entry["name"] for entry in entries] == [
+        f"{seed.operation_a1}-manifest.json",
+        f"{seed.operation_a1}-image.bin",
+    ]
+    root = temp_storage_root.resolve()
+    for entry in entries:
+        assert Path(entry["path"]).resolve().is_relative_to(root)
+        assert "/" not in entry["name"]
+        assert "\\" not in entry["name"]
+
+
+def test_device_observations_break_inspection_time_ties_by_id(seed: Seed) -> None:
+    stamp = BASE + timedelta(hours=5)
+    low = _observation(NODE_A, "TIE-LOW", stamp, CASE_A)
+    low.id = uuid.UUID(int=2)
+    high = _observation(NODE_A, "TIE-HIGH", stamp, CASE_A)
+    high.id = uuid.UUID(int=1)
+    seed.session.add_all([low, high])
+    seed.session.commit()
+    rows = list(produce_device_observations(seed.session, BundleQuery(case_number=CASE_A, since=stamp, until=stamp)))
+    assert [row["serial"] for row in rows] == ["TIE-HIGH", "TIE-LOW"]
+
+
+def test_producer_timestamps_are_canonical(seed: Seed) -> None:
+    case_row = next(iter(produce_cases(seed.session, BundleQuery())))
+    operation_row = next(iter(produce_imaging_operations(seed.session, BundleQuery())))
+    observation_row = next(iter(produce_device_observations(seed.session, BundleQuery())))
+    link_row = next(iter(produce_device_links(seed.session, BundleQuery())))
+    audit_row = next(iter(produce_audit_events(seed.session, BundleQuery())))
+    for value in (
+        case_row["opened_at"],
+        case_row["updated_at"],
+        operation_row["created_at"],
+        observation_row["inspected_at"],
+        link_row["linked_at"],
+        audit_row["ts"],
+    ):
+        assert value.endswith("Z")
+        assert "+00:00" not in value
+
+
+def test_record_versions_track_export_schema_changes() -> None:
+    from trace_core.bundles.registry import REGISTRY
+
+    assert REGISTRY["case"].version == 1
+    assert REGISTRY["imaging_operation"].version == 1
+    assert REGISTRY["imaging_manifest"].version == 2
