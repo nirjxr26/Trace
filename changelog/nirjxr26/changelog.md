@@ -5923,6 +5923,31 @@ irjxr26, which would imply changelog/nirjxr26/. Appended to the existing changel
 - Files: src/trace_core/core/database/session.py, tests/unit/test_database_migrations_and_lifecycle.py, changelog/nirjxr26/changelog.md.
 - Verification: regression test passes; full suite 1819 passed, 21 skipped.
 
+## 2026-12-10
+- Summary: Release v0.7.0. Export bundles: an extensible TRCB v2 container (signed header, manifest, self-describing records, attachments, signed footer), declarative profiles, streaming passphrase sealing, domain producers, a service with one read session per bundle, CLI/MCP/TUI surfaces, jsonl/json/csv/html formats and a written spec. Also restructures MCP tool text output and fixes all open SonarCloud issues. Version bumped in project metadata, README, settings, lockfile and sample tool version.
+- Files: README.md, pyproject.toml, uv.lock, src/trace_core/__init__.py, src/trace_core/core/settings.py, src/trace_core/tui/screens/imaging.py, tests/unit/test_imaging_blocker_mode.py, plus the export feature files, changelog/nirjxr26/changelog.md.
+- Verification: ruff format --check and ruff check clean (341 files); mypy clean (337 files); full suite 1974 passed, 21 skipped; end-to-end export probe all profiles and formats OK.
+
+## 2026-12-10
+- Summary: Close the remaining export review gaps. Bundle: header/manifest cross-checks, tip-chain comparison, format and timestamp safety, symlink-safe listing, unique default names, BundleError to verdict, public allow_unknown, producer timestamps canonical. Surfaces: MCP profile validation from PROFILES, reserved filename rejection, CLI/TUI option parity with gzip/artifacts/filters, TUI verify passphrase, ModalFrame pattern, and TUI tests updated. Test clock pinned in the producer suite.
+- Files: src/trace_core/bundles/{formats,reader,service}.py, src/trace_core/{cases,devices}/export.py, src/trace_core/mcp/{schemas.py,tools/export.py}, src/trace_core/cli/export_commands.py, src/trace_core/tui/forms.py, tests/unit/{test_bundles_core,test_bundle_producers,test_tui}.py, changelog/nirjxr26/changelog.md.
+- Verification: ruff format --check and ruff check clean (341 files); mypy clean (337 files); full suite 1934 passed, 21 skipped.
+
+## 2026-12-09
+- Summary: Harden export bundles after the independent gap review. The writer now refuses missing output parents instead of mutating them, rejects non-JSON/non-finite payloads, enforces profile membership and ascending sequence order, validates attachment names and confines attachment sources to storage, and marks a bundle subset when artifacts are omitted. The service loads producer modules before verification, cleans up a failed decrypt, and the reader refuses default-key signatures and maps compression/encoding failures to a verdict. The TUI no longer strips passphrase input.
+- Files: src/trace_core/bundles/{writer,reader,service}.py, src/trace_core/tui/forms.py, tests/unit/test_bundles_core.py, changelog/nirjxr26/changelog.md.
+- Verification: ruff and mypy clean (337 files); full suite 1934 passed, 21 skipped; end-to-end export probe all OK.
+
+## 2026-12-09
+- Summary: TUI export works when the TUI was started without an injected database manager. export_bundle now accepts None and resolves the global db_manager like other services, and the export hub guards were removed. Add a regression test.
+- Files: src/trace_core/bundles/service.py, src/trace_core/tui/forms.py, tests/unit/test_bundles_service.py, changelog/nirjxr26/changelog.md.
+- Verification: bundle and TUI tests 55 passed; ruff and mypy clean on touched files.
+
+## 2026-12-09
+- Summary: Extensible export bundles. New trace_core.bundles package: self-describing container (TRCB v2) with signed header/manifest/footer, record registry, declarative profiles (audit-full, audit-extract, case-dossier, device-export, imaging-export), selection filters, streaming verification, legacy readers and jsonl/json/csv/html renderers. Streaming passphrase sealing in core/sealed_stream.py (chunked AEAD, AAD, truncation detection, armored mode). Domain producers for cases, devices, imaging and audit. Service layer with one read session per bundle and real ledger tip. CLI trace export create/list/verify/decrypt. MCP export tools and trace://exports resource. TUI export hub rebuilt on the standard popup pattern with in-place receipts and verdicts. Format spec in docs/specs/export-bundles.md.
+- Files: src/trace_core/bundles/*, src/trace_core/core/sealed_stream.py, src/trace_core/{audit,devices,imaging,cases}/export.py, src/trace_core/bundles/service.py, src/trace_core/cli/export_commands.py, src/trace_core/core/cli/catalog.py, src/trace_core/mcp/{tools/export.py,constants.py,resources.py,formatting.py,schemas.py}, src/trace_core/tui/{forms.py,screens/audit.py,design/css.py,palette.py}, tests/unit/{test_bundles_core,test_bundles_service,test_bundle_producers,test_sealed_stream,test_export_cli,test_tui}.py, tests/mcp/test_export.py, docs/specs/export-bundles.md, changelog/nirjxr26/changelog.md.
+- Verification: ruff format --check and ruff check clean (341 files); mypy clean (337 files); full suite 1933 passed, 21 skipped. End-to-end probe exported every profile and format, verified sealed round-trip, refused a wrong passphrase and a tampered bundle.
+
 ## 2026-12-08
 - Summary: Release v0.6.9. Performance pass across startup/TUI, database queries, devices/imaging, updates/MCP and core/fs/CLI, with measured gains from 1.2x to 20x on hot paths. Schema readiness is now keyed to the migration head. Version bumped in project metadata, README, settings, lockfile and sample tool version.
 - Files: README.md, pyproject.toml, uv.lock, src/trace_core/__init__.py, src/trace_core/core/settings.py, src/trace_core/tui/screens/imaging.py, tests/unit/test_imaging_blocker_mode.py, changelog/nirjxr26/changelog.md.
@@ -5937,3 +5962,8 @@ irjxr26, which would imply changelog/nirjxr26/. Appended to the existing changel
 - Summary: Release v0.6.8. Fifth quality pass: core UI renderers split into focused modules behind one facade, TablePane row mutation split into table_rows.py, the imaging service split into paths/acquisition/sealing modules behind the ImagingService facade, the case shell handler split into mixins, and duplicated test helpers consolidated into shared modules. Version bumped in project metadata, README, settings, lockfile and sample tool version.
 - Files: README.md, pyproject.toml, uv.lock, src/trace_core/__init__.py, src/trace_core/core/settings.py, src/trace_core/tui/screens/imaging.py, tests/unit/test_imaging_blocker_mode.py, plus files under src/trace_core/{core/ui,tui,imaging,cases} and tests, changelog/nirjxr26/changelog.md.
 - Verification: ruff format --check and ruff check clean; mypy clean; full suite 1818 passed, 21 skipped.
+
+## 2026-12-09
+- Summary: Move the TUI export flow onto the palette popup shell. ExportHubModal now uses PALETTE_CSS with #palette-box/#palette-head, ListView rows with cmd-label/cmd-value, arrow navigation, and an in-place "Last export" receipt view that Escape backs out of. The audit tab keeps the last receipt text and passes it on the next export popup open. Removed the export caret bookkeeping and the dead #export-box/head/body/caret CSS. PALETTE_CSS and PALETTE_LIST_SELECTOR moved to design/css.py so forms.py can reuse them without a palette/forms import cycle.
+- Files: src/trace_core/tui/forms.py, src/trace_core/tui/screens/audit.py, src/trace_core/tui/palette.py, src/trace_core/tui/design/css.py, tests/unit/test_tui.py, tests/unit/test_tui_design_system.py, changelog/nirjxr26/changelog.md.
+- Verification: ruff format --check and ruff check clean on 6 touched files; mypy clean on 4 source files; pytest tests/unit/test_tui.py tests/unit/test_tui_status.py tests/unit/test_tui_devices.py tests/updates/test_tui_updates.py -q: 90 passed; pytest tests/unit/test_tui_design_system.py tests/unit/test_audit_batch_guards.py -q: 25 passed.

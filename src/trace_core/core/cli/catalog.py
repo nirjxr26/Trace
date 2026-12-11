@@ -9,6 +9,7 @@ def _features() -> list[tuple[str, Any, Any]]:
     from trace_core.audit.shell_handler import AuditShellCommandHandler
     from trace_core.cases.commands import case_app
     from trace_core.cases.shell_handler import CaseShellCommandHandler
+    from trace_core.cli.export_commands import export_app
     from trace_core.core.cli.db_commands import db_app
     from trace_core.core.cli.uninstall_handler import UninstallShellCommandHandler
     from trace_core.devices.commands import device_app
@@ -24,6 +25,7 @@ def _features() -> list[tuple[str, Any, Any]]:
         ("db", db_app, None),
         ("update", update_app, UpdateShellCommandHandler()),
         ("mcp", mcp_app, None),
+        ("export", export_app, None),
         ("uninstall", None, UninstallShellCommandHandler()),
     ]
 

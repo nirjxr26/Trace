@@ -18,6 +18,10 @@ TOOL_AUDIT_DECRYPT: Final = "trace_audit_decrypt"
 TOOL_AUDIT_KEYS_INIT: Final = "trace_audit_keys_init"
 TOOL_AUDIT_KEYS_ROTATE: Final = "trace_audit_keys_rotate"
 TOOL_AUDIT_KEYS_LIST: Final = "trace_audit_keys_list"
+TOOL_EXPORT_CREATE: Final = "trace_export_create"
+TOOL_EXPORT_LIST: Final = "trace_export_list"
+TOOL_EXPORT_VERIFY: Final = "trace_export_verify"
+TOOL_EXPORT_DECRYPT: Final = "trace_export_decrypt"
 TOOL_DEVICE_LIST: Final = "trace_device_list"
 TOOL_DEVICE_OBSERVED: Final = "trace_device_observed"
 TOOL_DEVICE_HISTORY: Final = "trace_device_history"
@@ -52,6 +56,10 @@ _TOOL_REGISTRY: Final[dict[str, str]] = {
     TOOL_AUDIT_KEYS_INIT: OVERRIDE,
     TOOL_AUDIT_KEYS_ROTATE: OVERRIDE,
     TOOL_AUDIT_KEYS_LIST: READ,
+    TOOL_EXPORT_CREATE: OVERRIDE,
+    TOOL_EXPORT_LIST: READ,
+    TOOL_EXPORT_VERIFY: READ,
+    TOOL_EXPORT_DECRYPT: OVERRIDE,
     TOOL_DEVICE_LIST: READ,
     TOOL_DEVICE_OBSERVED: READ,
     TOOL_DEVICE_HISTORY: READ,

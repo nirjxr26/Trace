@@ -35,11 +35,16 @@ def register(server: MCPServer, ctx: ServerContext) -> None:
     from trace_core.mcp.tools.audit import _list as audit_list
     from trace_core.mcp.tools.cases import _get as case_get
     from trace_core.mcp.tools.devices import _history as device_history
+    from trace_core.mcp.tools.export import _list as export_list
     from trace_core.mcp.tools.system import _status as system_status
 
     @server.resource("trace://system/status", name="Trace status", mime_type="application/json")
     def status() -> str:
         return _resource(ctx, "trace://system/status", lambda: system_status(ctx))
+
+    @server.resource("trace://exports", name="Export bundles", mime_type="application/json")
+    def exports() -> str:
+        return _resource(ctx, "trace://exports", export_list)
 
     @server.resource("trace://cases/{number}", name="Case dossier", mime_type="application/json")
     def case(number: str) -> str:

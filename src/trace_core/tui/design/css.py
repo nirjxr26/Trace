@@ -8,6 +8,32 @@ MODAL_CSS_PREFIX = (
     f"$active-bg: {THEME_HEX['surface_active']};\n"
 )
 
+PALETTE_LIST_SELECTOR = "#palette-list"
+
+PALETTE_CSS = """
+    PaletteModal { align: center middle; }
+    #palette-box { width: 56; height: auto; max-height: 22; border: none; background: $surface-elevated; padding: 2 3; }
+    #palette-head { height: 1; margin-bottom: 1; }
+    #palette-esc { width: auto; color: $muted; text-align: right; }
+    #palette-input { width: 1fr; height: 1; border: none; background: $surface-elevated; padding: 0 0 0 1; }
+    #palette-input:focus { border: none; background: $surface-elevated; background-tint: transparent; }
+    #palette-list { height: auto; max-height: 12; margin-top: 1; scrollbar-size: 0 0; background: transparent; }
+    #palette-list > ListItem { height: 1; background: transparent; }
+    #palette-list > ListItem.group-head { background: transparent; margin-top: 1; }
+    #palette-list > ListItem.group-head:first-child { margin-top: 0; }
+    #palette-list > ListItem.-highlight,
+    #palette-list > ListItem:hover { background: $surface-active; color: $text; border-left: heavy $palette-bar; }
+    #palette-list > ListItem.-highlight Static,
+    #palette-list > ListItem:hover Static { color: $text; }
+    #palette-list > ListItem.-highlight .cmd-key,
+    #palette-list > ListItem:hover .cmd-key { color: $muted; }
+    .group-label { color: $accent; padding-left: 1; }
+    .category-label { color: $text; padding-left: 1; }
+    .cmd-columns { height: 1; padding: 0 1; }
+    .cmd-label { width: 1fr; }
+    .cmd-key { width: auto; min-width: 4; text-align: right; color: $muted; }
+    """
+
 APP_CSS = """
 Screen { background: $background; width: 100%; height: 100%; }
 ModalScreen { background: $background 60%; background-tint: transparent; }

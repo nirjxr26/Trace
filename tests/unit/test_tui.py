@@ -732,9 +732,37 @@ async def test_the_anchor_command_verifies_a_file_and_reports_the_verdict(
     assert notices[0][1].get("severity") != "error", notices
 
 
-async def test_audit_export_opens_a_three_way_chooser(session_manager: DatabaseSessionManager) -> None:
-    from textual.widgets import ListView
+async def _export_detail(pilot: Pilot, modal, needle: str) -> str:  # type: ignore[no-untyped-def]
+    from textual.widgets import Static
 
+    for _ in range(40):
+        await pilot.pause()
+        text = _text(modal.query_one("#export-detail", Static))
+        if needle in text:
+            return text
+    return _text(modal.query_one("#export-detail", Static))
+
+
+def _hub_rows(modal) -> list[tuple[str, str, bool]]:  # type: ignore[no-untyped-def]
+    from textual.widgets import ListItem, ListView, Static
+
+    rows: list[tuple[str, str, bool]] = []
+    for item in modal.query_one("#palette-list", ListView).children:
+        assert isinstance(item, ListItem)
+        rows.append(
+            (
+                _text(item.query_one(".cmd-label", Static)),
+                _text(item.query_one(".cmd-value", Static)),
+                item.disabled,
+            )
+        )
+    return rows
+
+
+async def test_audit_export_opens_the_palette_chooser(session_manager: DatabaseSessionManager) -> None:
+    from textual.widgets import Static
+
+    from trace_core.tui.forms import ExportHubModal
     from trace_core.tui.screens.audit import AuditView
 
     app = TraceApp(session_manager)
@@ -743,7 +771,188 @@ async def test_audit_export_opens_a_three_way_chooser(session_manager: DatabaseS
         await pilot.pause()
         app.query_one(AuditView).action_export()
         await pilot.pause()
-        assert len(app.screen.query_one("#export-list", ListView).children) == 3
+        modal = app.screen
+        assert isinstance(modal, ExportHubModal)
+        assert modal.query_one("#palette-box")
+        assert modal.query_one("#palette-head")
+        assert _text(modal.query_one("#palette-esc", Static)) == "esc"
+        rows = _hub_rows(modal)
+        assert [row[0] for row in rows] == ["Create bundle", "Open a sealed bundle", "Verify a bundle", "Last export"]
+        assert rows[-1][2], "last export is disabled until a receipt exists"
+
+
+async def test_export_drills_in_and_escape_goes_back(session_manager: DatabaseSessionManager) -> None:
+    from textual.widgets import ListView
+
+    from trace_core.tui.forms import ExportHubModal
+
+    app = TraceApp(session_manager)
+    results: list[str | None] = []
+    async with app.run_test(size=(120, 32)) as pilot:
+        modal = ExportHubModal()
+        app.push_screen(modal, results.append)
+        await pilot.pause()
+        view = modal.query_one("#palette-list", ListView)
+        view.index = 0
+        await pilot.press("enter")
+        await pilot.pause()
+        assert [row[0] for row in _hub_rows(modal)] == [
+            "Profile",
+            "Format",
+            "Encrypt",
+            "Gzip records",
+            "Include artifacts",
+            "Case filter",
+            "More filters",
+            "Create bundle",
+        ]
+        view.index = 0
+        await pilot.press("enter")
+        await pilot.pause()
+        assert [row[0] for row in _hub_rows(modal)] == [
+            "audit-full",
+            "audit-extract",
+            "case-dossier",
+            "device-export",
+            "imaging-export",
+        ]
+        await pilot.press("escape")
+        await pilot.pause()
+        assert _hub_rows(modal)[0][0] == "Profile"
+        await pilot.press("escape")
+        await pilot.pause()
+        assert _hub_rows(modal)[0][0] == "Create bundle"
+        assert _hub_rows(modal)[1][0] == "Open a sealed bundle"
+        await pilot.press("escape")
+        await pilot.pause()
+        assert results == [None]
+
+
+def test_export_legacy_format_is_only_offered_for_audit_full() -> None:
+    from trace_core.tui.forms import ExportHubModal
+
+    modal = ExportHubModal()
+    assert "legacy" in [row.key for row in modal._rows_for("format")]
+    modal._profile = "case-dossier"
+    assert "legacy" not in [row.key for row in modal._rows_for("format")]
+
+
+async def test_export_create_shows_the_service_receipt(
+    session_manager: DatabaseSessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pathlib import Path
+
+    from textual.widgets import ListView
+
+    from trace_core.bundles import service as bundle_service
+    from trace_core.bundles.receipt import BundleReceipt
+    from trace_core.bundles.service import ExportRequest
+    from trace_core.tui.forms import ExportHubModal
+
+    receipt = BundleReceipt(
+        path=Path("exports/audit-full.trcb"),
+        profile="audit-full",
+        format="bundle",
+        filters=None,
+        records={"audit_event": 3, "system": 1},
+        attachments=(),
+        first_seq=1,
+        last_seq=3,
+        tip_seq=3,
+        sha256="a" * 64,
+        key_id="key-7",
+        sealed=False,
+        kdf_iterations=None,
+        elapsed_seconds=0.25,
+    )
+    calls: list[tuple[DatabaseSessionManager, ExportRequest]] = []
+
+    def fake_export(manager: DatabaseSessionManager, request: ExportRequest) -> BundleReceipt:
+        calls.append((manager, request))
+        return receipt
+
+    monkeypatch.setattr(bundle_service, "export_bundle", fake_export)
+    app = TraceApp(session_manager)
+    async with app.run_test(size=(120, 32)) as pilot:
+        modal = ExportHubModal(session_manager=session_manager)
+        app.push_screen(modal)
+        await pilot.pause()
+        view = modal.query_one("#palette-list", ListView)
+        view.index = 0
+        await pilot.press("enter")
+        await pilot.pause()
+        view.index = 7
+        await pilot.press("enter")
+        text = await _export_detail(pilot, modal, "Elapsed")
+        assert calls == [(session_manager, ExportRequest())]
+        assert "audit-full.trcb" in text
+        assert "4 (audit_event 3, system 1)" in text
+        assert "key-7" in text
+        assert "0.25 s" in text
+
+
+async def test_export_verify_failure_is_rendered_in_detail(
+    session_manager: DatabaseSessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from textual.widgets import ListView
+
+    from trace_core.bundles import service as bundle_service
+    from trace_core.bundles.receipt import BundleVerdict
+    from trace_core.tui.forms import ExportHubModal
+
+    entries = [{"name": "ledger.trcb", "size": 100, "sealed": False, "modified": "2026-01-01T00:00:00Z"}]
+    monkeypatch.setattr(bundle_service, "list_bundles", lambda: entries)
+    monkeypatch.setattr(
+        bundle_service,
+        "verify_bundle",
+        lambda path, passphrase=None: BundleVerdict(
+            ok=False,
+            profile="audit-full",
+            subset=False,
+            records_checked=3,
+            first_problem="chain mismatch at seq 3",
+        ),
+    )
+    notices: list[tuple[str, dict]] = []
+
+    app = TraceApp(session_manager)
+    async with app.run_test(size=(120, 32)) as pilot:
+        monkeypatch.setattr(app, "notify", lambda message, **kwargs: notices.append((message, kwargs)))
+        modal = ExportHubModal()
+        app.push_screen(modal)
+        await pilot.pause()
+        view = modal.query_one("#palette-list", ListView)
+        view.index = 2
+        await pilot.press("enter")
+        await pilot.pause()
+        view.index = 0
+        await pilot.press("enter")
+        text = await _export_detail(pilot, modal, "First problem")
+        assert "Verification FAILED" in text
+        assert "chain mismatch at seq 3" in text
+        assert not [notice for notice in notices if notice[1].get("severity") == "error"]
+
+
+async def test_export_open_list_empty_state(
+    session_manager: DatabaseSessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from textual.widgets import ListView
+
+    from trace_core.bundles import service as bundle_service
+    from trace_core.tui.forms import ExportHubModal
+
+    monkeypatch.setattr(bundle_service, "list_bundles", lambda: [])
+    app = TraceApp(session_manager)
+    async with app.run_test(size=(120, 32)) as pilot:
+        modal = ExportHubModal()
+        app.push_screen(modal)
+        await pilot.pause()
+        view = modal.query_one("#palette-list", ListView)
+        view.index = 1
+        await pilot.press("enter")
+        await pilot.pause()
+        rows = _hub_rows(modal)
+        assert rows == [("No sealed bundles found", "", True)]
 
 
 def test_raw_modal_pretty_prints_json_and_keeps_other_text() -> None:
