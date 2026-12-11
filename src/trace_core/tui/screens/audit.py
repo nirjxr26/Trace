@@ -357,7 +357,6 @@ class AuditView(TablePane[AuditEventSummaryDto]):
 
         self.app.push_screen(
             ExportHubModal(
-                "Whole ledger — tab scope and search do not apply.",
                 last_result=self._last_export,
                 session_manager=self._manager,
                 on_receipt=self._remember_export,

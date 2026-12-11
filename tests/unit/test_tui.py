@@ -776,13 +776,14 @@ async def test_audit_export_opens_the_palette_chooser(session_manager: DatabaseS
         assert modal.query_one("#palette-box")
         assert modal.query_one("#palette-head")
         assert _text(modal.query_one("#palette-esc", Static)) == "esc"
+        assert not modal.query("#export-scope"), "the ledger scope line is gone"
         rows = _hub_rows(modal)
-        assert [row[0] for row in rows] == ["Create bundle", "Open a sealed bundle", "Verify a bundle", "Last export"]
-        assert rows[-1][2], "last export is disabled until a receipt exists"
+        assert [row[0] for row in rows] == ["Export bundle", "Decrypt sealed bundle", "Verify bundle"]
+        assert all(not row[2] for row in rows), "no dead last-export row"
 
 
 async def test_export_drills_in_and_escape_goes_back(session_manager: DatabaseSessionManager) -> None:
-    from textual.widgets import ListView
+    from textual.widgets import ListView, Static
 
     from trace_core.tui.forms import ExportHubModal
 
@@ -796,36 +797,146 @@ async def test_export_drills_in_and_escape_goes_back(session_manager: DatabaseSe
         view.index = 0
         await pilot.press("enter")
         await pilot.pause()
+        assert _text(modal.query_one("#export-title", Static)) == "Export › Export bundle"
         assert [row[0] for row in _hub_rows(modal)] == [
             "Profile",
             "Format",
             "Encrypt",
-            "Gzip records",
-            "Include artifacts",
-            "Case filter",
-            "More filters",
-            "Create bundle",
+            "Compress",
+            "Attached files",
+            "Case",
+            "Advanced filters",
+            "Export bundle",
         ]
         view.index = 0
         await pilot.press("enter")
         await pilot.pause()
         assert [row[0] for row in _hub_rows(modal)] == [
-            "audit-full",
-            "audit-extract",
-            "case-dossier",
-            "device-export",
-            "imaging-export",
+            "Audit ledger (full)",
+            "Audit extract",
+            "Case dossier",
+            "Device export",
+            "Imaging export",
         ]
         await pilot.press("escape")
         await pilot.pause()
         assert _hub_rows(modal)[0][0] == "Profile"
         await pilot.press("escape")
         await pilot.pause()
-        assert _hub_rows(modal)[0][0] == "Create bundle"
-        assert _hub_rows(modal)[1][0] == "Open a sealed bundle"
+        assert _hub_rows(modal)[0][0] == "Export bundle"
+        assert _hub_rows(modal)[1][0] == "Decrypt sealed bundle"
         await pilot.press("escape")
         await pilot.pause()
         assert results == [None]
+
+
+async def test_export_options_step_with_left_and_right(session_manager: DatabaseSessionManager) -> None:
+    from textual.widgets import ListView
+
+    from trace_core.tui.forms import ExportHubModal
+
+    app = TraceApp(session_manager)
+    async with app.run_test(size=(120, 32)) as pilot:
+        modal = ExportHubModal()
+        app.push_screen(modal)
+        await pilot.pause()
+        view = modal.query_one("#palette-list", ListView)
+        view.index = 0
+        await pilot.press("enter")
+        await pilot.pause()
+        view.index = 3
+        gzip_item = view.children[3]
+        await pilot.press("right")
+        await pilot.pause()
+        assert view.children[3] is gzip_item, "the row is updated in place, not rebuilt"
+        assert _hub_rows(modal)[3][1] == "◀ yes ▶"
+        await pilot.press("left")
+        await pilot.pause()
+        assert _hub_rows(modal)[3][1] == "◀ no ▶"
+        view.index = 1
+        await pilot.press("right")
+        await pilot.pause()
+        assert _hub_rows(modal)[1][1] == "◀ JSON Lines (.jsonl) ▶"
+        assert "Compress" not in [row[0] for row in _hub_rows(modal)], "bundle-only rows are hidden"
+        await pilot.press("left")
+        await pilot.pause()
+        assert _hub_rows(modal)[1][1] == "◀ Signed bundle (.trcb) ▶"
+        assert "Compress" in [row[0] for row in _hub_rows(modal)]
+
+
+def test_export_root_shows_last_result_only_when_present() -> None:
+    from rich.text import Text
+
+    from trace_core.tui.forms import ExportHubModal
+
+    assert [row.label for row in ExportHubModal()._rows_for("root")] == [
+        "Export bundle",
+        "Decrypt sealed bundle",
+        "Verify bundle",
+    ]
+    assert ExportHubModal(last_result=Text("receipt"))._rows_for("root")[-1].label == "Last result"
+
+
+async def test_export_filters_group_expert_fields(session_manager: DatabaseSessionManager) -> None:
+    from textual.widgets import ListView
+
+    from trace_core.tui.forms import ExportHubModal
+
+    app = TraceApp(session_manager)
+    async with app.run_test(size=(120, 32)) as pilot:
+        modal = ExportHubModal()
+        app.push_screen(modal)
+        await pilot.pause()
+        view = modal.query_one("#palette-list", ListView)
+        view.index = 0
+        await pilot.press("enter")
+        await pilot.pause()
+        view.index = 6
+        await pilot.press("enter")
+        await pilot.pause()
+        rows = _hub_rows(modal)
+        assert [row[0] for row in rows] == [
+            "Action",
+            "Actor",
+            "Since (ISO 8601)",
+            "Until (ISO 8601)",
+            "Expert range",
+            "Clear all filters",
+        ]
+        assert rows[-1][2], "clear is disabled with no filters"
+        view.index = 4
+        await pilot.press("enter")
+        await pilot.pause()
+        assert [row[0] for row in _hub_rows(modal)] == ["Device serial", "From seq", "To seq"]
+
+
+async def test_passphrase_modal_inline_error_and_reveal(session_manager: DatabaseSessionManager) -> None:
+    from textual.widgets import Checkbox, Input, Static
+
+    from trace_core.tui.forms import TextInputModal
+
+    app = TraceApp(session_manager)
+    async with app.run_test(size=(120, 32)) as pilot:
+        modal = TextInputModal("Set passphrase", required=True, password=True, confirm=True)
+        app.push_screen(modal)
+        await pilot.pause()
+        first = modal.query_one("#text-input", Input)
+        assert first.password
+        assert [row.size.height for row in modal.query(".text-input-row")] == [1, 1]
+        assert first.size.height == 1
+        await pilot.press("enter")
+        await pilot.pause()
+        assert _text(modal.query_one("#text-error", Static)) == "A value is required."
+        first.value = "secret"
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.press("enter")
+        await pilot.pause()
+        assert _text(modal.query_one("#text-error", Static)) == "Passphrases do not match."
+        modal.query_one("#reveal", Checkbox).value = True
+        await pilot.pause()
+        assert not first.password
+        assert not modal.query_one("#text-confirm", Input).password
 
 
 def test_export_legacy_format_is_only_offered_for_audit_full() -> None:
@@ -888,7 +999,12 @@ async def test_export_create_shows_the_service_receipt(
         assert "audit-full.trcb" in text
         assert "4 (audit_event 3, system 1)" in text
         assert "key-7" in text
+        assert "a" * 64 in text, "the full hash is shown"
         assert "0.25 s" in text
+        copied: list[str] = []
+        monkeypatch.setattr(app, "copy_to_clipboard", copied.append)
+        await pilot.press("c")
+        assert copied == [str(receipt.path)]
 
 
 async def test_export_verify_failure_is_rendered_in_detail(
@@ -927,9 +1043,10 @@ async def test_export_verify_failure_is_rendered_in_detail(
         await pilot.pause()
         view.index = 0
         await pilot.press("enter")
-        text = await _export_detail(pilot, modal, "First problem")
-        assert "Verification FAILED" in text
+        text = await _export_detail(pilot, modal, "Problem")
+        assert "✗ Verification failed" in text
         assert "chain mismatch at seq 3" in text
+        assert "Signing key" not in text, "empty technical rows are hidden"
         assert not [notice for notice in notices if notice[1].get("severity") == "error"]
 
 
@@ -952,7 +1069,7 @@ async def test_export_open_list_empty_state(
         await pilot.press("enter")
         await pilot.pause()
         rows = _hub_rows(modal)
-        assert rows == [("No sealed bundles found", "", True)]
+        assert rows == [("No sealed bundles. Create one with Export bundle.", "", True)]
 
 
 def test_raw_modal_pretty_prints_json_and_keeps_other_text() -> None:

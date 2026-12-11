@@ -17,7 +17,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.events import Key
 from textual.screen import ModalScreen
-from textual.widgets import Button, Input, Label, ListItem, ListView, Static
+from textual.widgets import Button, Checkbox, Input, Label, ListItem, ListView, Static
 
 from trace_core.core.ui.renderers import sanitize_terminal
 from trace_core.tui.design.css import MODAL_CSS_PREFIX, PALETTE_CSS, PALETTE_LIST_SELECTOR
@@ -196,12 +196,15 @@ class TextInputModal(_BaseModal):
     #text-box Label { height: 1; color: $text; text-style: bold; }
     .text-input-row { height: 1; align: center middle; margin-top: 1; }
     .input-caret { width: 2; color: $accent; }
-    #text-box Input { border: none; background: transparent; padding: 0 1; }
+    .text-note { height: 1; color: $muted; }
+    #text-box Input { height: 1; border: none; background: transparent; padding: 0 1; }
     #text-box Input:focus { border: none; background: transparent; background-tint: transparent; }
     #text-box Input.second { margin-top: 1; }
     .text-buttons { height: 3; align: center middle; margin-top: 1; }
     #text-box Button { width: 18; min-width: 18; }
     #text-box .modal-button { margin: 0 1; }
+    #reveal { height: 1; margin-top: 1; }
+    #text-error { height: 1; color: $error; }
     """
     )
 
@@ -212,6 +215,7 @@ class TextInputModal(_BaseModal):
         required: bool = False,
         password: bool = False,
         confirm: bool = False,
+        note: str = "",
     ) -> None:
         super().__init__()
         self._title = title if not required else f"{title}*"
@@ -219,10 +223,13 @@ class TextInputModal(_BaseModal):
         self._required = required
         self._password = password
         self._confirm = confirm
+        self._note = note
 
     def compose(self) -> ComposeResult:
         with ModalFrame(widget_id="text-box"):
             yield Label(self._title)
+            if self._note:
+                yield Static(self._note, classes="text-note")
             with Horizontal(classes="text-input-row"):
                 yield Static(SELECT_PREFIX, classes="input-caret")
                 yield Input(
@@ -235,11 +242,14 @@ class TextInputModal(_BaseModal):
                 with Horizontal(classes="text-input-row"):
                     yield Static(SELECT_PREFIX, classes="input-caret")
                     yield Input(
-                        placeholder="Repeat passphrase",
+                        placeholder="Confirm passphrase",
                         id="text-confirm",
                         password=True,
                         classes="second modal-input",
                     )
+            if self._password:
+                yield Checkbox("Show passphrase", id="reveal")
+            yield Static("", id="text-error")
             with Horizontal(classes="text-buttons"):
                 yield FlatButton("Ok", id="ok", classes="modal-button")
                 yield FlatButton("Cancel", id="cancel", classes="modal-button")
@@ -250,9 +260,27 @@ class TextInputModal(_BaseModal):
     @on(Input.Submitted, "#text-input")
     def _advance(self) -> None:
         if self._confirm:
+            if self._required and not self.query_one("#text-input", Input).value:
+                self._show_error("A value is required.")
+                return
             self.query_one("#text-confirm", Input).focus()
             return
         self._ok()
+
+    def _show_error(self, message: str, focus: str = "#text-input") -> None:
+        self.query_one("#text-error", Static).update(message)
+        self.query_one(focus, Input).focus()
+
+    @on(Checkbox.Changed, "#reveal")
+    def _toggle_reveal(self, event: Checkbox.Changed) -> None:
+        hidden = not event.value
+        self.query_one("#text-input", Input).password = hidden
+        if self._confirm:
+            self.query_one("#text-confirm", Input).password = hidden
+
+    @on(Input.Changed)
+    def _clear_error(self) -> None:
+        self.query_one("#text-error", Static).update("")
 
     @on(Button.Pressed, "#ok")
     @on(Input.Submitted, "#text-confirm")
@@ -261,14 +289,14 @@ class TextInputModal(_BaseModal):
         if not self._password:
             value = value.strip()
         if self._required and not value:
-            self.app.notify("A value is required.", severity="warning")
+            self._show_error("A value is required.")
             return
         if self._confirm:
             repeated = self.query_one("#text-confirm", Input).value
             if not self._password:
                 repeated = repeated.strip()
             if value != repeated:
-                self.app.notify("Passphrases do not match.", severity="warning")
+                self._show_error("Passphrases do not match.", "#text-confirm")
                 return
         self.dismiss(value or None)
 
@@ -303,30 +331,42 @@ def _records_label(records: dict[str, int]) -> str:
 
 def _receipt_text(receipt: "BundleReceipt") -> Text:
     body = Text()
-    kv_row(body, "Path", str(receipt.path), LABEL_SM)
+    kv_row(body, "Output", str(receipt.path), LABEL_SM)
+    kv_row(body, "Records", _records_label(receipt.records), LABEL_SM)
+    kv_row(body, "Sealed", "yes" if receipt.sealed else "no", LABEL_SM)
+    if receipt.first_seq is not None or receipt.last_seq is not None:
+        first = "?" if receipt.first_seq is None else str(receipt.first_seq)
+        last = "?" if receipt.last_seq is None else str(receipt.last_seq)
+        kv_row(body, "Sequence", f"{first}–{last}", LABEL_SM)
+    body.append("\n")
     kv_row(body, "Profile", receipt.profile, LABEL_SM)
     kv_row(body, "Format", receipt.format, LABEL_SM)
-    kv_row(body, "Records", _records_label(receipt.records), LABEL_SM)
-    kv_row(body, "First seq", "" if receipt.first_seq is None else str(receipt.first_seq), LABEL_SM)
-    kv_row(body, "Last seq", "" if receipt.last_seq is None else str(receipt.last_seq), LABEL_SM)
-    kv_row(body, "SHA-256", receipt.sha256[:12], LABEL_SM)
-    kv_row(body, "Sealed", "yes" if receipt.sealed else "no", LABEL_SM)
-    kv_row(body, "Key id", receipt.key_id, LABEL_SM)
+    kv_row(body, "Hash", receipt.sha256, LABEL_SM)
+    if receipt.key_id:
+        kv_row(body, "Key id", receipt.key_id, LABEL_SM)
+    if receipt.kdf_iterations:
+        kv_row(body, "KDF rounds", f"{receipt.kdf_iterations:,}", LABEL_SM)
     kv_row(body, "Elapsed", f"{receipt.elapsed_seconds:.2f} s", LABEL_SM)
     return body
 
 
 def _verdict_text(verdict: "BundleVerdict") -> Text:
     body = Text()
-    body.append(
-        "Verification passed\n" if verdict.ok else "Verification FAILED\n", style=DOT_OK if verdict.ok else DOT_BAD
-    )
-    kv_row(body, "Ok", "yes" if verdict.ok else "no", LABEL_SM)
-    kv_row(body, "Profile", verdict.profile or "", LABEL_SM)
-    kv_row(body, "Subset", "yes" if verdict.subset else "no", LABEL_SM)
+    if verdict.ok:
+        body.append("✓ Bundle intact\n", style=DOT_OK)
+        body.append("All integrity checks passed.\n")
+    else:
+        body.append("✗ Verification failed\n", style=DOT_BAD)
+        body.append("The bundle did not pass verification.\n")
     kv_row(body, "Records", str(verdict.records_checked), LABEL_SM)
-    kv_row(body, "First problem", verdict.first_problem or "", LABEL_SM)
-    kv_row(body, "Key problem", verdict.key_problem or "", LABEL_SM)
+    if verdict.profile:
+        kv_row(body, "Profile", verdict.profile, LABEL_SM)
+    if verdict.subset:
+        kv_row(body, "Bundle", "Partial", LABEL_SM)
+    if verdict.first_problem:
+        kv_row(body, "Problem", verdict.first_problem, LABEL_SM)
+    if verdict.key_problem:
+        kv_row(body, "Signing key", verdict.key_problem, LABEL_SM)
     return body
 
 
@@ -339,9 +379,10 @@ class ExportHubModal(_BaseModal):
     ExportHubModal { align: center middle; }
     ExportHubModal #palette-box { width: 72; }
     #export-title { width: 1fr; color: $accent; padding-left: 1; }
-    #export-scope { color: $muted; }
-    #export-detail { height: auto; max-height: 16; color: $muted; padding-left: 1; display: none; }
-    ExportHubModal .cmd-value { width: auto; max-width: 40; text-align: right; color: $muted; }
+    #export-subtitle { height: 1; color: $muted; padding-left: 1; }
+    #export-detail-scroll { height: auto; max-height: 16; padding-left: 1; display: none; }
+    #export-detail { color: $muted; }
+    ExportHubModal .cmd-value { width: 1fr; text-align: right; color: $muted; }
     """
     )
 
@@ -349,43 +390,66 @@ class ExportHubModal(_BaseModal):
         Binding("escape", "back_or_cancel", "Back"),
         Binding("down", "list_down", "Next", priority=True),
         Binding("up", "list_up", "Prev", priority=True),
+        Binding("left", "option_left", "Change", priority=True),
+        Binding("right", "option_right", "Change", priority=True),
+        Binding("c", "copy_detail", "Copy", show=False),
     ]
 
     FORMATS = ("bundle", "jsonl", "json", "csv", "html")
+    PROFILE_LABELS = {
+        "audit-full": "Audit ledger (full)",
+        "audit-extract": "Audit extract",
+        "case-dossier": "Case dossier",
+        "device-export": "Device export",
+        "imaging-export": "Imaging export",
+    }
+    PROFILE_NOTES = {
+        "audit-full": "all audit records",
+        "audit-extract": "filtered audit records",
+        "case-dossier": "one case",
+        "device-export": "device records",
+        "imaging-export": "images and manifests",
+    }
+    FORMAT_LABELS = {
+        "bundle": "Signed bundle (.trcb)",
+        "legacy": "Legacy JSONL",
+        "jsonl": "JSON Lines (.jsonl)",
+        "json": "JSON (.json)",
+        "csv": "CSV (.csv)",
+        "html": "HTML (.html)",
+    }
     FORMAT_NOTES = {
-        "bundle": "container",
-        "legacy": "jsonl (audit-full)",
-        "jsonl": "json lines",
-        "json": "json array",
-        "csv": "table",
-        "html": "report",
+        "bundle": "recommended",
+        "legacy": "audit-full only",
+        "jsonl": "one record per line",
+        "json": "one array",
+        "csv": "spreadsheet",
+        "html": "readable report",
     }
     TITLES = {
         "root": "Export",
-        "create": "Create bundle",
+        "create": "Export bundle",
         "profile": "Profile",
         "format": "Format",
-        "encrypt": "Encrypt",
-        "filters": "Filters",
-        "open": "Open a sealed bundle",
-        "verify": "Verify a bundle",
+        "filters": "Advanced filters",
+        "filters-expert": "Expert range",
+        "open": "Decrypt sealed bundle",
+        "verify": "Verify bundle",
     }
 
     def __init__(
         self,
-        scope: str = "",
         last_result: str | Text | None = None,
         session_manager: "DatabaseSessionManager | None" = None,
         on_receipt: Callable[[Text], None] | None = None,
     ) -> None:
         super().__init__()
-        self._scope = scope
         self._last_result = last_result
         self._manager = session_manager
         self._on_receipt = on_receipt
         self._stack: list[str] = ["root"]
         self._rows: list[_HubRow] = []
-        self._files: list[tuple[str, Path, bool, int]] = []
+        self._files: list[tuple[str, Path, bool, int, str]] = []
         self._profile = "audit-full"
         self._format = "bundle"
         self._encrypt = False
@@ -395,6 +459,9 @@ class ExportHubModal(_BaseModal):
         self._include_artifacts = False
         self._filters: dict[str, str] = {}
         self._detail_open = False
+        self._detail_copy = ""
+        self._remembered: dict[str, int] = {}
+        self._working = False
         self._job = 0
 
     @property
@@ -406,20 +473,70 @@ class ExportHubModal(_BaseModal):
             with Horizontal(id="palette-head"):
                 yield Static("Export", id="export-title")
                 yield Static("esc", id="palette-esc")
-            if self._scope:
-                yield Static(self._scope, id="export-scope")
+            yield Static("", id="export-subtitle")
             yield ListView(id="palette-list")
-            yield Static("", id="export-detail")
+            with VerticalScroll(id="export-detail-scroll"):
+                yield Static("", id="export-detail")
 
     def on_mount(self) -> None:
         self._render_current()
 
+    def _option(self, value: str) -> str:
+        return f"◀ {value} ▶"
+
+    def _formats(self) -> list[str]:
+        formats = list(self.FORMATS)
+        if self._profile == "audit-full":
+            formats.append("legacy")
+        return formats
+
+    def _update_row(self, key: str, *, value: str, disabled: bool | None = None) -> None:
+        index = next((i for i, row in enumerate(self._rows) if row.key == key), None)
+        if index is None:
+            return
+        row = self._rows[index]
+        updated = _HubRow(row.key, row.label, value, row.disabled if disabled is None else disabled)
+        self._rows[index] = updated
+        item = self.query_one(PALETTE_LIST_SELECTOR, ListView).children[index]
+        item.query_one(".cmd-value", Static).update(updated.value)
+        item.disabled = updated.disabled
+
+    def _profile_label(self, name: str) -> str:
+        return self.PROFILE_LABELS.get(name, name)
+
+    def _format_label(self, name: str) -> str:
+        return self.FORMAT_LABELS.get(name, name)
+
+    def _title(self) -> str:
+        return " › ".join(self.TITLES[level] for level in self._stack)
+
+    def _subtitle(self) -> str:
+        if self._level in ("open", "verify"):
+            return f"{self._exports_root()} · {len(self._files)} listed"
+        if self._level == "root":
+            return "Choose an action"
+        if self._level == "create":
+            return "Configure, then start"
+        if self._level == "filters":
+            return "Common filters"
+        if self._level == "filters-expert":
+            return "Technical range filters"
+        return ""
+
+    def _remember_index(self) -> None:
+        view = self.query_one(PALETTE_LIST_SELECTOR, ListView)
+        if view.index is not None:
+            self._remembered[self._level] = view.index
+
     def _summary(self) -> str:
-        parts = [self._profile, self._format, "encrypted" if self._encrypt else "plain"]
-        if self._gzip:
-            parts.append("gzip")
-        if self._include_artifacts:
-            parts.append("artifacts")
+        parts = [self._profile_label(self._profile), self._format_label(self._format)]
+        if self._format == "bundle":
+            if self._encrypt:
+                parts.append("encrypted")
+            if self._gzip:
+                parts.append("compressed")
+            if self._include_artifacts:
+                parts.append("attachments")
         if self._case:
             parts.append(self._case)
         if self._filters:
@@ -427,57 +544,65 @@ class ExportHubModal(_BaseModal):
         return " · ".join(parts)
 
     def _filters_summary(self) -> str:
-        if not self._filters:
-            return "none"
-        return ", ".join(f"{key}={value}" for key, value in self._filters.items())
+        return f"{len(self._filters)} active" if self._filters else "None"
 
     def _rows_for(self, level: str) -> list[_HubRow]:
         if level == "root":
-            return [
-                _HubRow("create", "Create bundle", "profile · format · filter"),
-                _HubRow("open", "Open a sealed bundle", "decrypt"),
-                _HubRow("verify", "Verify a bundle", "check"),
-                _HubRow(
-                    "last",
-                    "Last export",
-                    "receipt" if self._last_result is not None else "none",
-                    disabled=self._last_result is None,
-                ),
+            rows = [
+                _HubRow("create", "Export bundle", "create a signed export"),
+                _HubRow("open", "Decrypt sealed bundle", "unlock a sealed export"),
+                _HubRow("verify", "Verify bundle", "check for tampering"),
             ]
+            if self._last_result is not None:
+                rows.append(_HubRow("last", "Last result", "receipt"))
+            return rows
         if level == "create":
-            container = self._format == "bundle"
-            return [
-                _HubRow("profile", "Profile", self._profile),
-                _HubRow("format", "Format", self._format),
-                _HubRow("encrypt", "Encrypt", "yes" if self._encrypt else "no", disabled=not container),
-                _HubRow("gzip", "Gzip records", "yes" if self._gzip else "no", disabled=not container),
-                _HubRow(
-                    "artifacts",
-                    "Include artifacts",
-                    "yes" if self._include_artifacts else "no",
-                    disabled=not container,
-                ),
-                _HubRow("case", "Case filter", self._case or "all cases"),
-                _HubRow("filters", "More filters", self._filters_summary()),
-                _HubRow("create", "Create bundle", self._summary()),
+            rows = [
+                _HubRow("profile", "Profile", self._profile_label(self._profile)),
+                _HubRow("format", "Format", self._option(self._format_label(self._format))),
             ]
+            if self._format == "bundle":
+                rows.extend(
+                    [
+                        _HubRow("encrypt", "Encrypt", self._option("yes" if self._encrypt else "no")),
+                        _HubRow("gzip", "Compress", self._option("yes" if self._gzip else "no")),
+                        _HubRow(
+                            "artifacts", "Attached files", self._option("yes" if self._include_artifacts else "no")
+                        ),
+                    ]
+                )
+            rows.extend(
+                [
+                    _HubRow("case", "Case", self._case or "All cases"),
+                    _HubRow("filters", "Advanced filters", self._filters_summary()),
+                    _HubRow("create", "Export bundle", self._summary()),
+                ]
+            )
+            return rows
         if level == "profile":
             from trace_core.bundles.profiles import PROFILES
 
-            return [_HubRow(name, name, "subset" if profile.subset else "full") for name, profile in PROFILES.items()]
+            return [_HubRow(name, self._profile_label(name), self.PROFILE_NOTES.get(name, "")) for name in PROFILES]
         if level == "format":
-            formats = list(self.FORMATS)
-            if self._profile == "audit-full":
-                formats.append("legacy")
-            return [_HubRow(name, name, self.FORMAT_NOTES[name]) for name in formats]
-        if level == "encrypt":
-            return [_HubRow("no", "No", "plain bundle"), _HubRow("yes", "Yes", "passphrase")]
+            return [_HubRow(name, self._format_label(name), self.FORMAT_NOTES[name]) for name in self._formats()]
         if level == "filters":
-            return [_HubRow(key, label, self._filters.get(key, "any")) for key, label in _FILTER_FIELDS]
+            expert = {"device_serial", "from_seq", "to_seq"}
+            rows = [
+                _HubRow(key, label, self._filters.get(key, "Any")) for key, label in _FILTER_FIELDS if key not in expert
+            ]
+            active = sum(1 for key in expert if key in self._filters)
+            rows.append(_HubRow("expert", "Expert range", f"{active} active" if active else "Any"))
+            rows.append(_HubRow("clear", "Clear all filters", "", disabled=not self._filters))
+            return rows
+        if level == "filters-expert":
+            expert = {"device_serial", "from_seq", "to_seq"}
+            return [
+                _HubRow(key, label, self._filters.get(key, "Any")) for key, label in _FILTER_FIELDS if key in expert
+            ]
         if level == "open":
-            return self._file_rows(sealed_only=True, empty="No sealed bundles found")
+            return self._file_rows(sealed_only=True, empty="No sealed bundles. Create one with Export bundle.")
         if level == "verify":
-            return self._file_rows(sealed_only=False, empty="No bundles found")
+            return self._file_rows(sealed_only=False, empty="No bundles. Create one first.")
         return []
 
     def _exports_root(self) -> Path:
@@ -498,27 +623,35 @@ class ExportHubModal(_BaseModal):
             self.app.notify(f"Bundle list unavailable: {sanitize_terminal(str(exc))}", severity="error")
             entries = []
         self._files = []
-        for entry in entries:
+        ordered = sorted(entries, key=lambda entry: str(entry.get("modified") or ""), reverse=True)
+        for entry in ordered:
             sealed = bool(entry.get("sealed"))
             if sealed_only and not sealed:
                 continue
             name = str(entry.get("name") or "")
             size = int(entry.get("size") or 0)
-            self._files.append((name, self._resolve(name), sealed, size))
+            modified = str(entry.get("modified") or "")[:10]
+            self._files.append((name, self._resolve(name), sealed, size, modified))
         if not self._files:
             return [_HubRow("empty", empty, "", disabled=True)]
         return [
-            _HubRow(f"file-{index}", name, f"{'sealed' if sealed else 'plain'} · {_format_bytes(size)}")
-            for index, (name, _path, sealed, size) in enumerate(self._files)
+            _HubRow(
+                f"file-{index}",
+                name,
+                " · ".join(part for part in ("sealed" if sealed else "plain", _format_bytes(size), modified) if part),
+            )
+            for index, (name, _path, sealed, size, modified) in enumerate(self._files)
         ]
 
     def _render_current(self) -> None:
         level = self._level
         self._detail_open = False
-        self.query_one("#export-detail", Static).display = False
-        self.query_one("#export-title", Static).update(self.TITLES[level])
+        self._detail_copy = ""
+        self.query_one("#export-detail-scroll").display = False
+        self.query_one("#export-title", Static).update(self._title())
         rows = self._rows_for(level)
         self._rows = rows
+        self.query_one("#export-subtitle", Static).update(self._subtitle())
         view = self.query_one(PALETTE_LIST_SELECTOR, ListView)
         view.display = True
         view.clear()
@@ -533,36 +666,48 @@ class ExportHubModal(_BaseModal):
                     disabled=row.disabled,
                 )
             )
-        view.index = next((index for index, row in enumerate(rows) if not row.disabled), None)
+        remembered = self._remembered.get(level)
+        if remembered is not None and remembered < len(rows) and not rows[remembered].disabled:
+            view.index = remembered
+        else:
+            view.index = next((index for index, row in enumerate(rows) if not row.disabled), None)
         view.focus()
 
     def _push(self, level: str) -> None:
+        self._remember_index()
         self._stack.append(level)
         self._render_current()
 
     def _pop(self) -> None:
+        self._remember_index()
         if len(self._stack) > 1:
             self._stack.pop()
         self._render_current()
 
-    def _show_detail(self, title: str, body: str | Text) -> None:
+    def _show_detail(self, title: str, body: str | Text, copy: str = "") -> None:
         self._detail_open = True
+        self._detail_copy = copy
+        self.query_one("#export-subtitle", Static).update("")
         self.query_one("#export-title", Static).update(title)
         self.query_one(PALETTE_LIST_SELECTOR, ListView).display = False
         target = self.query_one("#export-detail", Static)
         target.update(body)
-        target.display = True
+        self.query_one("#export-detail-scroll").display = True
 
     def _hide_detail(self) -> None:
         self._detail_open = False
-        self.query_one("#export-detail", Static).display = False
-        self.query_one("#export-title", Static).update(self.TITLES[self._level])
+        self._detail_copy = ""
+        self.query_one("#export-detail-scroll").display = False
+        self.query_one("#export-title", Static).update(self._title())
+        self.query_one("#export-subtitle", Static).update(self._subtitle())
         view = self.query_one(PALETTE_LIST_SELECTOR, ListView)
         view.display = True
         view.focus()
 
     @on(ListView.Selected, PALETTE_LIST_SELECTOR)
     def _selected(self, event: ListView.Selected) -> None:
+        if self._working:
+            return
         index = event.list_view.index
         if index is None or not 0 <= index < len(self._rows):
             return
@@ -581,21 +726,28 @@ class ExportHubModal(_BaseModal):
         elif level == "format":
             self._format = key
             if key != "bundle":
+                dropped = self._encrypt or self._gzip or self._include_artifacts
                 self._encrypt = False
                 self._passphrase = None
                 self._gzip = False
                 self._include_artifacts = False
+                if dropped:
+                    self.app.notify("Bundle options cleared for this format.", severity="information")
             self._pop()
-        elif level == "encrypt":
-            self._encrypt_chosen(key)
-        elif level == "filters":
-            self._ask_filter(key)
+        elif level in ("filters", "filters-expert"):
+            if key == "expert":
+                self._push("filters-expert")
+            elif key == "clear":
+                self._filters.clear()
+                self._render_current()
+            else:
+                self._ask_filter(key)
         else:
             self._file_chosen(level, key)
 
     def _root_chosen(self, key: str) -> None:
         if key == "last" and self._last_result is not None:
-            self._show_detail("Last export", self._last_result)
+            self._show_detail("Last result", self._last_result)
         elif key in ("create", "open", "verify"):
             self._push(key)
 
@@ -604,12 +756,16 @@ class ExportHubModal(_BaseModal):
             self._begin_export()
         elif key == "case":
             self._ask_case()
+        elif key == "encrypt":
+            self._set_encrypt(not self._encrypt)
         elif key == "gzip":
             self._gzip = not self._gzip
-            self._render_current()
+            self._update_row("gzip", value=self._option("yes" if self._gzip else "no"))
+            self._refresh_summary()
         elif key == "artifacts":
             self._include_artifacts = not self._include_artifacts
-            self._render_current()
+            self._update_row("artifacts", value=self._option("yes" if self._include_artifacts else "no"))
+            self._refresh_summary()
         else:
             self._push(key)
 
@@ -619,16 +775,33 @@ class ExportHubModal(_BaseModal):
             self._format = "bundle"
         self._pop()
 
-    def _encrypt_chosen(self, key: str) -> None:
-        if key == "no":
-            self._encrypt = False
-            self._passphrase = None
-            self._pop()
-            return
+    def _ask_passphrase(self) -> None:
         self.app.push_screen(
-            TextInputModal("Passphrase", "not stored, never logged", required=True, password=True, confirm=True),
+            TextInputModal(
+                "Set passphrase",
+                "Enter passphrase",
+                required=True,
+                password=True,
+                confirm=True,
+                note="Used to encrypt this bundle. It is not stored.",
+            ),
             self._encrypt_with,
         )
+
+    def _set_encrypt(self, enabled: bool) -> None:
+        if enabled:
+            self._ask_passphrase()
+            return
+        had = self._encrypt
+        self._encrypt = False
+        self._passphrase = None
+        self._update_row("encrypt", value=self._option("no"))
+        self._refresh_summary()
+        if had:
+            self.app.notify("Encryption off. Passphrase cleared.", severity="information")
+
+    def _refresh_summary(self) -> None:
+        self._update_row("create", value=self._summary())
 
     def _file_chosen(self, level: str, key: str) -> None:
         if not key.startswith("file-"):
@@ -638,14 +811,27 @@ class ExportHubModal(_BaseModal):
             return
         path = self._files[index][1]
         sealed = self._files[index][2]
+        name = self._files[index][0]
         if level == "open":
             self.app.push_screen(
-                TextInputModal("Passphrase", "exact passphrase used when sealing", required=True, password=True),
+                TextInputModal(
+                    f"Passphrase for {name}",
+                    "Enter passphrase",
+                    required=True,
+                    password=True,
+                    note="Use the passphrase this bundle was sealed with.",
+                ),
                 lambda value: self._decrypt(path, value) if value else None,
             )
         elif sealed:
             self.app.push_screen(
-                TextInputModal("Passphrase", "exact passphrase used when sealing", required=True, password=True),
+                TextInputModal(
+                    f"Passphrase for {name}",
+                    "Enter passphrase",
+                    required=True,
+                    password=True,
+                    note="Use the passphrase this bundle was sealed with.",
+                ),
                 lambda value: self._begin_verify(path, value) if value else None,
             )
         else:
@@ -653,18 +839,30 @@ class ExportHubModal(_BaseModal):
 
     def _ask_case(self) -> None:
         self.app.push_screen(
-            TextInputModal("Case filter (blank clears)", self._case or "all cases"),
+            TextInputModal("Case (blank clears)", self._case or "All cases"),
             self._case_filtered,
         )
 
     def _case_filtered(self, value: str | None) -> None:
         self._case = value or None
+        self._remember_index()
         self._render_current()
+
+    FILTER_EXAMPLES = {
+        "action": "case.created",
+        "actor": "examiner@example.com",
+        "device_serial": "SN123456",
+        "since": "2026-01-31T00:00:00+00:00",
+        "until": "2026-02-01T00:00:00+00:00",
+        "from_seq": "1",
+        "to_seq": "100",
+    }
 
     def _ask_filter(self, key: str) -> None:
         label = dict(_FILTER_FIELDS)[key]
+        placeholder = self._filters.get(key) or self.FILTER_EXAMPLES.get(key, "Any")
         self.app.push_screen(
-            TextInputModal(f"{label} filter (blank clears)", self._filters.get(key, "")),
+            TextInputModal(f"{label} (blank clears)", placeholder),
             lambda value: self._filter_set(key, value),
         )
 
@@ -689,6 +887,7 @@ class ExportHubModal(_BaseModal):
             self._filters[key] = value
         else:
             self._filters.pop(key, None)
+        self._remember_index()
         self._render_current()
 
     def _query(self) -> "BundleQuery | None":
@@ -721,15 +920,40 @@ class ExportHubModal(_BaseModal):
             return
         self._encrypt = True
         self._passphrase = value
-        self._pop()
+        self._update_row("encrypt", value=self._option("yes"))
+        self._refresh_summary()
+
+    def _cycle_format(self, step: int) -> None:
+        was_container = self._format == "bundle"
+        formats = self._formats()
+        current = self._format if self._format in formats else formats[0]
+        self._format = formats[(formats.index(current) + step) % len(formats)]
+        container = self._format == "bundle"
+        if not container:
+            dropped = self._encrypt or self._gzip or self._include_artifacts
+            self._encrypt = False
+            self._passphrase = None
+            self._gzip = False
+            self._include_artifacts = False
+            if dropped:
+                self.app.notify("Bundle options cleared for this format.", severity="information")
+        if container != was_container:
+            self._remember_index()
+            self._render_current()
+            return
+        self._update_row("format", value=self._option(self._format_label(self._format)))
+        self._refresh_summary()
 
     def _begin_job(self, title: str) -> int:
         self._job += 1
-        self._show_detail(title, "Working…")
+        self._working = True
+        self.query_one("#export-subtitle", Static).update(f"Working… {title}")
         return self._job
 
     def _begin_export(self) -> None:
-        job = self._begin_job("Export receipt")
+        if self._working:
+            return
+        job = self._begin_job("Export bundle")
         self.app.run_worker(self._export_job(job), name=f"export-job-{job}")
 
     async def _export_job(self, job: int) -> None:
@@ -750,10 +974,12 @@ class ExportHubModal(_BaseModal):
         except Exception as exc:  # boundary: service failure is a toast, the popup stays open
             self.call_later(self._job_failed, job, exc)
             return
-        self.call_later(self._job_receipt, job, "Export receipt", _receipt_text(receipt))
+        self.call_later(self._job_receipt, job, "✓ Export complete", _receipt_text(receipt), str(receipt.path))
 
     def _decrypt(self, path: Path, passphrase: str) -> None:
-        job = self._begin_job("Open receipt")
+        if self._working:
+            return
+        job = self._begin_job("Decrypt bundle")
         self.app.run_worker(self._decrypt_job(job, path, passphrase), name=f"export-job-{job}")
 
     async def _decrypt_job(self, job: int, path: Path, passphrase: str) -> None:
@@ -764,10 +990,12 @@ class ExportHubModal(_BaseModal):
         except Exception as exc:  # boundary: service failure is a toast, the popup stays open
             self.call_later(self._job_failed, job, exc)
             return
-        self.call_later(self._job_receipt, job, "Open receipt", _receipt_text(receipt))
+        self.call_later(self._job_receipt, job, "✓ Bundle unlocked", _receipt_text(receipt), str(receipt.path))
 
     def _begin_verify(self, path: Path, passphrase: str | None = None) -> None:
-        job = self._begin_job("Bundle verdict")
+        if self._working:
+            return
+        job = self._begin_job("Verify bundle")
         self.app.run_worker(self._verify_job(job, path, passphrase), name=f"export-job-{job}")
 
     async def _verify_job(self, job: int, path: Path, passphrase: str | None = None) -> None:
@@ -780,26 +1008,32 @@ class ExportHubModal(_BaseModal):
             return
         self.call_later(self._job_verdict, job, verdict)
 
-    def _job_receipt(self, job: int, title: str, body: Text) -> None:
+    def _job_receipt(self, job: int, title: str, body: Text, copy: str = "") -> None:
         if job != self._job:
             return
+        self._working = False
         self._last_result = body
         if self._on_receipt is not None:
             self._on_receipt(body)
-        self._show_detail(title, body)
+        self._show_detail(title, body, copy=copy)
 
     def _job_verdict(self, job: int, verdict: "BundleVerdict") -> None:
         if job != self._job:
             return
+        self._working = False
         self._show_detail("Bundle verdict", _verdict_text(verdict))
 
     def _job_failed(self, job: int, exc: Exception) -> None:
         if job != self._job:
             return
-        self._hide_detail()
-        self.app.notify(sanitize_terminal(str(exc))[:500], severity="error")
+        self._working = False
+        body = Text(sanitize_terminal(str(exc))[:500], style=DOT_BAD)
+        self._show_detail("Export failed", body)
 
     def action_back_or_cancel(self) -> None:
+        if self._working:
+            self.app.notify("Export in progress. Please wait.", severity="warning")
+            return
         if self._detail_open:
             self._hide_detail()
             return
@@ -809,6 +1043,12 @@ class ExportHubModal(_BaseModal):
             return
         self.dismiss(None)
 
+    def action_copy_detail(self) -> None:
+        if not self._detail_copy:
+            return
+        self.app.copy_to_clipboard(self._detail_copy)
+        self.app.notify("Path copied.")
+
     def action_list_down(self) -> None:
         if not self._detail_open:
             self.query_one(PALETTE_LIST_SELECTOR, ListView).action_cursor_down()
@@ -816,6 +1056,39 @@ class ExportHubModal(_BaseModal):
     def action_list_up(self) -> None:
         if not self._detail_open:
             self.query_one(PALETTE_LIST_SELECTOR, ListView).action_cursor_up()
+
+    def action_option_left(self) -> None:
+        self._step_option(-1)
+
+    def action_option_right(self) -> None:
+        self._step_option(1)
+
+    def _step_option(self, step: int) -> None:
+        if self._detail_open or self._level != "create":
+            return
+        view = self.query_one(PALETTE_LIST_SELECTOR, ListView)
+        index = view.index
+        if index is None or not 0 <= index < len(self._rows):
+            return
+        row = self._rows[index]
+        if row.disabled:
+            return
+        if row.key == "encrypt":
+            if step > 0:
+                if not self._encrypt:
+                    self._ask_passphrase()
+            else:
+                self._set_encrypt(False)
+        elif row.key == "gzip":
+            self._gzip = step > 0
+            self._update_row("gzip", value=self._option("yes" if self._gzip else "no"))
+            self._refresh_summary()
+        elif row.key == "artifacts":
+            self._include_artifacts = step > 0
+            self._update_row("artifacts", value=self._option("yes" if self._include_artifacts else "no"))
+            self._refresh_summary()
+        elif row.key == "format":
+            self._cycle_format(step)
 
 
 class TypedConfirmModal(_BaseModal):

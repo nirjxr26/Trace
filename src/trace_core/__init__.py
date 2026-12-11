@@ -1,3 +1,3 @@
 """Trace — Forensic Case Management & Device Inspection Tool."""
 
-__version__ = "0.7.0"
+__version__ = "0.7.1"

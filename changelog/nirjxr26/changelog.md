@@ -5967,3 +5967,17 @@ irjxr26, which would imply changelog/nirjxr26/. Appended to the existing changel
 - Summary: Move the TUI export flow onto the palette popup shell. ExportHubModal now uses PALETTE_CSS with #palette-box/#palette-head, ListView rows with cmd-label/cmd-value, arrow navigation, and an in-place "Last export" receipt view that Escape backs out of. The audit tab keeps the last receipt text and passes it on the next export popup open. Removed the export caret bookkeeping and the dead #export-box/head/body/caret CSS. PALETTE_CSS and PALETTE_LIST_SELECTOR moved to design/css.py so forms.py can reuse them without a palette/forms import cycle.
 - Files: src/trace_core/tui/forms.py, src/trace_core/tui/screens/audit.py, src/trace_core/tui/palette.py, src/trace_core/tui/design/css.py, tests/unit/test_tui.py, tests/unit/test_tui_design_system.py, changelog/nirjxr26/changelog.md.
 - Verification: ruff format --check and ruff check clean on 6 touched files; mypy clean on 4 source files; pytest tests/unit/test_tui.py tests/unit/test_tui_status.py tests/unit/test_tui_devices.py tests/updates/test_tui_updates.py -q: 90 passed; pytest tests/unit/test_tui_design_system.py tests/unit/test_audit_batch_guards.py -q: 25 passed.
+## 2026-12-11
+- Summary: Export popup UI/UX rewrite. Clearer labels, breadcrumb title, hidden irrelevant rows, in-place left/right switchers for yes/no and format, encrypt submenu and ledger scope line removed, advanced filters grouped, file lists show folder, date and newest first, passphrase fields get reveal and inline errors, working and error states stay in the popup, receipt and verdict cleaned up with copy path.
+- Files: src/trace_core/tui/forms.py, src/trace_core/tui/screens/audit.py, tests/unit/test_tui.py, changelog/nirjxr26/changelog.md.
+- Verification: export and passphrase selection 10 passed; full suite 1978 passed, 21 skipped, coverage 82.85% (floor 70); ruff format --check and ruff check clean (341 files); mypy clean (337 files).
+
+## 2026-12-11
+- Summary: Remove the export popup key-hint footer. Compact the passphrase modal: one-line input rows, helper note outside the input, confirm placeholder, inline errors and reveal toggle preserved.
+- Files: src/trace_core/tui/forms.py, tests/unit/test_tui.py, changelog/nirjxr26/changelog.md.
+- Verification: export and passphrase selection 10 passed; full suite 1978 passed, 21 skipped, coverage 82.89% (floor 70); ruff format --check and ruff check clean (341 files); mypy clean (337 files).
+
+## 2026-12-11
+- Summary: Release v0.7.1. Export popup UI/UX rewrite: clear labels and breadcrumb, in-place left/right switchers for yes/no and format, irrelevant rows hidden, encrypt submenu and ledger scope line removed, advanced filters grouped, file lists with folder and date, passphrase reveal and inline errors, persistent working/error states, cleaner receipt and verdict with copy path. Version bumped in project metadata, README, settings, lockfile and sample tool version.
+- Files: README.md, pyproject.toml, uv.lock, src/trace_core/__init__.py, src/trace_core/core/settings.py, src/trace_core/tui/forms.py, src/trace_core/tui/screens/audit.py, src/trace_core/tui/screens/imaging.py, tests/unit/test_tui.py, tests/unit/test_imaging_blocker_mode.py, changelog/nirjxr26/changelog.md.
+- Verification: full suite 1978 passed, 21 skipped, coverage 82.89% (floor 70); ruff format --check and ruff check clean (341 files); mypy clean (337 files).
