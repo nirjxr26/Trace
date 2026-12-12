@@ -5981,3 +5981,23 @@ irjxr26, which would imply changelog/nirjxr26/. Appended to the existing changel
 - Summary: Release v0.7.1. Export popup UI/UX rewrite: clear labels and breadcrumb, in-place left/right switchers for yes/no and format, irrelevant rows hidden, encrypt submenu and ledger scope line removed, advanced filters grouped, file lists with folder and date, passphrase reveal and inline errors, persistent working/error states, cleaner receipt and verdict with copy path. Version bumped in project metadata, README, settings, lockfile and sample tool version.
 - Files: README.md, pyproject.toml, uv.lock, src/trace_core/__init__.py, src/trace_core/core/settings.py, src/trace_core/tui/forms.py, src/trace_core/tui/screens/audit.py, src/trace_core/tui/screens/imaging.py, tests/unit/test_tui.py, tests/unit/test_imaging_blocker_mode.py, changelog/nirjxr26/changelog.md.
 - Verification: full suite 1978 passed, 21 skipped, coverage 82.89% (floor 70); ruff format --check and ruff check clean (341 files); mypy clean (337 files).
+
+## 2026-12-12
+- Summary: Update-module audit fixes: reject non-dict cached payloads, ignore a cached update for a different installed version, refuse release reuse without matching compatibility metadata, make PostgreSQL restore single-transaction with a self-replacing dump, validate minimum_supported_version and paired platform/arch artifact tags, and verify or repair the trust anchor without overriding revocation.
+- Files: src/trace_core/updates/cache.py, src/trace_core/updates/checker.py, src/trace_core/updates/manifest.py, src/trace_core/updates/migration.py, src/trace_core/updates/selfheal.py, src/trace_updater/updater.py, tests/updates/test_cache_invalidate.py, tests/updates/test_updater_hardening.py, tests/updates/test_staging_install.py, tests/updates/test_backup_pg.py, tests/updates/test_platform_select.py, tests/unit/test_shell.py, changelog/nirjxr26/changelog.md.
+- Verification: targeted update suites 51 passed; full suite 1985 passed, 21 skipped, coverage 82.86% (floor 70); ruff format --check and ruff check clean (341 files); mypy clean (337 files).
+
+## 2026-12-12
+- Summary: Devices TUI shows the adapter summary immediately instead of "scanning…"; the scan still runs in the background.
+- Files: src/trace_core/tui/screens/devices.py, changelog/nirjxr26/changelog.md.
+- Verification: device TUI selection 37 passed; full suite 1985 passed, 21 skipped, coverage 82.81% (floor 70); ruff format --check and ruff check clean on the touched file; mypy clean on the touched file.
+
+## 2026-12-12
+- Summary: Audit anchor tip check now uses the verified scan's last_chain (new VerifyResultDto field) instead of re-reading a row (H-37). Devices summary shows human kind labels. Export switchers change on click, and the text modal button reads Continue.
+- Files: src/trace_core/audit/dto.py, src/trace_core/audit/verifier.py, src/trace_core/audit/anchor.py, src/trace_core/tui/forms.py, src/trace_core/tui/screens/devices.py, tests/unit/test_anchor_verification.py, tests/unit/test_tui.py, tests/unit/test_tui_devices.py, changelog/nirjxr26/changelog.md.
+- Verification: anchor/audit 67 passed; device TUI 34 passed; export TUI 9 passed; full suite 1988 passed, 21 skipped, coverage 82.84% (floor 70); ruff format --check and ruff check clean (341 files); mypy clean (337 files).
+
+## 2026-12-12
+- Summary: Release v0.7.2. Update-module audit fixes, the audit anchor tip now uses the verified last_chain (H-37), devices TUI drops the scanning label and uses human kind labels, export switchers are clickable with a Continue button, and update shell completion offers actions after the command word. Version bumped in project metadata, README, settings, lockfile and sample tool version.
+- Files: README.md, pyproject.toml, uv.lock, src/trace_core/__init__.py, src/trace_core/core/settings.py, src/trace_core/tui/screens/imaging.py, tests/unit/test_imaging_blocker_mode.py, plus the files recorded in the three entries above, changelog/nirjxr26/changelog.md.
+- Verification: full suite 1989 passed, 21 skipped, coverage 82.82% (floor 70); ruff format --check and ruff check clean (341 files); mypy clean (337 files).

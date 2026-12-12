@@ -115,10 +115,15 @@ def verify_against_anchor(svc, res, anchor: str | None) -> None:  # type: ignore
     exp_seq = data.get("last_seq")
     anchored_chain = None
     if isinstance(exp_seq, int):
-        row = svc.get_by_seq(exp_seq)
-        if row is None and res.last_seq is not None and exp_seq <= res.last_seq:
-            raise AnchorVerificationError(f"record {exp_seq}, the point this anchor saved, is no longer in the ledger")
-        anchored_chain = row.chain_hash if row is not None else None
+        if exp_seq == res.last_seq and res.last_chain is not None:
+            anchored_chain = res.last_chain
+        else:
+            row = svc.get_by_seq(exp_seq)
+            if row is None and res.last_seq is not None and exp_seq <= res.last_seq:
+                raise AnchorVerificationError(
+                    f"record {exp_seq}, the point this anchor saved, is no longer in the ledger"
+                )
+            anchored_chain = row.chain_hash if row is not None else None
     check_anchor_match(res, data, anchored_chain)
 
 

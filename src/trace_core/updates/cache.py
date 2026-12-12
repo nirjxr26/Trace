@@ -32,6 +32,9 @@ def read_check_cache(max_age: int = TTL_SECONDS) -> dict[str, Any] | None:
         return None
     if not isinstance(data, dict):
         return None
+    payload = data.get("payload")
+    if payload is not None and not isinstance(payload, dict):
+        return None
     try:
         checked_at = float(data.get("checked_at", 0))
     except (TypeError, ValueError):

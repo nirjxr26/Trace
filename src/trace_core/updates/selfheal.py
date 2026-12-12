@@ -62,9 +62,19 @@ def check_trust_anchor() -> SelfCheck:
     from trace_core.updates.trust import trust_key_path
 
     def run() -> SelfCheck:
+        from trace_core.updates.errors import UpdateVerificationError
+        from trace_core.updates.signing import load_release_pubkey
+
         path = trust_key_path(bootstrap.KEY_ID)
         if path.exists():
-            return SelfCheck(TRUST_ANCHOR_NAME, True, "present")
+            try:
+                load_release_pubkey(bootstrap.KEY_ID)
+                return SelfCheck(TRUST_ANCHOR_NAME, True, "present")
+            except UpdateVerificationError as exc:
+                if "revoked" in str(exc):
+                    return SelfCheck(TRUST_ANCHOR_NAME, False, "revoked; not repaired")
+                import_release_pubkey(bootstrap.PUBKEY_HEX)
+                return SelfCheck(TRUST_ANCHOR_NAME, True, "repaired", repaired=True)
         import_release_pubkey(bootstrap.PUBKEY_HEX)
         return SelfCheck(TRUST_ANCHOR_NAME, True, "provisioned", repaired=True)
 

@@ -39,7 +39,9 @@ class ReleaseManifest(BaseModel):
     version: str = Field(pattern=VERSION_PATTERN, max_length=VERSION_MAX_LENGTH)
     release_id: str = Field(min_length=1, max_length=64)
     published_at: str | None = None
-    minimum_supported_version: str | None = Field(default=None, min_length=1)
+    minimum_supported_version: str | None = Field(
+        default=None, min_length=1, max_length=VERSION_MAX_LENGTH, pattern=VERSION_PATTERN
+    )
     security_update: bool
     restart_required: bool
     notes: str | None = Field(default=None, max_length=2000)
@@ -57,6 +59,8 @@ class ReleaseManifest(BaseModel):
     def _schema_range_both_or_neither(self) -> "ReleaseManifest":
         if not schema_range_declared(self.schema_min, self.schema_target):
             raise ValueError("schema_min and schema_target must both be declared or both absent")
+        if any((artifact.platform is None) != (artifact.arch is None) for artifact in self.artifacts.values()):
+            raise ValueError("artifact platform and arch must both be declared or both absent")
         return self
 
 

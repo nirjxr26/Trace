@@ -37,6 +37,7 @@ POLL_SECONDS = 1.0
 _RECENT_IMAGING_LIMIT = 50
 _IMAGING_ROWS_SHOWN = 2
 _KIND_CYCLE = {"all": "file", "file": "os", "os": "all"}
+_KIND_LABELS = {"all": "All device types", "file": "Image-backed devices", "os": "Physical devices"}
 _VERDICT_LABELS = {
     WpVerdict.READ_ONLY: "Software read-only",
     WpVerdict.WRITABLE: "Writable",
@@ -239,8 +240,7 @@ class DevicesView(TablePane[DeviceInfoDto]):
     def _render_summary(self) -> None:
         if self._summary_widget is None:
             self._summary_widget = self.query_one(f"#{DEVICE_SUMMARY_ID}", Static)
-        label = f"kind: {self._kind}"
-        self._summary_widget.update(f"{label} · scanning…" if self._scanning else label)
+        self._summary_widget.update(_KIND_LABELS.get(self._kind, self._kind))
 
     def row_cells(self, device: DeviceInfoDto, selected: bool) -> list:  # type: ignore[no-untyped-def]
         prefix = SELECT_PREFIX if selected else UNSELECTED_PREFIX

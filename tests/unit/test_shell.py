@@ -389,10 +389,15 @@ def test_shell_help_shows_pending_update(
     service: CaseService, capsys: pytest.CaptureFixture[str], temp_storage_root
 ) -> None:
     from trace_core.updates import cache as check_cache
+    from trace_core.updates.checker import get_installed_version
 
     _ = temp_storage_root
     check_cache.write_check_cache(
-        {"manifest_path": "x", "channel": "stable", "payload": {"available": True, "target": "9.9.9"}}
+        {
+            "manifest_path": "x",
+            "channel": "stable",
+            "payload": {"current": get_installed_version(), "available": True, "target": "9.9.9"},
+        }
     )
     shell = InteractiveShell()
     shell.service = service
@@ -464,6 +469,16 @@ def test_a_multi_word_alias_is_owned_and_completable() -> None:
     assert handler.owns_text("list cases") is True
     assert handler.owns_text("list ") is False
     assert handler.get_completions("list cases ", ShellContext())
+
+
+def test_update_completions_offer_actions_after_the_command_word() -> None:
+    from trace_core.core.cli.registry import ShellContext
+    from trace_core.updates.shell_handler import UpdateShellCommandHandler
+
+    handler = UpdateShellCommandHandler()
+    assert handler.get_completions("update", ShellContext()) == ["check", "install"]
+    assert handler.get_completions("update ", ShellContext()) == ["check", "install"]
+    assert handler.get_completions("update ch", ShellContext()) == ["check"]
 
 
 def test_a_handler_ignores_a_line_it_does_not_own() -> None:

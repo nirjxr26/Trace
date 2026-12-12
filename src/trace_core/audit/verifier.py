@@ -211,5 +211,6 @@ def verify_rows(rows: Iterable[AuditEventModel], on_progress: Callable[[int], No
         events_verified=idx + 1,
         first_seq=first_seq,
         last_seq=last_seq,
+        last_chain=prev_chain,
         sequence_gaps=gaps,
     )

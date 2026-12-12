@@ -57,7 +57,7 @@ class UpdateShellCommandHandler(BaseShellHandler):
         actions = [("check", "Check for updates"), ("install", "Install update")]
         parts = text.split()
         curr = parts[-1] if parts and not text.endswith(" ") else ""
-        if len(parts) == 1 and text.endswith(" "):
+        if len(parts) == 1:
             return [a for a, _ in actions]
         if len(parts) >= 2 and parts[0] == "update":
             action = parts[1]

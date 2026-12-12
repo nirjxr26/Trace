@@ -82,6 +82,7 @@ class VerifyResultDto(BaseDto):
     events_verified: int
     first_seq: int | None = None
     last_seq: int | None = None
+    last_chain: str | None = None
     first_mismatch_seq: int | None = None
     mismatch_type: str | None = None
     expected_payload_hash: str | None = None
