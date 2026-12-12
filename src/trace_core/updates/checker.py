@@ -268,6 +268,10 @@ def peek_cached_update() -> dict[str, Any] | None:
     except OSError:
         return None
     payload = (cached or {}).get("payload") or {}
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("current") != get_installed_version():
+        return None
     if payload.get("available") and payload.get("target"):
         return payload
     return None

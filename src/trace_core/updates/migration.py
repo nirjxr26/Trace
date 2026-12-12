@@ -302,7 +302,7 @@ def _restore_postgres(src: Path, url: str) -> None:
         env = _pg_env(password)
         with src.open("rb") as handle:
             subprocess.run(
-                ["psql", "-v", "ON_ERROR_STOP=1", clean_url, "-f", "-"],
+                ["psql", "--single-transaction", "-v", "ON_ERROR_STOP=1", clean_url, "-f", "-"],
                 stdin=handle,
                 stderr=subprocess.DEVNULL,
                 timeout=_PG_RESTORE_TIMEOUT_SECONDS,
@@ -445,7 +445,7 @@ def _backup_postgres(url: str, dest: Path, stamp: str) -> Path:
         env = _pg_env(password)
         with out.open("wb") as handle:
             subprocess.run(
-                ["pg_dump", clean_url],
+                ["pg_dump", "--clean", "--if-exists", clean_url],
                 stdout=handle,
                 stderr=subprocess.DEVNULL,
                 timeout=_PG_BACKUP_TIMEOUT_SECONDS,

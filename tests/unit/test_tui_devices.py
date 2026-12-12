@@ -88,10 +88,10 @@ async def test_kind_cycles_and_filters(session_manager, device_file_env: Path) -
         await _settle(app, pilot)
         await pilot.press("k")
         await pilot.pause()
-        assert "kind: file" in _summary(app)
+        assert "Image-backed devices" in _summary(app)
         await pilot.press("k")
         await pilot.pause()
-        assert "kind: os" in _summary(app)
+        assert "Physical devices" in _summary(app)
         assert _table(app).row_count == 0
 
 

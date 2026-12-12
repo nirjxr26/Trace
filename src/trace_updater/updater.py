@@ -174,7 +174,11 @@ def _reuse_release(
     target: Path, base: str | Path, version: str, expected: list[str] | None, release_meta: dict | None
 ) -> Path:
     existing = read_release_meta(base, version)
-    stale = bool(release_meta and existing and release_meta.get("release_id") != existing.get("release_id"))
+    stale = False
+    if release_meta:
+        stale = existing is None
+        if existing is not None:
+            stale = release_meta.get("release_id") != existing.get("release_id")
     incomplete = (
         not target.is_dir()
         or not any(target.iterdir())

@@ -15,7 +15,8 @@ from textual import on
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
-from textual.events import Key
+from textual.events import Click, Key
+from textual.message import Message
 from textual.screen import ModalScreen
 from textual.widgets import Button, Checkbox, Input, Label, ListItem, ListView, Static
 
@@ -251,7 +252,7 @@ class TextInputModal(_BaseModal):
                 yield Checkbox("Show passphrase", id="reveal")
             yield Static("", id="text-error")
             with Horizontal(classes="text-buttons"):
-                yield FlatButton("Ok", id="ok", classes="modal-button")
+                yield FlatButton("Continue", id="ok", classes="modal-button")
                 yield FlatButton("Cancel", id="cancel", classes="modal-button")
 
     def on_mount(self) -> None:
@@ -303,6 +304,23 @@ class TextInputModal(_BaseModal):
     @on(Button.Pressed, "#cancel")
     def _cancel(self) -> None:
         self.dismiss(None)
+
+
+class _OptionValue(Static):
+    """A switcher value that consumes its own click, so the ListItem never drills in."""
+
+    class Changed(Message):
+        def __init__(self, index: int) -> None:
+            super().__init__()
+            self.index = index
+
+    def __init__(self, value: str, index: int, *, id: str) -> None:
+        super().__init__(value, classes="cmd-value", id=id)
+        self._index = index
+
+    def on_click(self, event: Click) -> None:
+        event.stop()
+        self.post_message(self.Changed(self._index))
 
 
 @dataclass(frozen=True)
@@ -655,12 +673,18 @@ class ExportHubModal(_BaseModal):
         view = self.query_one(PALETTE_LIST_SELECTOR, ListView)
         view.display = True
         view.clear()
-        for row in rows:
+        for index, row in enumerate(rows):
+            switchable = level == "create" and row.key in ("encrypt", "gzip", "artifacts", "format")
+            value = (
+                _OptionValue(row.value, index, id=f"value-{index}")
+                if switchable
+                else Static(row.value, classes="cmd-value", id=f"value-{index}")
+            )
             view.append(
                 ListItem(
                     Horizontal(
                         Static(row.label, classes="cmd-label"),
-                        Static(row.value, classes="cmd-value"),
+                        value,
                         classes="cmd-columns",
                     ),
                     disabled=row.disabled,
@@ -703,6 +727,18 @@ class ExportHubModal(_BaseModal):
         view = self.query_one(PALETTE_LIST_SELECTOR, ListView)
         view.display = True
         view.focus()
+
+    @on(_OptionValue.Changed)
+    def _value_changed(self, event: _OptionValue.Changed) -> None:
+        if self._working or self._detail_open or self._level != "create":
+            return
+        index = event.index
+        if not 0 <= index < len(self._rows):
+            return
+        if self._rows[index].key not in ("encrypt", "gzip", "artifacts", "format"):
+            return
+        self.query_one(PALETTE_LIST_SELECTOR, ListView).index = index
+        self._step_option(1)
 
     @on(ListView.Selected, PALETTE_LIST_SELECTOR)
     def _selected(self, event: ListView.Selected) -> None:

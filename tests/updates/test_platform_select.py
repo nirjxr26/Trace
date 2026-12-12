@@ -92,6 +92,32 @@ def test_empty_artifacts_rejected(signed_release):
         select_artifact(manifest)
 
 
+def test_malformed_minimum_version_rejected(signed_release):
+    import json
+
+    from trace_core.updates.manifest import load_manifest_dict
+
+    _, manifest_path, _, _ = signed_release()
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    data["minimum_supported_version"] = "not-a-version"
+    with pytest.raises(UpdateVerificationError, match="minimum_supported_version"):
+        load_manifest_dict(data)
+
+
+def test_half_tagged_artifact_rejected(signed_release):
+    import json
+
+    from trace_core.updates.manifest import load_manifest_dict
+
+    _, manifest_path, _, _ = signed_release()
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    first = next(iter(data["artifacts"].values()))
+    first["platform"] = "windows"
+    first.pop("arch", None)
+    with pytest.raises(UpdateVerificationError, match="platform and arch"):
+        load_manifest_dict(data)
+
+
 def test_unknown_channel_rejected(signed_release):
     from trace_core.updates.manifest import load_manifest_dict
 

@@ -54,9 +54,8 @@ def test_a_deleted_anchored_row_is_reported_not_skipped(svc, tmp_path) -> None:
     from trace_core.audit.anchor import verify_against_anchor
     from trace_core.core.errors import AnchorVerificationError
 
-    seq, chain = svc.head()
-    envelope = _signed({"last_seq": seq, "last_chain": chain})
-    res = svc.verify()
+    envelope = _signed({"last_seq": 5, "last_chain": "b" * 64})
+    res = type(svc.verify())(is_valid=True, events_verified=9, first_seq=1, last_seq=9, last_chain="a" * 64)
 
     class _Svc:
         def get_by_seq(self, _seq):  # type: ignore[no-untyped-def]
@@ -68,6 +67,27 @@ def test_a_deleted_anchored_row_is_reported_not_skipped(svc, tmp_path) -> None:
     path_arg = str(anchor_path)
     with pytest.raises(AnchorVerificationError, match="no longer in the ledger"):
         verify_against_anchor(missing_row_service, res, path_arg)
+
+
+def test_the_verified_scan_carries_the_tip_chain(svc) -> None:  # type: ignore[no-untyped-def]
+    seq, chain = svc.head()
+    res = svc.verify()
+    assert res.last_seq == seq
+    assert res.last_chain == chain
+
+
+def test_the_anchor_tip_uses_the_verified_chain_not_a_fresh_row_read(svc, tmp_path) -> None:  # type: ignore[no-untyped-def]
+    from trace_core.audit.anchor import verify_against_anchor
+
+    seq, chain = svc.head()
+    anchor_path = tmp_path / "anchor.json"
+    anchor_path.write_text(json.dumps(_signed({"last_seq": seq, "last_chain": chain})), encoding="utf-8")
+
+    class _Svc:
+        def get_by_seq(self, _seq):  # type: ignore[no-untyped-def]
+            raise AssertionError("the tip must come from the verified scan")
+
+    verify_against_anchor(_Svc(), svc.verify(), str(anchor_path))
 
 
 def test_an_anchor_file_that_is_not_an_object_is_a_readable_error(svc, tmp_path) -> None:

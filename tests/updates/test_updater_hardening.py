@@ -327,6 +327,37 @@ def test_peek_only_swallows_cache_read_data_errors(temp_storage_root: Path, monk
         checker.peek_cached_update()
 
 
+def test_peek_ignores_a_payload_for_another_installed_version(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from trace_core.updates import cache, checker
+
+    monkeypatch.setattr(
+        cache,
+        "read_check_cache",
+        lambda: {"payload": {"current": "1.0.0", "available": True, "target": "1.1.0"}},
+    )
+    monkeypatch.setattr(checker, "get_installed_version", lambda: "1.0.0")
+    pending = checker.peek_cached_update()
+    assert pending is not None
+    assert pending["target"] == "1.1.0"
+    monkeypatch.setattr(checker, "get_installed_version", lambda: "1.1.0")
+    assert checker.peek_cached_update() is None
+
+
+def test_trust_anchor_check_repairs_corrupt_content(temp_storage_root: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    import trace_core.updates.trust as trust_mod
+    from trace_core.updates import bootstrap, selfheal, signing
+    from trace_core.updates.trust import trust_key_path
+
+    monkeypatch.setattr(trust_mod, "_TRUST_ROOT_CACHE", None)
+    path = trust_key_path(bootstrap.KEY_ID)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("zz", encoding="utf-8")
+    check = selfheal.check_trust_anchor()
+    assert check.ok
+    assert check.repaired
+    assert signing.load_release_pubkey(bootstrap.KEY_ID)
+
+
 def test_staging_refuses_a_symlinked_destination(tmp_path: Path) -> None:
     import hashlib
 

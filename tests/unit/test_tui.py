@@ -172,7 +172,7 @@ async def test_the_device_summary_and_header_carry_no_separating_rule(session_ma
         from textual.widgets import Static
 
         summary = app.screen.query_one("#device-summary", Static)
-        assert "kind: " in str(summary.content)
+        assert str(summary.content) == "All device types"
         assert str(summary.styles.text_align) == "start", (
             "the kind is a label for the list below it, so it shares the header's column"
         )
@@ -209,7 +209,7 @@ def _painted_columns(strips: list, rows: range) -> dict:  # type: ignore[no-unty
     found: dict = {}
     for y in rows:
         text = strips[y].text[:42]
-        for needle in ("Search node or model", "kind: all", "Device"):
+        for needle in ("Search node or model", "All device types", "Device"):
             index = text.find(needle)
             if index >= 0:
                 found[needle] = index
@@ -236,9 +236,9 @@ async def test_every_left_panel_label_shares_one_column(session_manager, device_
         columns = _painted_columns(strips, rows)
 
         assert "Search node or model" in columns, f"search placeholder not painted: {columns}"
-        assert "kind: all" in columns, f"kind not painted: {columns}"
+        assert "All device types" in columns, f"kind not painted: {columns}"
         assert "Device" in columns, f"header not painted: {columns}"
-        assert columns["kind: all"] == columns["Device"], f"the kind must sit on the header's column: {columns}"
+        assert columns["All device types"] == columns["Device"], f"the kind must sit on the header's column: {columns}"
 
         row_line = next(strips[y].text[:42] for y in rows if "disk-a.dd" in strips[y].text[:42])
         assert row_line.find("disk-a.dd") == columns["Search node or model"], (
@@ -937,6 +937,28 @@ async def test_passphrase_modal_inline_error_and_reveal(session_manager: Databas
         await pilot.pause()
         assert not first.password
         assert not modal.query_one("#text-confirm", Input).password
+
+
+async def test_clicking_a_switcher_value_changes_it_without_drilling(
+    session_manager: DatabaseSessionManager,
+) -> None:
+    from textual.widgets import ListView
+
+    from trace_core.tui.forms import ExportHubModal
+
+    app = TraceApp(session_manager)
+    async with app.run_test(size=(120, 32)) as pilot:
+        modal = ExportHubModal()
+        app.push_screen(modal)
+        await pilot.pause()
+        view = modal.query_one("#palette-list", ListView)
+        view.index = 0
+        await pilot.press("enter")
+        await pilot.pause()
+        await pilot.click("#value-1")
+        await pilot.pause()
+        assert _hub_rows(modal)[1][1] == "◀ JSON Lines (.jsonl) ▶"
+        assert _hub_rows(modal)[0][0] == "Profile", "the click must not drill into the Format submenu"
 
 
 def test_export_legacy_format_is_only_offered_for_audit_full() -> None:
