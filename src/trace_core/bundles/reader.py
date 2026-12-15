@@ -941,19 +941,23 @@ class BundleReader:
             chunk = handle.read(_CHUNK_SIZE)
             if not chunk:
                 raise BundleFormatError("Truncated compressed record section")
-            buffered += decompressor.decompress(chunk)
-            while len(buffered) >= 8:
-                length = struct.unpack("<Q", buffered[:8])[0]
-                if length > RECORD_MAX_BYTES:
-                    raise BundleFormatError(f"record section is {length} bytes, over the {RECORD_MAX_BYTES} byte cap")
-                if len(buffered) < 8 + length:
-                    break
-                frame = buffered[: 8 + length]
-                buffered = buffered[8 + length :]
-                produced += 1
-                if produced > total:
-                    raise BundleFormatError("Record stream has more records than the manifest declares")
-                yield frame
+            while chunk:
+                buffered += decompressor.decompress(chunk, _CHUNK_SIZE)
+                chunk = decompressor.unconsumed_tail
+                while len(buffered) >= 8:
+                    length = struct.unpack("<Q", buffered[:8])[0]
+                    if length > RECORD_MAX_BYTES:
+                        raise BundleFormatError(
+                            f"record section is {length} bytes, over the {RECORD_MAX_BYTES} byte cap"
+                        )
+                    if len(buffered) < 8 + length:
+                        break
+                    frame = buffered[: 8 + length]
+                    buffered = buffered[8 + length :]
+                    produced += 1
+                    if produced > total:
+                        raise BundleFormatError("Record stream has more records than the manifest declares")
+                    yield frame
         if buffered:
             raise BundleFormatError("Record stream has bytes beyond the declared records")
         if produced != total:

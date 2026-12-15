@@ -261,7 +261,6 @@ class UpdateLifecycle:
 
         pre_parts = self._override_parts(current, manifest, allow_minimum_bypass)
         pre_note = self._join_override_parts(pre_parts)
-        self._ledger_override(current, manifest, pre_parts)
         with update_lock(), update_migration_owner(self.transaction_id):
             begin_update_migration(self.transaction_id)
             try:
@@ -395,6 +394,7 @@ class UpdateLifecycle:
             override_note = self._authorize(
                 current, manifest, channel, started_at, gate, allow_minimum_bypass, override_note
             )
+            self._ledger_override(current, manifest, self._override_parts(current, manifest, allow_minimum_bypass))
             self.transition(UpdateState.AVAILABLE)
             self.transition(UpdateState.READY_TO_INSTALL)
             self._verify_stage(manifest, artifact_path)

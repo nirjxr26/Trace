@@ -127,6 +127,27 @@ def test_an_unwaived_gate_writes_no_override_row(session_manager, signed_release
         )
 
 
+def test_a_policy_block_writes_no_override_row(session_manager, signed_release, monkeypatch, tmp_path):
+    import sqlalchemy
+
+    from trace_core.audit.models import AuditEventModel
+    from trace_core.core.settings import settings
+    from trace_core.updates.errors import UpdatePolicyBlockedError
+
+    monkeypatch.setattr(settings, "storage_root", tmp_path / "storage")
+    manifest, _, art_path, _ = signed_release(channel="beta", minimum_supported_version="9.9.9")
+    with pytest.raises(UpdatePolicyBlockedError):
+        UpdateLifecycle("tx-gate-blockedoverride", session_manager).run(
+            manifest, art_path, channel="stable", allow_minimum_bypass=True
+        )
+    with session_manager.session() as session:
+        assert not list(
+            session.scalars(
+                sqlalchemy.select(AuditEventModel).where(AuditEventModel.action == "UPDATE_POLICY_OVERRIDE")
+            )
+        )
+
+
 def test_staged_reverify_failure(session_manager, signed_release, release_keys, monkeypatch, tmp_path):
     from trace_core.core.settings import settings
     from trace_core.updates import signing

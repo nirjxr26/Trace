@@ -705,3 +705,25 @@ def test_jsonl_renderer_is_lazy() -> None:
 
     stream = formats.iter_jsonl(_records())
     assert next(stream) == '{"seq": 1}\n'
+
+
+def test_gzip_record_stream_decompresses_with_a_memory_bound() -> None:
+    import gzip
+    import io
+    import tracemalloc
+
+    from trace_core.bundles.errors import BundleFormatError
+    from trace_core.bundles.reader import BundleReader
+
+    reader = object.__new__(BundleReader)
+    reader._manifest = {"records": [{"kind": "system", "version": 1, "count": 1}], "attachments": []}
+    reader._header = {"compression": "gzip"}
+    handle = io.BytesIO(gzip.compress(b"\x00" * (16 * 1024 * 1024)))
+    tracemalloc.start()
+    try:
+        with pytest.raises(BundleFormatError):
+            list(reader._iter_record_frames(handle))
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 6 * 1024 * 1024, f"decompression peak {peak} bytes is not bounded"
