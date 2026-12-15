@@ -6001,3 +6001,13 @@ irjxr26, which would imply changelog/nirjxr26/. Appended to the existing changel
 - Summary: Release v0.7.2. Update-module audit fixes, the audit anchor tip now uses the verified last_chain (H-37), devices TUI drops the scanning label and uses human kind labels, export switchers are clickable with a Continue button, and update shell completion offers actions after the command word. Version bumped in project metadata, README, settings, lockfile and sample tool version.
 - Files: README.md, pyproject.toml, uv.lock, src/trace_core/__init__.py, src/trace_core/core/settings.py, src/trace_core/tui/screens/imaging.py, tests/unit/test_imaging_blocker_mode.py, plus the files recorded in the three entries above, changelog/nirjxr26/changelog.md.
 - Verification: full suite 1989 passed, 21 skipped, coverage 82.82% (floor 70); ruff format --check and ruff check clean (341 files); mypy clean (337 files).
+
+## 2026-12-15
+- Summary: Release v0.7.3. The update override is ledgered only after policy authorization, so a blocked update no longer writes an override record that never happened. Version bumped in project metadata, README, settings, lockfile and sample tool version.
+- Files: README.md, pyproject.toml, uv.lock, src/trace_core/__init__.py, src/trace_core/core/settings.py, src/trace_core/tui/screens/imaging.py, src/trace_core/updates/lifecycle.py, tests/unit/test_imaging_blocker_mode.py, tests/updates/test_lifecycle_gates.py, changelog/nirjxr26/changelog.md.
+- Verification: lifecycle and policy 22 passed; full suite 1990 passed, 21 skipped, coverage 82.88% (floor 70); ruff format --check and ruff check clean (341 files); mypy clean (337 files).
+
+## 2026-12-15
+- Summary: Bound gzip record decompression in the bundle reader to 1 MiB per step, so a small malicious bundle cannot expand into a huge allocation; record parsing stays streaming.
+- Files: src/trace_core/bundles/reader.py, tests/unit/test_bundles_core.py, changelog/nirjxr26/changelog.md.
+- Verification: targeted bundle tests 2 passed; full suite 1991 passed, 21 skipped, coverage 82.89% (floor 70); ruff format --check and ruff check clean (341 files); mypy clean (337 files).
