@@ -4,7 +4,8 @@ import csv
 import html
 import io
 import json
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+import tempfile
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
@@ -59,7 +60,41 @@ def render_csv(rows: Iterable[Iterable[Any]], columns: Sequence[str]) -> str:
     return "".join(iter_csv(rows, columns))
 
 
-def render_html(title: str, sections: Iterable[tuple[str, Sequence[Mapping[str, Any]]]]) -> str:
+def _table(
+    rows: Iterable[Mapping[str, Any]], render: Callable[[list[str], Iterator[dict[str, Any]]], Iterator[str]]
+) -> Iterator[str]:
+    columns: dict[str, None] = {}
+    encode = json.JSONEncoder(ensure_ascii=False).encode
+    decode = json.JSONDecoder().decode
+    with tempfile.SpooledTemporaryFile(max_size=1024 * 1024, mode="w+t", encoding="utf-8", newline="\n") as spool:
+        for row in rows:
+            columns.update(dict.fromkeys(row))
+            spool.write(encode(row) + "\n")
+        spool.seek(0)
+        yield from render(list(columns), (decode(line) for line in spool))
+
+
+def iter_table_csv(rows: Iterable[Mapping[str, Any]]) -> Iterator[str]:
+    return _table(
+        rows, lambda columns, records: iter_csv(([row.get(key) for key in columns] for row in records), columns)
+    )
+
+
+def _html_table(columns: list[str], rows: Iterator[dict[str, Any]]) -> Iterator[str]:
+    if columns:
+        yield "<table>\n"
+        yield (
+            "<thead><tr>"
+            + "".join(f"<th>{html.escape(column)}</th>" for column in columns)
+            + "</tr></thead>\n<tbody>\n"
+        )
+        for row in rows:
+            cells = "".join(f"<td>{html.escape(str(row.get(column, '')))}</td>" for column in columns)
+            yield f"<tr>{cells}</tr>\n"
+        yield "</tbody>\n</table>\n"
+
+
+def iter_html(title: str, sections: Iterable[tuple[str, Iterable[Mapping[str, Any]]]]) -> Iterator[str]:
     parts = [
         "<!DOCTYPE html>",
         '<html lang="en">',
@@ -70,25 +105,16 @@ def render_html(title: str, sections: Iterable[tuple[str, Sequence[Mapping[str, 
         "<body>",
         f"<h1>{html.escape(title)}</h1>",
     ]
-    for heading, raw_rows in sections:
-        rows = list(raw_rows)
-        parts.append("<section>")
-        parts.append(f"<h2>{html.escape(heading)}</h2>")
-        if rows:
-            columns = list(dict.fromkeys(key for row in rows for key in row))
-            parts.append("<table>")
-            parts.append(
-                "<thead><tr>" + "".join(f"<th>{html.escape(str(column))}</th>" for column in columns) + "</tr></thead>"
-            )
-            parts.append("<tbody>")
-            for row in rows:
-                cells = "".join(f"<td>{html.escape(str(row.get(column, '')))}</td>" for column in columns)
-                parts.append(f"<tr>{cells}</tr>")
-            parts.append("</tbody>")
-            parts.append("</table>")
-        parts.append("</section>")
-    parts.extend(["</body>", "</html>"])
-    return "\n".join(parts)
+    yield "\n".join(parts) + "\n"
+    for heading, rows in sections:
+        yield f"<section>\n<h2>{html.escape(heading)}</h2>\n"
+        yield from _table(rows, _html_table)
+        yield "</section>\n"
+    yield "</body>\n</html>"
+
+
+def render_html(title: str, sections: Iterable[tuple[str, Sequence[Mapping[str, Any]]]]) -> str:
+    return "".join(iter_html(title, sections))
 
 
 def _csv_cell(value: Any) -> str:

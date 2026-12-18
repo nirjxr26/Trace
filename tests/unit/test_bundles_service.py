@@ -375,7 +375,13 @@ def test_rendered_exports_stream_kind_and_version_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(service, "_PRODUCER_MODULES", ())
-    register_producer(KIND, _rendered_stub())
+    calls = []
+
+    def counted(session: Any, query: Any) -> Iterator[dict[str, Any]]:
+        calls.append(1)
+        yield from _rendered_stub()(session, query)
+
+    register_producer(KIND, counted)
     outputs: dict[str, str] = {}
     for fmt in ("jsonl", "json", "csv", "html"):
         out = tmp_path / f"rendered.{fmt}"
@@ -402,6 +408,7 @@ def test_rendered_exports_stream_kind_and_version_rows(
 
     assert f"<h2>{KIND} (v1)</h2>" in outputs["html"]
     assert "<th>extra</th>" in outputs["html"]
+    assert len(calls) == len(outputs)
 
 
 def test_bundle_embeds_manifest_and_image_attachments(
@@ -450,7 +457,18 @@ def test_bundle_embeds_manifest_and_image_attachments(
     plain = tmp_path / "plain.trcb"
     plain_receipt = service.export_bundle(session_manager, service.ExportRequest(profile="imaging-export", out=plain))
     assert plain_receipt.attachments == ()
+    assert plain_receipt.omitted_artifacts == tuple(names)
     with BundleReader(plain) as reader:
         assert reader.manifest is not None
         assert reader.manifest["attachments"] == []
         assert reader.header["subset"] is True
+
+
+def test_decrypt_invalid_input_preserves_old_destination(tmp_path: Path) -> None:
+    source = tmp_path / "bad.trcb"
+    source.write_bytes(b"invalid data")
+    target = tmp_path / "saved.trcb"
+    target.write_bytes(b"original")
+    with pytest.raises(BundleError):
+        service.decrypt_bundle(source, out=target, force=True)
+    assert target.read_bytes() == b"original"

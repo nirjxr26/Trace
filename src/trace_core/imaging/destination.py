@@ -29,8 +29,8 @@ def checkpoint_path(operation_dir: Path) -> Path:
 
 
 def open_partial(path: Path, *, resume: bool = False) -> BinaryIO:
-    flags = os.O_WRONLY | getattr(os, "O_BINARY", 0)
-    flags |= os.O_APPEND if resume else os.O_CREAT | os.O_EXCL
+    flags = (os.O_RDWR if resume else os.O_WRONLY) | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags |= 0 if resume else os.O_CREAT | os.O_EXCL
     try:
         fd = os.open(path, flags, 0o600)
     except FileExistsError as exc:
@@ -46,7 +46,7 @@ def open_partial(path: Path, *, resume: bool = False) -> BinaryIO:
             os.chmod(path, 0o600)
         except OSError:
             pass
-    return os.fdopen(fd, "ab" if resume else "wb")
+    return os.fdopen(fd, "r+b" if resume else "wb")
 
 
 def _atomic_write(path: Path, data: bytes, publish: Callable[[Path, Path], None]) -> None:
@@ -132,8 +132,15 @@ def _copy_exclusive(
 
 
 def publish_image(partial: Path, image: Path) -> None:
+    if image.is_symlink() or partial.is_symlink():
+        raise ImagingDestinationError("An imaging artifact cannot be a symlink.")
     if image.exists():
-        raise ImagingDestinationExistsError(_IMAGE_EXISTS)
+        if not partial.samefile(image):
+            raise ImagingDestinationExistsError(_IMAGE_EXISTS)
+        fsync_dir(image.parent)
+        partial.unlink()
+        fsync_dir(image.parent)
+        return
     try:
         partial.stat()
     except OSError as exc:
@@ -171,7 +178,7 @@ def _publish_manifest(tmp: Path, path: Path) -> None:
 
 def verify_image_with_pieces(
     path: Path, expected_bytes: int, expected_sha256: str, piece_size: int = PIECE_SIZE
-) -> tuple[bool, tuple[str, ...]]:
+) -> tuple[bool, tuple[str, ...], str | None, int]:
     try:
         with path.open("rb") as handle:
             return verify_raw_with_pieces(handle, expected_bytes, expected_sha256, piece_size)

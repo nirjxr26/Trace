@@ -40,7 +40,7 @@ from trace_core.imaging.domain import (
 from trace_core.imaging.paths import (
     _IMAGING_OPERATION,
     OperationPaths,
-    checkpoint_regions,
+    bad_regions_from_payload,
     evidence_class,
     manifest_matches,
     operation_paths,
@@ -149,9 +149,12 @@ class ImagingService(AcquisitionWorkflow, SealingWorkflow):
             recorded_mode = payload.get("blocker_mode")
             if recorded_mode is not None and recorded_mode != operation.blocker_mode.value:
                 raise ImagingDestinationError("The manifest write-blocker mode does not match the imaging operation.")
-            verified, pieces = verify_image_with_pieces(image_path, expected_bytes, expected_sha256)
-            if not manifest_matches(payload, expected_bytes, expected_sha256, pieces):
-                verified = False
+            matched, pieces, observed, count = verify_image_with_pieces(image_path, expected_bytes, expected_sha256)
+            details = SqlAlchemyImagingRepository(uow.session).verification_details(operation)
+            metadata_ok = manifest_matches(payload, operation, pieces) and self._damage_matches(
+                details, bad_regions_from_payload(payload), str(payload.get("evidence_class"))
+            )
+            verified = matched and metadata_ok
             uow.before_commit(
                 AuditService(self.session_manager).record_hook(
                     lambda: for_imaging_event(
@@ -159,7 +162,18 @@ class ImagingService(AcquisitionWorkflow, SealingWorkflow):
                         operation.case_number,
                         operation.case_id,
                         operation.id,
-                        {"verified": verified, "readback_sha256": expected_sha256, "piecewise_verified": verified},
+                        {
+                            "verified": verified,
+                            "expected_sha256": expected_sha256,
+                            "readback_sha256": observed,
+                            "readback_bytes": count,
+                            "complete": count == expected_bytes,
+                            "bytes_verified": matched,
+                            "manifest_verified": metadata_ok,
+                            "piecewise_verified": isinstance((piecewise := payload.get("piecewise")), dict)
+                            and piecewise.get("hashes") == list(pieces)
+                            and count == expected_bytes,
+                        },
                     ),
                     self._actor(),
                 )
@@ -232,20 +246,16 @@ class ImagingService(AcquisitionWorkflow, SealingWorkflow):
             checkpoint_payload = read_checkpoint(paths.checkpoint)
             self._require_evidence_class_match(source, paths, checkpoint_payload)
             self._require_blocker_mode_match(source, paths, checkpoint_payload)
+            if operation.state is ImagingState.VERIFYING:
+                return self._recover_verification(operation, source, paths, checkpoint_payload)
+            state = self._acquiring_state(operation, paths, checkpoint_payload)
+            offset, digest, bad_regions, _, _ = state
             if operation.state is ImagingState.INTERRUPTED:
-                offset, _, _, _ = self._acquiring_state(operation, paths)
-                claimed = self._resume_claim(operation, source, now_utc())
-                return self._finish_copy(claimed, source, source_stat, paths, offset, progress, cancelled)
-            if operation.state is ImagingState.ACQUIRING:
-                state = self._acquiring_state(operation, paths)
-                offset, digest, bad_regions, _ = state
-                if offset == operation.expected_bytes:
-                    verifying = self._mark_verifying(operation, offset, digest, bad_regions)
-                    return self._verify_and_publish(verifying, source, paths, bad_regions)
-                return self._finish_copy(
-                    operation, source, source_stat, paths, offset, progress, cancelled, state=state
-                )
-            return self._verify_and_publish(operation, source, paths, checkpoint_regions(paths))
+                operation = self._resume_claim(operation, source, now_utc())
+            if offset == operation.expected_bytes and state[4].st_size == offset and offset > 0:
+                verifying = self._mark_verifying(operation, offset, digest, bad_regions, evidence_class(source))
+                return self._verify_and_publish(verifying, source, paths, bad_regions)
+            return self._finish_copy(operation, source, source_stat, paths, offset, progress, cancelled, state=state)
 
     @staticmethod
     def _actor() -> str:

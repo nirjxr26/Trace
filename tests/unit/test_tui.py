@@ -970,8 +970,9 @@ def test_export_legacy_format_is_only_offered_for_audit_full() -> None:
     assert "legacy" not in [row.key for row in modal._rows_for("format")]
 
 
+@pytest.mark.parametrize(("compress", "attach"), [(False, False), (True, False), (False, True), (True, True)])
 async def test_export_create_shows_the_service_receipt(
-    session_manager: DatabaseSessionManager, monkeypatch: pytest.MonkeyPatch
+    session_manager: DatabaseSessionManager, monkeypatch: pytest.MonkeyPatch, compress: bool, attach: bool
 ) -> None:
     from pathlib import Path
 
@@ -1014,10 +1015,15 @@ async def test_export_create_shows_the_service_receipt(
         view.index = 0
         await pilot.press("enter")
         await pilot.pause()
+        for index, enabled in ((3, compress), (4, attach)):
+            if enabled:
+                view.index = index
+                await pilot.press("enter")
+                await pilot.pause()
         view.index = 7
         await pilot.press("enter")
         text = await _export_detail(pilot, modal, "Elapsed")
-        assert calls == [(session_manager, ExportRequest())]
+        assert calls == [(session_manager, ExportRequest(gzip=compress, include_artifacts=attach))]
         assert "audit-full.trcb" in text
         assert "4 (audit_event 3, system 1)" in text
         assert "key-7" in text

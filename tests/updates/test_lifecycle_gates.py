@@ -254,3 +254,16 @@ def test_a_schema_ahead_of_the_target_stays_healthy(
     manifest, _, art_path, _ = signed_release(schema_min=1, schema_target=behind)
     dto = UpdateLifecycle("tx-gate-8", session_manager).run(manifest, art_path)
     assert dto.result == "SUCCESS"
+
+
+def test_cached_check_uses_live_imaging_state(monkeypatch):
+    from trace_core.updates import checker
+
+    cached = {"installable": True, "available": True}
+    monkeypatch.setattr(checker, "_release_check", lambda *_: cached)
+    for active in (False, True, False):
+        monkeypatch.setattr(
+            "trace_core.devices.operation_state.forensic_operation_active", lambda active=active: active
+        )
+        assert checker.cached_check("manifest")["installable"] == (not active)
+    assert cached["installable"]

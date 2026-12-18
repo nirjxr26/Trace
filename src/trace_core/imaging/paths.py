@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from trace_core.core.fs import check_contained
 from trace_core.core.settings import settings
-from trace_core.imaging.destination import checkpoint_path, partial_path, read_checkpoint
+from trace_core.imaging.destination import checkpoint_path, partial_path
 from trace_core.imaging.domain import (
     BASE_MANIFEST_LIMITATIONS,
     NO_BLOCKER_LIMITATION,
@@ -16,6 +16,7 @@ from trace_core.imaging.domain import (
     ImagingBadRegion,
     ImagingDestinationError,
     ImagingManifest,
+    ImagingOperation,
     ImagingSource,
     ImagingSourceKind,
 )
@@ -62,43 +63,58 @@ def read_manifest_payload(path: Path) -> dict[str, object]:
     return payload
 
 
-def manifest_matches(
-    payload: dict[str, object], expected_bytes: int, expected_sha256: str, pieces: tuple[str, ...] | None = None
-) -> bool:
+def manifest_matches(payload: dict[str, object], operation: ImagingOperation, pieces: tuple[str, ...]) -> bool:
     try:
         manifest = ImagingManifest.model_validate(payload)
     except ValidationError:
         return False
-    if manifest.expected_bytes != expected_bytes or manifest.acquisition_sha256 != expected_sha256:
-        return False
-    if manifest.piecewise.chunk_size != PIECE_SIZE:
-        return False
-    return pieces is None or manifest.piecewise.hashes == pieces
+    return all(
+        (
+            manifest.operation_id == operation.id,
+            manifest.case_id == operation.case_id,
+            manifest.case_number == operation.case_number,
+            manifest.image_relpath == operation.image_relpath,
+            manifest.source.serial == operation.source_serial,
+            manifest.source.kind == operation.source_kind,
+            manifest.source.size_bytes == operation.source_size_bytes,
+            manifest.source.model == operation.source_model,
+            manifest.source.protection == operation.source_protection,
+            manifest.created_at == operation.created_at,
+            operation.readback_sha256 is None or manifest.readback_sha256 == operation.readback_sha256,
+            manifest.blocker_mode == manifest.source.blocker_mode == operation.blocker_mode,
+            manifest.evidence_class == evidence_class(manifest.source),
+            manifest.expected_bytes == operation.expected_bytes == manifest.copied_bytes == operation.copied_bytes,
+            manifest.acquisition_sha256 == operation.acquisition_sha256 == manifest.readback_sha256,
+            manifest.piecewise.chunk_size == PIECE_SIZE,
+            manifest.piecewise.count == len(pieces),
+            manifest.piecewise.hashes == pieces,
+        )
+    )
 
 
-def check_existing_manifest(manifest: Path, expected_bytes: int, expected_sha256: str, pieces: tuple[str, ...]) -> None:
+def check_existing_manifest(
+    manifest: Path, operation: ImagingOperation, pieces: tuple[str, ...], regions: tuple[ImagingBadRegion, ...]
+) -> None:
     payload = read_manifest_payload(manifest)
-    if not manifest_matches(payload, expected_bytes, expected_sha256, pieces):
+    if not manifest_matches(payload, operation, pieces) or bad_regions_from_payload(payload) != regions:
         raise ImagingDestinationError("The existing imaging manifest does not match the verified image.")
 
 
 def bad_regions_from_payload(payload: dict[str, object]) -> tuple[ImagingBadRegion, ...]:
     raw = payload.get("bad_regions")
-    if not isinstance(raw, list):
-        return ()
-    regions: list[ImagingBadRegion] = []
-    for item in raw:
-        if isinstance(item, dict):
-            try:
-                regions.append(ImagingBadRegion.model_validate(item))
-            except ValidationError:
-                continue
-    return tuple(regions)
-
-
-def checkpoint_regions(paths: OperationPaths) -> tuple[ImagingBadRegion, ...]:
-    payload = read_checkpoint(paths.checkpoint)
-    return bad_regions_from_payload(payload) if payload is not None else ()
+    limit = payload.get("offset", payload.get("expected_bytes"))
+    if not isinstance(raw, list) or not isinstance(limit, int):
+        raise ImagingDestinationError("Missing imaging damage record.")
+    try:
+        regions = tuple(ImagingBadRegion.model_validate(item, strict=True) for item in raw)
+    except ValidationError as exc:
+        raise ImagingDestinationError("Invalid imaging damage record.") from exc
+    end = 0
+    for region in regions:
+        if region.offset < end or region.offset + region.length > limit:
+            raise ImagingDestinationError("Invalid imaging damage range.")
+        end = region.offset + region.length
+    return regions
 
 
 def evidence_class(source: ImagingSource) -> EvidenceClass:

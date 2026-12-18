@@ -352,6 +352,8 @@ def _receipt_text(receipt: "BundleReceipt") -> Text:
     kv_row(body, "Output", str(receipt.path), LABEL_SM)
     kv_row(body, "Records", _records_label(receipt.records), LABEL_SM)
     kv_row(body, "Sealed", "yes" if receipt.sealed else "no", LABEL_SM)
+    if receipt.omitted_artifacts:
+        kv_row(body, "Omitted", ", ".join(receipt.omitted_artifacts), LABEL_SM)
     if receipt.first_seq is not None or receipt.last_seq is not None:
         first = "?" if receipt.first_seq is None else str(receipt.first_seq)
         last = "?" if receipt.last_seq is None else str(receipt.last_seq)
@@ -1003,6 +1005,8 @@ class ExportHubModal(_BaseModal):
             query=BundleQuery(case_number=self._case) if self._case else None,
             format=self._format,
             encrypt=self._encrypt,
+            gzip=self._gzip,
+            include_artifacts=self._include_artifacts,
             passphrase=self._passphrase if self._encrypt else None,
         )
         try:

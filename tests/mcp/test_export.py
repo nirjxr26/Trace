@@ -152,3 +152,13 @@ def test_exports_resource_lists_bundles(mcp_client: ClientHarness, temp_storage_
 
     payload = json.loads(asyncio.run(run()))
     assert [entry["name"] for entry in payload["items"]] == ["full.trcb"]
+
+
+@pytest.mark.parametrize("fmt", ["legacy", "csv", "html", "json", "jsonl"])
+def test_encrypted_plain_formats_never_publish(
+    mcp_client: ClientHarness, temp_storage_root: Path, monkeypatch: pytest.MonkeyPatch, fmt: str
+) -> None:
+    monkeypatch.setenv("TRACE_EXPORT_PASSPHRASE", PASSPHRASE)
+    response = _create(mcp_client, format=fmt, encrypt=True)
+    assert response.is_error
+    assert not (_root() / "full.trcb").exists()

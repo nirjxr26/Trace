@@ -237,6 +237,24 @@ def _check_payload(
 
 
 def cached_check(target: str | Path, channel: str = "stable") -> dict[str, Any]:
+    from trace_core.devices.operation_state import forensic_operation_active
+    from trace_core.updates.gate import ForensicOperationGate, GateDecision
+
+    payload = _release_check(target, channel)
+    if not payload.get("installable"):
+        return payload
+    decision = ForensicOperationGate(lambda _: forensic_operation_active()).can_install_update()
+    if decision is GateDecision.ALLOWED:
+        return payload
+    reason = (
+        "forensic operation active"
+        if decision is GateDecision.ACTIVE_OPERATION
+        else "forensic operation status unknown"
+    )
+    return {**payload, "installable": False, "block_reason": reason}
+
+
+def _release_check(target: str | Path, channel: str = "stable") -> dict[str, Any]:
     from trace_core.updates import cache as check_cache
     from trace_core.updates import selfheal
 

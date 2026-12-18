@@ -267,8 +267,13 @@ def test_device_links_filter_by_case_and_node(seed: Seed) -> None:
     assert [row["node"] for row in by_case] == [NODE_B]
     assert list(by_case[0]) == ["case_number", "node", "serial", "label", "linked_at", "linked_by"]
 
-    by_node = list(produce_device_links(seed.session, BundleQuery(device_serial=NODE_A)))
-    assert [row["case_number"] for row in by_node] == [CASE_A]
+    by_serial = list(produce_device_links(seed.session, BundleQuery(device_serial="SER-A")))
+    assert [row["case_number"] for row in by_serial] == [CASE_A]
+    seed.session.add(_observation(NODE_A, "OTHER", BASE, None))
+    seed.session.flush()
+    assert {row["serial"] for row in produce_device_observations(seed.session, BundleQuery(case_number=CASE_A))} == {
+        "SER-A"
+    }
 
 
 def test_imaging_operations_filter_by_case_and_order_by_creation(seed: Seed) -> None:
@@ -356,6 +361,7 @@ def test_manifest_over_the_record_cap_is_refused_with_a_reason(seed: Seed, temp_
     assert row["manifest"] is None
     assert row["reason"] is not None
     assert "record cap" in row["reason"]
+    assert row["manifest_attachment"] == row[ATTACHMENTS_KEY][0]["name"]
 
 
 def test_manifest_parse_failure_records_a_reason(seed: Seed, temp_storage_root: Path) -> None:

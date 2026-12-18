@@ -94,6 +94,7 @@ def _receipt_payload(receipt: BundleReceipt) -> dict[str, Any]:
         "format": receipt.format,
         "filters": receipt.filters,
         "records": receipt.records,
+        **({"omitted_artifacts": list(receipt.omitted_artifacts)} if receipt.omitted_artifacts else {}),
         "attachments": [
             {"name": item.name, "media_type": item.media_type, "size": item.size, "sha256": item.sha256}
             for item in receipt.attachments
@@ -136,6 +137,8 @@ def _print_receipt(receipt: BundleReceipt) -> None:
         ("KDF iterations", _opt(data["kdf_iterations"])),
         ("Elapsed", f"{data['elapsed_seconds']:.3f}s"),
     ]
+    if receipt.omitted_artifacts:
+        rows.append(("Omitted artifacts", ", ".join(receipt.omitted_artifacts)))
     _print_aligned(rows)
 
 

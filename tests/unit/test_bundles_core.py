@@ -727,3 +727,18 @@ def test_gzip_record_stream_decompresses_with_a_memory_bound() -> None:
     finally:
         tracemalloc.stop()
     assert peak < 6 * 1024 * 1024, f"decompression peak {peak} bytes is not bounded"
+
+
+def test_gzip_frames_cross_multiple_buffers_and_preserve_footer() -> None:
+    import gzip
+    import io
+
+    reader = object.__new__(BundleReader)
+    reader._manifest = {"records": [{"kind": "system", "version": 1, "count": 10001}], "attachments": []}
+    reader._header = {"compression": "gzip"}
+    small = struct.pack("<Q", 248) + bytes(248)
+    large = struct.pack("<Q", 1500000) + bytes(1500000)
+    payload = small * 5000 + large + small * 5000
+    handle = io.BytesIO(gzip.compress(payload) + b"footer")
+    assert b"".join(reader._iter_record_frames(handle)) == payload
+    assert handle.read() == b"footer"

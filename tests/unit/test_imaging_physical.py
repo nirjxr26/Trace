@@ -35,7 +35,7 @@ from trace_core.imaging.domain import (
     BlockerMode,
     ImagingDestinationError,
     ImagingInterruptedError,
-    ImagingSourceReadError,
+    ImagingMediaError,
     ImagingState,
 )
 from trace_core.imaging.service import ImagingService
@@ -390,12 +390,11 @@ def test_bad_region_is_zero_filled_and_recorded(
     source = synthetic.write_disk(tmp_path / "disk.dd", size=2 * 1024 * 1024)
     service = ImagingService(manager)
     original = FileSource.read
-    calls = {"count": 0}
 
     def fail_second(self: FileSource, size: int) -> bytes:
-        calls["count"] += 1
-        if calls["count"] == 2:
-            raise ImagingSourceReadError("simulated bad sector")
+        assert self._handle is not None
+        if 1024 * 1024 <= self._handle.tell() < 2 * 1024 * 1024:
+            raise ImagingMediaError("simulated bad sector")
         return original(self, size)
 
     monkeypatch.setattr(FileSource, "read", fail_second)
@@ -420,12 +419,11 @@ def test_bad_region_does_not_shift_later_source_bytes(
     source = synthetic.write_disk(tmp_path / "disk.dd", size=3 * 1024 * 1024)
     service = ImagingService(manager)
     original = FileSource.read
-    calls = {"count": 0}
 
     def fail_second(self: FileSource, size: int) -> bytes:
-        calls["count"] += 1
-        if calls["count"] == 2:
-            raise ImagingSourceReadError("simulated bad sector")
+        assert self._handle is not None
+        if 1024 * 1024 <= self._handle.tell() < 2 * 1024 * 1024:
+            raise ImagingMediaError("simulated bad sector")
         return original(self, size)
 
     monkeypatch.setattr(FileSource, "read", fail_second)
@@ -484,12 +482,11 @@ def test_verify_recovery_keeps_bad_regions(tmp_path: Path, temp_storage: Path, m
     source = synthetic.write_disk(tmp_path / "disk.dd", size=2 * 1024 * 1024)
     service = ImagingService(manager)
     original = FileSource.read
-    calls = {"count": 0}
 
     def fail_second(self: FileSource, size: int) -> bytes:
-        calls["count"] += 1
-        if calls["count"] == 2:
-            raise ImagingSourceReadError("simulated bad sector")
+        assert self._handle is not None
+        if 1024 * 1024 <= self._handle.tell() < 2 * 1024 * 1024:
+            raise ImagingMediaError("simulated bad sector")
         return original(self, size)
 
     monkeypatch.setattr(FileSource, "read", fail_second)
@@ -510,8 +507,195 @@ def test_verify_recovery_keeps_bad_regions(tmp_path: Path, temp_storage: Path, m
     interrupted = service.list_for_case(number)[0]
     assert interrupted.state is ImagingState.VERIFYING
     monkeypatch.setattr(ImagingService, "_verify_and_publish", original_verify)
+    checkpoint = next(temp_storage.rglob("image.partial.checkpoint.json"))
+    original_payload = checkpoint.read_bytes()
+    checkpoint.unlink()
+    with pytest.raises(ImagingDestinationError):
+        service.acquire(interrupted.id, str(source))
+    checkpoint.write_text(json.dumps({**json.loads(original_payload), "bad_regions": []}), encoding="utf-8")
+    with pytest.raises(ImagingDestinationError):
+        service.acquire(interrupted.id, str(source))
+    checkpoint.write_bytes(original_payload)
     completed = service.acquire(interrupted.id, str(source))
 
     payload = json.loads(_manifest_path(temp_storage, completed).read_text(encoding="utf-8"))
     assert completed.state is ImagingState.BYTE_VERIFIED
     assert len(payload["bad_regions"]) == 1
+
+
+def test_cancel_before_first_byte_can_restart_or_abandon(tmp_path: Path, temp_storage: Path) -> None:
+    manager = _manager(tmp_path)
+    service = ImagingService(manager)
+    number = _case(manager)
+    source = synthetic.write_disk(tmp_path / "disk.dd", size=2048)
+    operation = service.reserve(number)
+    with pytest.raises(ImagingInterruptedError):
+        service.acquire(operation.id, str(source), cancelled=lambda: True)
+    other = service.reserve(number)
+    from trace_core.cases.service import InvalidCaseStateError
+
+    with pytest.raises(InvalidCaseStateError):
+        service.acquire(operation.id, str(source))
+    service.abandon(other.id)
+    completed = service.acquire(operation.id, str(source))
+    assert _image_path(temp_storage, completed).read_bytes() == source.read_bytes()
+    interrupted = service.reserve(number)
+    with pytest.raises(ImagingInterruptedError):
+        service.acquire(interrupted.id, str(source), cancelled=lambda: True)
+    assert service.abandon(interrupted.id).state is ImagingState.FAILED
+
+
+def test_resume_preserves_uncommitted_tail(tmp_path: Path, temp_storage: Path) -> None:
+    service = ImagingService(manager := _manager(tmp_path))
+    operation = service.reserve(_case(manager))
+    source = synthetic.write_disk(tmp_path / "disk.dd", size=2 * 1024 * 1024)
+    positions: list[int] = []
+    with pytest.raises(ImagingInterruptedError):
+        service.acquire(
+            operation.id,
+            str(source),
+            progress=lambda done, _: positions.append(done),
+            cancelled=lambda: bool(positions),
+        )
+    partial = next(temp_storage.rglob("image.partial"))
+    with partial.open("ab") as handle:
+        handle.write(b"uncommitted")
+    completed = service.acquire(operation.id, str(source))
+    assert _image_path(temp_storage, completed).read_bytes() == source.read_bytes()
+    assert next(partial.parent.glob("uncommitted-*")).read_bytes() == b"uncommitted"
+
+
+def test_manifest_identity_and_actual_readback(tmp_path: Path, temp_storage: Path) -> None:
+    manager = _manager(tmp_path)
+    service = ImagingService(manager)
+    source = synthetic.write_disk(tmp_path / "disk.dd", size=2048)
+    completed = service.acquire(service.reserve(_case(manager)).id, str(source))
+    manifest = _manifest_path(temp_storage, completed)
+    data = json.loads(manifest.read_bytes())
+    for field, value in (
+        ("operation_id", str(completed.case_id)),
+        ("case_number", "wrong"),
+        ("piecewise", {**data["piecewise"], "count": 2}),
+        ("source", {**data["source"], "protection": "WRITABLE"}),
+    ):
+        manifest.write_text(json.dumps({**data, field: value}), encoding="utf-8")
+        assert not service.verify_image(completed.id)
+    manifest.write_text(json.dumps(data), encoding="utf-8")
+    image = _image_path(temp_storage, completed)
+    image.write_bytes(b"short")
+    assert not service.verify_image(completed.id)
+    event = AuditService(manager).list_events(AuditFilterDto(action=AuditAction.IMAGING_VERIFYING))[0]
+    details = json.loads(event.payload_json)["details"]
+    assert details["readback_sha256"] == hashlib.sha256(b"short").hexdigest()
+    assert details["readback_bytes"] == 5
+    assert details["complete"] is False
+
+
+def test_source_replaced_after_gate_is_refused(tmp_path: Path, temp_storage: Path) -> None:
+    from trace_core.imaging.domain import ImagingSourceChangedError
+
+    manager = _manager(tmp_path)
+    source = synthetic.write_disk(tmp_path / "disk.dd", size=4096)
+
+    class Swap(FakeDeviceService):
+        def check_device(self, node: str, *, inspection, allow_real_hardware: bool = False) -> GateCheck:
+            gate = super().check_device(node, inspection=inspection, allow_real_hardware=allow_real_hardware)
+            source.rename(tmp_path / "original.dd")
+            source.write_bytes(bytes(4096))
+            return gate
+
+    service = ImagingService(manager, device_service=cast(DeviceService, Swap(str(source), 4096)))
+    with pytest.raises(ImagingSourceChangedError):
+        service.acquire(service.reserve(_case(manager)).id, str(source), allow_real_hardware=True)
+    assert not list(temp_storage.rglob("image.raw"))
+
+
+def test_published_link_recovers_and_cleanup_failure_keeps_success(
+    tmp_path: Path, temp_storage: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from trace_core.imaging import acquisition
+
+    manager = _manager(tmp_path)
+    source = synthetic.write_disk(tmp_path / "disk.dd", size=4096)
+    service = ImagingService(manager)
+    operation = service.reserve(_case(manager))
+    publish = acquisition.publish_image
+
+    def stop(partial: Path, image: Path) -> None:
+        image.hardlink_to(partial)
+        raise RuntimeError("stopped")
+
+    def fail_cleanup(checkpoint: Path) -> None:
+        raise OSError("busy")
+
+    monkeypatch.setattr(acquisition, "publish_image", stop)
+    with pytest.raises(RuntimeError, match="stopped"):
+        service.acquire(operation.id, str(source))
+    monkeypatch.setattr(acquisition, "publish_image", publish)
+    monkeypatch.setattr(acquisition, "discard_checkpoint", fail_cleanup)
+    completed = service.acquire(operation.id, str(source))
+    assert completed.state is ImagingState.BYTE_VERIFIED
+    assert len(AuditService(manager).list_events(AuditFilterDto(action=AuditAction.IMAGING_COMPLETED))) == 1
+
+
+def test_losing_unseal_preserves_existing_winner(
+    tmp_path: Path, temp_storage: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manager = _manager(tmp_path)
+    source = synthetic.write_disk(tmp_path / "disk.dd", size=4096)
+    service = ImagingService(manager)
+    completed = service.acquire(service.reserve(_case(manager)).id, str(source))
+    service.seal_image(completed.id, "correct-passphrase")
+    out = tmp_path / "unsealed.raw"
+
+    def lose(sealed: Path, target: Path, passphrase: str) -> str:
+        target.write_bytes(b"winner")
+        raise ValidationError("collision")
+
+    monkeypatch.setattr("trace_core.imaging.sealing.open_sealed", lose)
+    with pytest.raises(ValidationError, match="collision"):
+        service.open_sealed_image(completed.id, "correct-passphrase", out)
+    assert out.read_bytes() == b"winner"
+
+
+def test_resume_checks_damage_journal_and_keeps_recovered_ranges(
+    tmp_path: Path, temp_storage: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from trace_core.imaging import acquisition
+
+    manager = _manager(tmp_path)
+    service = ImagingService(manager)
+    operation = service.reserve(_case(manager))
+    unit = 1024 * 1024
+    source = synthetic.write_disk(tmp_path / "disk.dd", size=3 * unit)
+    original = FileSource.read
+
+    def damaged(self: FileSource, size: int) -> bytes:
+        assert self._handle is not None
+        position = self._handle.tell()
+        if any(position <= bad < position + size for bad in (512, unit + 512)):
+            raise ImagingMediaError("damaged sector")
+        return original(self, size)
+
+    monkeypatch.setattr(FileSource, "read", damaged)
+    monkeypatch.setattr(acquisition, "_CHECKPOINT_BYTES", unit - 1)
+    positions: list[int] = []
+    with pytest.raises(ImagingInterruptedError):
+        service.acquire(
+            operation.id,
+            str(source),
+            progress=lambda done, _: positions.append(done),
+            cancelled=lambda: len(positions) == 2,
+        )
+    journal = next(temp_storage.rglob("*.regions"))
+    saved = journal.read_bytes()
+    assert len(saved.splitlines()) == 2
+    journal.write_bytes(saved.replace(b"damaged", b"changed"))
+    with pytest.raises(ImagingDestinationError):
+        service.acquire(operation.id, str(source))
+    journal.write_bytes(saved)
+    completed = service.acquire(operation.id, str(source))
+    assert service.verify_image(completed.id)
+    manifest = json.loads(_manifest_path(temp_storage, completed).read_bytes())
+    assert [region["offset"] for region in manifest["bad_regions"]] == [512, unit + 512]
+    assert not journal.exists()

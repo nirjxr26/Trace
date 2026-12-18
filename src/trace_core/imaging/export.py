@@ -13,9 +13,9 @@ from sqlalchemy.orm import Session
 
 from trace_core.bundles.registry import RecordSpec, register_producer, register_record
 from trace_core.bundles.selection import BundleQuery
-from trace_core.bundles.spec import RECORD_MAX_BYTES
+from trace_core.bundles.spec import ATTACHMENT_MAX_BYTES, RECORD_MAX_BYTES
 from trace_core.cases.domain import normalize_number
-from trace_core.core.canonical import canonical_ts, coerce_utc_required
+from trace_core.core.canonical import canonical_json, canonical_ts, coerce_utc_required
 from trace_core.core.fs import check_contained
 from trace_core.core.settings import settings
 from trace_core.imaging.models import ImagingOperationModel
@@ -130,8 +130,10 @@ def _read_manifest(root: Path, relpath: str | None) -> tuple[dict[str, Any] | No
         return None, "manifest file is missing", None
     if not S_ISREG(info.st_mode):
         return None, "manifest is not a regular file", None
+    if info.st_size > ATTACHMENT_MAX_BYTES:
+        return None, "manifest exceeds attachment cap", None
     if info.st_size > RECORD_MAX_BYTES:
-        return None, f"manifest is {info.st_size} bytes, over the {RECORD_MAX_BYTES} byte record cap", None
+        return None, f"manifest is {info.st_size} bytes, over the {RECORD_MAX_BYTES} byte record cap", target
     try:
         target = check_contained(target, root, what="imaging manifest")
     except ValueError:
@@ -185,6 +187,10 @@ def produce_imaging_manifests(session: Session, query: BundleQuery) -> Iterable[
             "manifest": manifest,
             "reason": reason,
         }
+        if manifest is not None and len(canonical_json({"kind": KIND_MANIFEST, "v": 2, **record})) > RECORD_MAX_BYTES:
+            record.update(manifest=None, reason="wrapped manifest exceeds record cap")
+        if record["manifest"] is None and manifest_path is not None:
+            record["manifest_attachment"] = f"{row.id}-manifest.json"
         if attachments:
             record[ATTACHMENTS_KEY] = attachments
         yield record

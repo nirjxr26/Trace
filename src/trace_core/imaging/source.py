@@ -1,8 +1,12 @@
+import errno
 import os
+import stat
+import sys
 from pathlib import Path
 from typing import BinaryIO, Protocol
 
 from trace_core.imaging.domain import (
+    ImagingMediaError,
     ImagingSource,
     ImagingSourceChangedError,
     ImagingSourceKind,
@@ -41,7 +45,10 @@ class _SourceBase:
         try:
             return self._handle.read(size)
         except OSError as exc:
-            raise ImagingSourceReadError(f"The {self.kind} source could not be read.") from exc
+            code = getattr(exc, "winerror", None)
+            if (code is not None and code not in (23, 27)) or (code is None and exc.errno != errno.EIO):
+                raise ImagingSourceUnavailableError("Source read failed outside the media recovery policy.") from exc
+            raise ImagingMediaError(f"The {self.kind} source could not be read.") from exc
 
     def seek(self, offset: int) -> None:
         if self._handle is None:
@@ -125,25 +132,31 @@ class FileSource(_SourceBase):
 class BlockDeviceSource(_SourceBase):
     kind = "physical"
 
-    def __init__(self, node: str) -> None:
+    def __init__(self, source: ImagingSource, expected_stat: os.stat_result | None) -> None:
         super().__init__()
-        self.node = node
+        self.node = source.node
+        self._expected = expected_stat
+        self._source = source
+        self.sector_size = 512
         self._identity: tuple[int, int] | None = None
 
     def _open(self, offset: int) -> BinaryIO:
         fd: int | None = None
         try:
-            _, fd = self._open_read_only()
+            native, fd = self._open_read_only()
+            self._validate_handle(fd, native)
             identity = self._identity_of(fd)
             if offset:
                 os.lseek(fd, offset, os.SEEK_SET)
-            handle = os.fdopen(fd, "rb")
+            handle = os.fdopen(fd, "rb", buffering=0)
             fd = None
             self._identity = identity
             return handle
-        except OSError as exc:
+        except (OSError, ValueError, ImagingSourceChangedError) as exc:
             if fd is not None:
                 os.close(fd)
+            if isinstance(exc, ImagingSourceChangedError):
+                raise
             raise ImagingSourceUnavailableError("The physical source could not be opened read-only.") from exc
 
     def _ready(self) -> bool:
@@ -179,6 +192,32 @@ class BlockDeviceSource(_SourceBase):
         flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
         return None, os.open(self.node, flags)
 
+    def _validate_handle(self, fd: int, native: int | None) -> None:
+        if native is not None:
+            from trace_core.devices.win32 import handle_identity
+
+            serial, size, sector = handle_identity(native)
+        else:
+            info = os.fstat(fd)
+            if self._expected is None or not os.path.samestat(info, self._expected):
+                raise ImagingSourceChangedError("The source changed before opening.")
+            if stat.S_ISREG(info.st_mode):
+                if info.st_size != self._source.size_bytes or info.st_mtime_ns != self._expected.st_mtime_ns:
+                    raise ImagingSourceChangedError("The source file changed.")
+                return
+            if sys.platform != "linux" or not stat.S_ISBLK(info.st_mode):
+                raise ImagingSourceChangedError("Cannot establish the physical device identity.")
+            dev = Path("/sys/dev/block") / f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
+            serial_path = dev / "device/serial"
+            if not serial_path.is_file():
+                serial_path = dev / "serial"
+            serial = serial_path.read_text(encoding="utf-8").strip()
+            size = int((dev / "size").read_text()) * 512
+            sector = int((dev / "queue/logical_block_size").read_text())
+        if not serial or serial != self._source.serial or size != self._source.size_bytes or sector <= 0:
+            raise ImagingSourceChangedError("The open device does not match the inspection.")
+        self.sector_size = sector
+
     def _identity_of(self, fd: int) -> tuple[int, int]:
         file_stat = os.fstat(fd)
         return file_stat.st_dev, file_stat.st_ino
@@ -186,7 +225,7 @@ class BlockDeviceSource(_SourceBase):
 
 def open_source(source: ImagingSource, expected_stat: os.stat_result | None = None) -> SourceReader:
     if source.kind is ImagingSourceKind.OS:
-        return BlockDeviceSource(source.node)
+        return BlockDeviceSource(source, expected_stat)
     if expected_stat is None:
         raise ImagingSourceUnavailableError("The fixture source has no recorded file identity.")
     return FileSource(Path(source.node), expected_stat)

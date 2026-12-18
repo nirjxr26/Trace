@@ -1,10 +1,14 @@
 """Bundle export, decryption, verification and listing service."""
 
 import importlib
+import os
+import shutil
+import tempfile
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from itertools import groupby
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +24,7 @@ from trace_core.bundles.receipt import AttachmentReceipt, BundleReceipt, BundleV
 from trace_core.bundles.records import SYSTEM_KIND, ensure_system_record
 from trace_core.bundles.registry import get_record, producer_for
 from trace_core.bundles.selection import BundleQuery
-from trace_core.bundles.spec import CONTAINER_VERSION, SEAL_AAD, SPEC
+from trace_core.bundles.spec import ATTACHMENT_MAX_BYTES, CONTAINER_VERSION, SEAL_AAD, SPEC
 from trace_core.bundles.writer import BundleWriter
 from trace_core.core import sealed_stream
 from trace_core.core.canonical import canonical_ts
@@ -28,7 +32,14 @@ from trace_core.core.clock import now_utc
 from trace_core.core.database import session as session_mod
 from trace_core.core.database.session import DatabaseSessionManager, sanitized_db_identity
 from trace_core.core.errors import ValidationError
-from trace_core.core.fs import atomic_write_bytes, atomic_write_lines, check_contained, ensure_dir, sha256_file
+from trace_core.core.fs import (
+    atomic_write_bytes,
+    atomic_write_lines,
+    check_contained,
+    ensure_dir,
+    fsync_dir,
+    sha256_file,
+)
 from trace_core.core.operators import current_identity, find_operator
 from trace_core.core.settings import settings
 
@@ -78,6 +89,8 @@ def export_bundle(manager: DatabaseSessionManager | None, request: ExportRequest
     query = request.query.normalize() if request.query is not None else None
     _validate_query(profile, query)
     fmt = request.format.lower()
+    if fmt != "bundle" and (request.encrypt or request.gzip or request.include_artifacts):
+        raise BundleUnsupportedError("Encryption, compression and attachments require bundle format")
     if fmt == "legacy":
         if profile.name != "audit-full":
             raise BundleUnsupportedError("Legacy JSONL export is only available for audit-full")
@@ -105,6 +118,21 @@ def decrypt_bundle(
     if destination.resolve() == source.resolve():
         raise ValidationError("Refusing to decrypt a bundle onto itself")
     ensure_dir(destination.parent)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
+        staged = Path(directory) / destination.name
+        receipt = _decrypt_to(source, staged, passphrase, started)
+        if force:
+            os.replace(staged, destination)
+        else:
+            try:
+                os.link(staged, destination)
+            except FileExistsError as exc:
+                raise ValidationError("The output file already exists.") from exc
+        fsync_dir(destination.parent)
+        return replace(receipt, path=destination)
+
+
+def _decrypt_to(source: Path, destination: Path, passphrase: str | None, started: float) -> BundleReceipt:
     kdf_iterations: int | None = None
     sealed = False
     if _has_magic(source, sealed_stream.MAGIC):
@@ -127,17 +155,14 @@ def decrypt_bundle(
                 kdf_iterations = iterations
             sealed = True
         else:
-            atomic_write_bytes(destination, source.read_bytes())
-    try:
-        return _receipt_for_plain(
-            destination,
-            sealed=sealed,
-            kdf_iterations=kdf_iterations,
-            elapsed_seconds=time.monotonic() - started,
-        )
-    except BaseException:
-        destination.unlink(missing_ok=True)
-        raise
+            with source.open("rb") as reader, destination.open("xb") as writer:
+                os.chmod(destination, 0o600)
+                shutil.copyfileobj(reader, writer, 1024 * 1024)
+                writer.flush()
+                os.fsync(writer.fileno())
+    return _receipt_for_plain(
+        destination, sealed=sealed, kdf_iterations=kdf_iterations, elapsed_seconds=time.monotonic() - started
+    )
 
 
 def verify_bundle(
@@ -309,18 +334,26 @@ def _export_container(
             captured_at=canonical_ts(now_utc()),
         )
         attachments: list[tuple[str, str, Path]] = []
+        omitted: list[str] = []
         with writer:
             for kind, payload in _iter_records(session, manager, profile, selected):
                 data, produced = _split_attachments(payload)
-                attachments.extend(produced)
+                if kind == "imaging_manifest" and data.get("reason") and not data.get("manifest_attachment"):
+                    omitted.append(f"{data['operation_id']}-manifest.json: {data['reason']}")
+                for name, media_type, path in produced:
+                    if not request.include_artifacts:
+                        omitted.append(name)
+                    elif path.stat().st_size > ATTACHMENT_MAX_BYTES:
+                        omitted.append(f"{name}: exceeds attachment cap")
+                    else:
+                        attachments.append((name, media_type, path))
                 writer.add(kind, data)
-            if request.include_artifacts:
-                for name, media_type, source in attachments:
-                    writer.add_attachment(name, media_type, source)
-            elif attachments:
+            for name, media_type, source in attachments:
+                writer.add_attachment(name, media_type, source)
+            if omitted:
                 writer.mark_subset()
         receipt = writer.close()
-    return receipt
+    return replace(receipt, omitted_artifacts=tuple(omitted))
 
 
 class _SeqBounds:
@@ -362,19 +395,6 @@ def _rendered_rows(
         yield row
 
 
-def _csv_columns(
-    session: Session,
-    manager: DatabaseSessionManager,
-    profile: Profile,
-    query: BundleQuery,
-    system: dict[str, Any],
-) -> list[str]:
-    columns: dict[str, None] = {}
-    for kind, payload in _iter_records(session, manager, profile, query, system=system):
-        columns.update(dict.fromkeys(_rendered_payload(kind, payload)))
-    return list(columns)
-
-
 def _export_rendered(
     manager: DatabaseSessionManager,
     request: ExportRequest,
@@ -392,23 +412,16 @@ def _export_rendered(
     bounds = _SeqBounds()
     with manager.session() as session:
         system = _system_record(session, manager)
+        rows = _rendered_rows(session, manager, profile, selected, system, counts, bounds)
         if fmt == "html":
-            rows_by_kind: dict[str, list[dict[str, Any]]] = {}
-            for kind, payload in _iter_records(session, manager, profile, selected, system=system):
-                row = _rendered_payload(kind, payload)
-                rows_by_kind.setdefault(kind, []).append(row)
-                counts[kind] = counts.get(kind, 0) + 1
-                bounds.add(row.get("seq"))
-            sections = [(f"{kind} (v{_record_version(kind)})", rows) for kind, rows in rows_by_kind.items()]
-            text = formats.render_html(profile.name, sections)
-            atomic_write_lines(target, text.splitlines(keepends=True))
+            sections = (
+                (f"{kind} (v{_record_version(kind)})", group)
+                for kind, group in groupby(rows, key=lambda row: row["kind"])
+            )
+            atomic_write_lines(target, formats.iter_html(profile.name, sections))
         elif fmt == "csv":
-            columns = _csv_columns(session, manager, profile, selected, system)
-            rows = _rendered_rows(session, manager, profile, selected, system, counts, bounds)
-            projected = ([row.get(column) for column in columns] for row in rows)
-            atomic_write_lines(target, formats.iter_csv(projected, columns))
+            atomic_write_lines(target, formats.iter_table_csv(rows))
         else:
-            rows = _rendered_rows(session, manager, profile, selected, system, counts, bounds)
             if fmt == "jsonl":
                 atomic_write_lines(target, formats.iter_jsonl(rows))
             else:
