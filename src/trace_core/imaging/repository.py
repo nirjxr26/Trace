@@ -1,9 +1,12 @@
+import json
 from datetime import datetime
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from trace_core.audit.domain import AuditAction
+from trace_core.audit.models import AuditEventModel
 from trace_core.core.clock import now_utc
 from trace_core.imaging.domain import (
     FAILURE_STATES,
@@ -74,6 +77,21 @@ class SqlAlchemyImagingRepository:
             readback_sha256=readback_sha256,
         )
         return model
+
+    def verification_details(self, operation: ImagingOperation) -> dict[str, object]:
+        statement = (
+            select(AuditEventModel.payload_json)
+            .where(
+                AuditEventModel.subject_case_id == operation.case_id,
+                AuditEventModel.action == AuditAction.IMAGING_VERIFYING.value,
+            )
+            .order_by(AuditEventModel.seq.desc())
+        )
+        for payload in self.session.scalars(statement).yield_per(100):
+            details = json.loads(payload)["details"]
+            if details.get("operation_id") == str(operation.id) and "bad_region_count" in details:
+                return dict(details)
+        return {}
 
     def _has_blocking(self, case_id: UUID | None = None) -> bool:
         statement = select(ImagingOperationModel.id).where(ImagingOperationModel.state.not_in(_INACTIVE_VALUES))
@@ -151,6 +169,7 @@ class SqlAlchemyImagingRepository:
             return None
         model.state = ImagingState.ACQUIRING.value
         model.failure_category = None
+        model.finished_at = None
         model.started_at = started_at
         model.updated_at = started_at
         self.session.flush()

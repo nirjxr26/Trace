@@ -1,5 +1,7 @@
 import hashlib
 import os
+import shutil
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO, Protocol
@@ -8,12 +10,15 @@ from uuid import UUID
 from trace_core.audit.builder import for_imaging_event
 from trace_core.audit.domain import AuditAction
 from trace_core.audit.service import AuditService
+from trace_core.cases.domain import require_no_active_imaging
 from trace_core.cases.repository import SqlAlchemyCaseRepository
 from trace_core.cases.service import CaseNotFoundError, InvalidCaseStateError, as_invalid_state
 from trace_core.core.canonical import canonical_json
 from trace_core.core.clock import now_utc
+from trace_core.core.domain import InvariantViolationError
 from trace_core.core.errors import AuthorizationError, NotFoundError
-from trace_core.core.fs import ensure_dir
+from trace_core.core.fs import atomic_write_bytes, ensure_dir, fsync_dir
+from trace_core.core.logging import get_logger
 from trace_core.core.operators import require_mutator
 from trace_core.core.service import BaseService
 from trace_core.core.settings import settings
@@ -66,19 +71,19 @@ from trace_core.imaging.repository import SqlAlchemyImagingRepository
 from trace_core.imaging.software_block import preflight_software_write_block
 from trace_core.imaging.source import SourceReader, open_source
 from trace_core.imaging.stream import (
+    CHUNK_SIZE,
     PIECE_SIZE,
     Cancelled,
     HashLike,
     Progress,
     ProgressWithDigest,
     copy_raw_with_regions,
-    hash_stream,
 )
 
 _CHECKPOINT_BYTES = 64 * 1024 * 1024
 _PARTIAL_MISMATCH = "The partial image does not match the resume checkpoint."
 
-_AcquiringState = tuple[int, str, tuple[ImagingBadRegion, ...], HashLike]
+_AcquiringState = tuple[int, str, tuple[ImagingBadRegion, ...], HashLike, os.stat_result]
 
 
 class HardwareOptInDevice(Protocol):
@@ -202,6 +207,12 @@ class AcquisitionWorkflow(BaseService):
             attest_hardware_write_block,
             no_write_blocker,
         )
+        source_stat: os.stat_result | None = None
+        if device.kind.value == ImagingSourceKind.OS.value and not device.node.startswith("\\\\.\\"):
+            try:
+                source_stat = os.stat(device.node)
+            except OSError as exc:
+                raise ImagingSourceUnavailableError("Cannot bind the physical source.") from exc
         inspection = device_service.inspect_device(device.node, allow_real_hardware=allow_real_hardware)
         gate = device_service.check_device(device.node, inspection=inspection, allow_real_hardware=allow_real_hardware)
         if gate.verdict is not WpVerdict.READ_ONLY:
@@ -211,7 +222,6 @@ class AcquisitionWorkflow(BaseService):
             raise ImagingSourceUnavailableError("The source does not report a byte size.")
         self._require_resume_identity(operation, inspection, device)
         kind = ImagingSourceKind(device.kind.value)
-        source_stat: os.stat_result | None = None
         if kind is ImagingSourceKind.FILE:
             source_stat = self._fixture_source_stat(device)
         source = ImagingSource(
@@ -238,6 +248,8 @@ class AcquisitionWorkflow(BaseService):
             return
         if inspection.fingerprint.serial.value != operation.source_serial:
             raise ImagingSourceChangedError("The resumed source is not the device that was originally selected.")
+        if inspection.fingerprint.model != operation.source_model or device.kind.value != operation.source_kind:
+            raise ImagingSourceChangedError("The resumed source identity changed.")
         if device.size_bytes != operation.expected_bytes:
             raise ImagingSourceChangedError("The resumed source changed size since the original acquisition.")
 
@@ -292,6 +304,11 @@ class AcquisitionWorkflow(BaseService):
             payload = read_checkpoint(paths.checkpoint)
         if payload is None or not paths.case_dir.is_dir() or not paths.partial.is_file():
             raise ImagingDestinationError("No usable resume checkpoint exists for this operation.")
+        if (
+            payload.get("operation_id", str(operation.id)) != str(operation.id)
+            or payload.get("blocker_mode", operation.blocker_mode.value) != operation.blocker_mode.value
+        ):
+            raise ImagingDestinationError("The checkpoint does not match this operation.")
         if payload.get("source_serial") != operation.source_serial:
             raise ImagingSourceChangedError("The resume checkpoint belongs to a different source.")
         if payload.get("expected_bytes") != operation.expected_bytes:
@@ -302,7 +319,7 @@ class AcquisitionWorkflow(BaseService):
         offset = payload.get("offset")
         if not isinstance(offset, int) or offset < 0 or offset > expected:
             raise ImagingDestinationError("The resume checkpoint has an invalid offset.")
-        if paths.partial.stat().st_size != offset:
+        if paths.partial.is_symlink() or paths.partial.stat().st_size < offset:
             raise ImagingDestinationError(_PARTIAL_MISMATCH)
         return payload
 
@@ -314,10 +331,26 @@ class AcquisitionWorkflow(BaseService):
         digest = payload.get("digest")
         if not isinstance(offset, int) or not isinstance(digest, str) or len(digest) != SHA256_HEX_LENGTH:
             raise ImagingDestinationError("The checkpoint has no completed-copy digest.")
+        regions = self._read_regions(paths.checkpoint, payload)
         hasher = hashlib.sha256()
-        if self._partial_digest(paths.partial, hasher) != digest:
-            raise ImagingDestinationError(_PARTIAL_MISMATCH)
-        return offset, digest, bad_regions_from_payload(payload), hasher
+        with paths.partial.open("rb") as handle:
+            identity = os.fstat(handle.fileno())
+            bound = payload.get("partial_identity")
+            if ("operation_id" in payload or bound is not None or offset == 0) and bound != [
+                identity.st_dev,
+                identity.st_ino,
+            ]:
+                raise ImagingDestinationError(_PARTIAL_MISMATCH)
+            remaining = offset
+            while remaining:
+                chunk = handle.read(min(remaining, CHUNK_SIZE))
+                if not chunk:
+                    raise ImagingDestinationError(_PARTIAL_MISMATCH)
+                hasher.update(chunk)
+                remaining -= len(chunk)
+            if hasher.hexdigest() != digest:
+                raise ImagingDestinationError(_PARTIAL_MISMATCH)
+        return offset, digest, regions, hasher, identity
 
     def _resume_claim(
         self, operation: ImagingOperation, source: ImagingSource, started_at: datetime
@@ -328,11 +361,12 @@ class AcquisitionWorkflow(BaseService):
             case = cases.lock_for_imaging(operation.case_id)
             if case is None:
                 raise CaseNotFoundError(operation.case_number)
+            imaging = SqlAlchemyImagingRepository(uow.session)
             try:
                 require_eligible_case(case.status, case.is_deleted)
-            except ImagingTransitionError as exc:
+                require_no_active_imaging(imaging.has_blocking_operation(case.id))
+            except (ImagingTransitionError, InvariantViolationError) as exc:
                 raise as_invalid_state(exc) from exc
-            imaging = SqlAlchemyImagingRepository(uow.session)
             claimed = imaging.resume_claim(operation.id, started_at)
             if claimed is None:
                 raise NotFoundError(_IMAGING_OPERATION, str(operation.id))
@@ -351,19 +385,45 @@ class AcquisitionWorkflow(BaseService):
             )
             return claimed
 
-    @staticmethod
-    def _prepare_writer(case_dir: Path, partial: Path, offset: int, hasher: HashLike) -> BinaryIO:
-        if offset == 0:
+    def _prepare_writer(
+        self, paths: OperationPaths, source: ImagingSource, offset: int, identity: os.stat_result | None
+    ) -> BinaryIO:
+        case_dir, partial = paths.case_dir, paths.partial
+        if identity is None:
             try:
                 case_dir.mkdir(exist_ok=False, mode=0o700)
             except FileExistsError as exc:
                 raise ImagingDestinationExistsError("The imaging operation directory already exists.") from exc
             except OSError as exc:
                 raise ImagingDestinationError("The imaging operation directory could not be created.") from exc
-            return open_partial(partial)
-        if not case_dir.is_dir() or not partial.is_file():
+        elif not case_dir.is_dir() or not partial.is_file():
             raise ImagingDestinationError("The partial image disappeared before resume.")
-        return open_partial(partial, resume=True)
+        writer = open_partial(partial, resume=identity is not None)
+        try:
+            self._guard_destination(partial, source)
+            if identity is None:
+                return writer
+            current = os.fstat(writer.fileno())
+            if (
+                not os.path.samestat(current, identity)
+                or current.st_size != identity.st_size
+                or current.st_mtime_ns != identity.st_mtime_ns
+                or current.st_nlink != 1
+            ):
+                raise ImagingDestinationError(_PARTIAL_MISMATCH)
+            if current.st_size > offset:
+                with tempfile.NamedTemporaryFile(dir=case_dir, prefix="uncommitted-", delete=False) as tail:
+                    writer.seek(offset)
+                    shutil.copyfileobj(writer, tail, CHUNK_SIZE)
+                    tail.flush()
+                    os.fsync(tail.fileno())
+                fsync_dir(case_dir)
+                writer.truncate(offset)
+            writer.seek(offset)
+            return writer
+        except BaseException:
+            writer.close()
+            raise
 
     @staticmethod
     def _check_synthetic_source(
@@ -384,28 +444,25 @@ class AcquisitionWorkflow(BaseService):
         cancelled: Cancelled | None,
         state: _AcquiringState | None = None,
     ) -> tuple[ImagingOperation, tuple[ImagingBadRegion, ...]]:
-        case_dir, partial, checkpoint = paths.case_dir, paths.partial, paths.checkpoint
+        case_dir, checkpoint = paths.case_dir, paths.checkpoint
         writer: BinaryIO | None = None
         reader = open_source(source, source_stat)
-        if offset:
-            if state is None:
-                state = self._acquiring_state(operation, paths)
-            offset, initial_digest, prior_regions, hasher = state
+        if state is not None:
+            offset, initial_digest, prior_regions, hasher, identity = state
         else:
-            initial_digest = ""
-            prior_regions = ()
             hasher = hashlib.sha256()
+            initial_digest = hasher.hexdigest()
+            prior_regions = ()
+            identity = None
         live_regions = list(prior_regions)
-        resume_progress, resume_cancelled = self._checkpoint_callbacks(
-            operation, source, checkpoint, offset, progress, cancelled, live_regions, initial_digest
-        )
-
         try:
             ensure_dir(case_dir.parent)
-            writer = self._prepare_writer(case_dir, partial, offset, hasher)
             reader.open(offset)
-            self._guard_destination(partial, source)
-            copied, stream_digest, new_regions = copy_raw_with_regions(
+            writer = self._prepare_writer(paths, source, offset, identity)
+            resume_progress, resume_cancelled = self._checkpoint_callbacks(
+                operation, source, checkpoint, offset, progress, cancelled, live_regions, initial_digest, writer
+            )
+            copied, digest, bad_regions = copy_raw_with_regions(
                 reader,
                 writer,
                 operation.expected_bytes or 0,
@@ -413,20 +470,18 @@ class AcquisitionWorkflow(BaseService):
                 progress_with_digest=resume_progress,
                 digest=hasher,
                 cancelled=resume_cancelled,
-                on_bad_region=live_regions.append,
+                regions=live_regions,
             )
             writer.flush()
             os.fsync(writer.fileno())
+            identity = os.fstat(writer.fileno())
             writer.close()
             writer = None
             reader.verify_unchanged()
             reader.close()
-            self._check_synthetic_source(source, stream_digest, new_regions, offset)
-            digest = stream_digest
-            bad_regions = tuple(live_regions)
+            self._check_synthetic_source(source, digest, bad_regions, offset)
             write_checkpoint(
-                checkpoint,
-                self._checkpoint_data(operation, source, copied + offset, digest, bad_regions),
+                checkpoint, self._checkpoint_data(operation, source, copied + offset, digest, identity, bad_regions)
             )
         except ImagingInterruptedError:
             self._close_writer(writer)
@@ -438,7 +493,7 @@ class AcquisitionWorkflow(BaseService):
             self._close_reader(reader)
             self._fail_operation(operation, _failure_for(exc))
             raise
-        verifying = self._mark_verifying(operation, copied + offset, digest, bad_regions)
+        verifying = self._mark_verifying(operation, copied + offset, digest, bad_regions, evidence_class(source))
         return verifying, bad_regions
 
     @staticmethod
@@ -447,9 +502,12 @@ class AcquisitionWorkflow(BaseService):
         source: ImagingSource,
         offset: int,
         digest: str,
-        bad_regions: tuple[ImagingBadRegion, ...] | list[ImagingBadRegion],
+        identity: os.stat_result,
+        bad_regions: tuple[ImagingBadRegion, ...] = (),
     ) -> dict[str, object]:
         return {
+            "operation_id": str(operation.id),
+            "partial_identity": [identity.st_dev, identity.st_ino],
             "offset": offset,
             "expected_bytes": operation.expected_bytes or 0,
             "source_serial": source.serial,
@@ -469,36 +527,59 @@ class AcquisitionWorkflow(BaseService):
         offset: int,
         progress: Progress | None,
         cancelled: Cancelled | None,
-        bad_regions: list[ImagingBadRegion] | None = None,
-        digest: str = "",
+        regions: list[ImagingBadRegion],
+        digest: str,
+        writer: BinaryIO,
     ) -> tuple[ProgressWithDigest, Cancelled]:
         position = offset
         digest_value = digest
-        regions = bad_regions if bad_regions is not None else []
+        saved = offset
+        recorded = 0
+        journal = checkpoint.with_suffix(".regions")
+        region_hash = hashlib.sha256()
+        identity = os.fstat(writer.fileno())
 
         def _write_checkpoint() -> None:
-            if not digest_value:
-                return
-            write_checkpoint(
-                checkpoint,
-                AcquisitionWorkflow._checkpoint_data(operation, source, position, digest_value, regions),
-            )
+            nonlocal saved, recorded
+            writer.flush()
+            os.fsync(writer.fileno())
+            data = AcquisitionWorkflow._checkpoint_data(operation, source, position, digest_value, identity)
+            if regions:
+                if recorded < len(regions):
+                    lines = b"".join(canonical_json(region.model_dump()) + b"\n" for region in regions[recorded:])
+                    if not recorded:
+                        atomic_write_bytes(journal, lines)
+                    else:
+                        if journal.is_symlink() or journal.stat().st_nlink != 1:
+                            raise ImagingDestinationError("Invalid damage journal.")
+                        with journal.open("ab") as handle:
+                            handle.write(lines)
+                            handle.flush()
+                            os.fsync(handle.fileno())
+                    region_hash.update(lines)
+                    recorded = len(regions)
+                data.update(region_count=recorded, region_digest=region_hash.hexdigest())
+            write_checkpoint(checkpoint, data)
+            saved = position
 
         def _progress(done: int, total: int, running_digest: str) -> None:
             nonlocal position, digest_value
             position = done
             digest_value = running_digest
-            if done - offset >= _CHECKPOINT_BYTES and done % _CHECKPOINT_BYTES == 0:
+            if done - saved >= _CHECKPOINT_BYTES and done < total:
                 _write_checkpoint()
             if progress is not None:
                 progress(done, total)
 
         def _cancelled() -> bool:
             if cancelled is not None and cancelled():
-                _write_checkpoint()
+                if position != saved:
+                    _write_checkpoint()
                 return True
             return False
 
+        if offset == 0:
+            _write_checkpoint()
         return _progress, _cancelled
 
     @staticmethod
@@ -509,16 +590,76 @@ class AcquisitionWorkflow(BaseService):
             pass
 
     @staticmethod
-    def _partial_digest(partial: Path, hasher: HashLike) -> str:
-        with partial.open("rb") as handle:
-            return hash_stream(handle, hasher)
+    def _read_regions(checkpoint: Path, payload: dict[str, object]) -> tuple[ImagingBadRegion, ...]:
+        count = payload.get("region_count")
+        if count is not None:
+            if not isinstance(count, int) or count < 1:
+                raise ImagingDestinationError("Invalid damage journal count.")
+            import json
+
+            digest = hashlib.sha256()
+            records = []
+            try:
+                with checkpoint.with_suffix(".regions").open("rb") as handle:
+                    for _ in range(count):
+                        line = handle.readline(8192)
+                        digest.update(line)
+                        records.append(json.loads(line))
+            except (OSError, ValueError) as exc:
+                raise ImagingDestinationError("Cannot read the damage journal.") from exc
+            if digest.hexdigest() != payload.get("region_digest"):
+                raise ImagingDestinationError("The damage journal changed.")
+            payload = {**payload, "bad_regions": records}
+        return bad_regions_from_payload(payload)
+
+    @staticmethod
+    def _damage_digest(regions: tuple[ImagingBadRegion, ...]) -> str:
+        return hashlib.sha256(canonical_json({"bad_regions": [region.model_dump() for region in regions]})).hexdigest()
+
+    @classmethod
+    def _damage_matches(
+        cls, details: dict[str, object], regions: tuple[ImagingBadRegion, ...], classification: str
+    ) -> bool:
+        return (
+            details.get("bad_region_count") == len(regions)
+            and details.get("bad_region_bytes") == sum(region.length for region in regions)
+            and ("region_digest" not in details or details["region_digest"] == cls._damage_digest(regions))
+            and details.get("evidence_class", classification) == classification
+        )
+
+    def _recover_verification(
+        self,
+        operation: ImagingOperation,
+        source: ImagingSource,
+        paths: OperationPaths,
+        payload: dict[str, object] | None,
+    ) -> ImagingOperation:
+        if (
+            not payload
+            or payload.get("operation_id", str(operation.id)) != str(operation.id)
+            or payload.get("expected_bytes") != operation.expected_bytes
+            or payload.get("offset") != operation.expected_bytes
+            or payload.get("digest") != operation.acquisition_sha256
+            or payload.get("source_serial") != operation.source_serial
+            or payload.get("evidence_class") != evidence_class(source)
+            or operation.blocker_mode != source.blocker_mode
+        ):
+            raise ImagingDestinationError("Cannot establish original verification provenance.")
+        regions = bad_regions_from_payload(payload)
+        with self.transaction() as uow:
+            require_mutator(uow.session, action="recover image verification")
+            details = SqlAlchemyImagingRepository(uow.session).verification_details(operation)
+        if not self._damage_matches(details, regions, evidence_class(source)):
+            raise ImagingDestinationError("The recorded damage does not match the checkpoint.")
+        return self._verify_and_publish(operation, source, paths, regions)
 
     def _mark_verifying(
         self,
         operation: ImagingOperation,
         copied: int,
         acquisition_sha256: str,
-        bad_regions: tuple[ImagingBadRegion, ...] = (),
+        bad_regions: tuple[ImagingBadRegion, ...],
+        classification: str,
     ) -> ImagingOperation:
         with self.transaction() as uow:
             require_mutator(uow.session, action="verify an imaging acquisition")
@@ -535,6 +676,8 @@ class AcquisitionWorkflow(BaseService):
                         {
                             "copied_bytes": copied,
                             "acquisition_sha256": acquisition_sha256,
+                            "region_digest": self._damage_digest(bad_regions),
+                            "evidence_class": classification,
                             "bad_region_count": len(bad_regions),
                             "bad_region_bytes": sum(region.length for region in bad_regions),
                         },
@@ -562,7 +705,7 @@ class AcquisitionWorkflow(BaseService):
                 publish_image(partial, image)
             elif not image.exists():
                 raise ImagingDestinationError("Neither the partial nor the final image exists.")
-            verified, pieces = verify_image_with_pieces(image, expected, acquisition_sha256)
+            verified, pieces, *_ = verify_image_with_pieces(image, expected, acquisition_sha256)
             if not verified:
                 raise ImagingReadbackError("The published image did not match the acquisition stream.")
             finished_at = now_utc()
@@ -588,11 +731,15 @@ class AcquisitionWorkflow(BaseService):
                 limitations=limitations(source),
             )
             if manifest.exists():
-                check_existing_manifest(manifest, expected, acquisition_sha256, pieces)
+                check_existing_manifest(manifest, operation, pieces, bad_regions)
             else:
                 write_manifest(manifest, canonical_json(manifest_model.model_dump(mode="json")) + b"\n")
             verified_operation = self._mark_verified(operation, expected, acquisition_sha256, finished_at)
-            discard_checkpoint(checkpoint)
+            try:
+                discard_checkpoint(checkpoint)
+                checkpoint.with_suffix(".regions").unlink(missing_ok=True)
+            except OSError:
+                get_logger().warning("Verified image retained; checkpoint cleanup failed.")
             return verified_operation
         except ImagingAcquisitionError as exc:
             self._fail_operation(operation, _failure_for(exc))

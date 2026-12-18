@@ -21,14 +21,15 @@ def _parse(payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
-def _node_subquery(case_number: str) -> Select[tuple[str]]:
-    return select(CaseDeviceModel.node).where(CaseDeviceModel.case_number == normalize_number(case_number))
-
-
 def _observation_statement(query: BundleQuery) -> Select[tuple[DeviceFingerprintModel]]:
     stmt = select(DeviceFingerprintModel)
     if query.case_number:
-        stmt = stmt.where(DeviceFingerprintModel.node.in_(_node_subquery(query.case_number)))
+        linked = select(CaseDeviceModel.id).where(
+            CaseDeviceModel.case_number == normalize_number(query.case_number),
+            CaseDeviceModel.node == DeviceFingerprintModel.node,
+            CaseDeviceModel.serial == DeviceFingerprintModel.serial,
+        )
+        stmt = stmt.where((DeviceFingerprintModel.case_number == normalize_number(query.case_number)) | linked.exists())
     if query.device_serial:
         stmt = stmt.where(DeviceFingerprintModel.serial == query.device_serial)
     if query.since is not None:
@@ -43,7 +44,7 @@ def _link_statement(query: BundleQuery) -> Select[tuple[CaseDeviceModel]]:
     if query.case_number:
         stmt = stmt.where(CaseDeviceModel.case_number == normalize_number(query.case_number))
     if query.device_serial:
-        stmt = stmt.where(CaseDeviceModel.node == query.device_serial)
+        stmt = stmt.where(CaseDeviceModel.serial == query.device_serial)
     if query.since is not None:
         stmt = stmt.where(CaseDeviceModel.linked_at >= query.since)
     if query.until is not None:

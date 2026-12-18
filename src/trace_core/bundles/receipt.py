@@ -29,6 +29,7 @@ class BundleReceipt:
     sealed: bool
     kdf_iterations: int | None
     elapsed_seconds: float
+    omitted_artifacts: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)

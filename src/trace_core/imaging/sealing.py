@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import UUID
@@ -8,7 +9,7 @@ from trace_core.audit.service import AuditService
 from trace_core.cases.service import InvalidCaseStateError
 from trace_core.core.canonical import canonical_json
 from trace_core.core.errors import NotFoundError
-from trace_core.core.fs import check_contained, ensure_dir
+from trace_core.core.fs import check_contained, ensure_dir, file_lock
 from trace_core.core.operators import require_mutator
 from trace_core.core.service import BaseService
 from trace_core.core.settings import settings
@@ -42,17 +43,18 @@ class SealingWorkflow(BaseService):
         return operation, digest, operation.image_relpath
 
     @staticmethod
-    def _cleanup_seal_files(sealed: Path | None, seal_meta: Path | None) -> None:
-        if sealed is not None:
-            sealed.unlink(missing_ok=True)
-        if seal_meta is not None:
-            seal_meta.unlink(missing_ok=True)
+    def _cleanup_seal_files(created: dict[Path, os.stat_result]) -> None:
+        for path, owned in created.items():
+            if path.exists() and os.path.samestat(path.stat(), owned):
+                path.unlink()
 
     def seal_image(self, operation_id: UUID, passphrase: str) -> ImagingEncryption:
         root = Path(settings.storage_root)
-        sealed: Path | None = None
-        seal_meta: Path | None = None
-        created_files = False
+        with file_lock(root / "locks" / f"seal-{operation_id}.lock"):
+            return self._seal_locked(operation_id, passphrase, root)
+
+    def _seal_locked(self, operation_id: UUID, passphrase: str, root: Path) -> ImagingEncryption:
+        created: dict[Path, os.stat_result] = {}
         try:
             with self.transaction() as uow:
                 require_mutator(uow.session, action="seal an image")
@@ -64,8 +66,8 @@ class SealingWorkflow(BaseService):
                 if seal_meta.exists() or sealed.exists():
                     raise ImagingDestinationError("This image is already sealed.")
                 image_path = check_contained(root / image_relpath, root, what="imaging artifact")
-                created_files = True
                 sealed_size, header = seal_file(image_path, sealed, passphrase, digest)
+                created[sealed] = sealed.stat()
                 if header.get("alg") != ALGORITHM:
                     raise ImagingDestinationError("The sealed image algorithm is not supported.")
                 encryption = ImagingEncryption(
@@ -78,6 +80,7 @@ class SealingWorkflow(BaseService):
                     seal_meta,
                     canonical_json({"encryption": encryption.model_dump(mode="json")}) + b"\n",
                 )
+                created[seal_meta] = seal_meta.stat()
                 uow.before_commit(
                     AuditService(self.session_manager).record_hook(
                         lambda: for_imaging_event(
@@ -92,14 +95,13 @@ class SealingWorkflow(BaseService):
                 )
                 return encryption
         except BaseException:
-            if created_files:
-                self._cleanup_seal_files(sealed, seal_meta)
+            self._cleanup_seal_files(created)
             raise
 
     def open_sealed_image(self, operation_id: UUID, passphrase: str, out: str | Path) -> Path:
         root = Path(settings.storage_root)
         target = Path(out).expanduser()
-        created = False
+        created: dict[Path, os.stat_result] = {}
         try:
             with self.transaction() as uow:
                 require_mutator(uow.session, action="unseal an image")
@@ -120,8 +122,8 @@ class SealingWorkflow(BaseService):
                 if target.exists() and not target.is_file():
                     raise ImagingDestinationError("The unseal destination must be a regular file path.")
                 ensure_dir(target.parent)
-                created = not target.exists()
                 digest = open_sealed(sealed, target, passphrase)
+                created[target] = target.stat()
                 if digest != operation.acquisition_sha256:
                     raise ImagingReadbackError("Unsealed image does not match the operation digest.")
                 uow.before_commit(
@@ -138,6 +140,5 @@ class SealingWorkflow(BaseService):
                 )
                 return target
         except BaseException:
-            if created:
-                target.unlink(missing_ok=True)
+            self._cleanup_seal_files(created)
             raise

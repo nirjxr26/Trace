@@ -77,6 +77,10 @@ class ImagingSourceReadError(ImagingAcquisitionError):
     pass
 
 
+class ImagingMediaError(ImagingSourceReadError):
+    pass
+
+
 class ImagingInterruptedError(ImagingAcquisitionError):
     pass
 
@@ -267,7 +271,7 @@ _VALID_TRANSITIONS: dict[ImagingState, set[ImagingState]] = {
         ImagingState.QUARANTINED,
     },
     ImagingState.BYTE_VERIFIED: set(),
-    ImagingState.INTERRUPTED: {ImagingState.ACQUIRING},
+    ImagingState.INTERRUPTED: {ImagingState.ACQUIRING, ImagingState.FAILED},
     ImagingState.FAILED: set(),
     ImagingState.QUARANTINED: set(),
 }

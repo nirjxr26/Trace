@@ -458,6 +458,18 @@ def _geometry_size(handle: int) -> int | None:
     return int.from_bytes(disk_size, "little", signed=True) or None
 
 
+def handle_identity(handle: int) -> tuple[str | None, int, int]:
+    result = _device_ioctl(handle, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, 0, 0, GEOMETRY_BUFFER_SIZE)
+    if result is None:
+        raise OSError("Drive geometry unavailable.")
+    buffer, returned = result
+    if returned < DISK_SIZE_OFFSET + DISK_SIZE_WIDTH:
+        raise OSError("Incomplete drive geometry.")
+    size = int.from_bytes(buffer[DISK_SIZE_OFFSET : DISK_SIZE_OFFSET + DISK_SIZE_WIDTH], "little")
+    sector = int.from_bytes(buffer[DISK_SIZE_OFFSET - 4 : DISK_SIZE_OFFSET], "little")
+    return _query_text(_descriptor(handle), "serial"), size, sector
+
+
 def _descriptor(handle: int) -> bytes | None:
     query = _property_query()
     if query is None:

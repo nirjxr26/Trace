@@ -19,6 +19,7 @@ VALID_TRANSITIONS = {
     (ImagingState.VERIFYING, ImagingState.FAILED),
     (ImagingState.VERIFYING, ImagingState.QUARANTINED),
     (ImagingState.INTERRUPTED, ImagingState.ACQUIRING),
+    (ImagingState.INTERRUPTED, ImagingState.FAILED),
 }
 
 

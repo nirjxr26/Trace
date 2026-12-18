@@ -66,17 +66,16 @@ def test_abandoning_reservation_is_audited_and_unblocks_case(
     assert service.close_case(case.number, reason="finished").status.value == "CLOSED"
 
 
+@pytest.mark.parametrize("state", [ImagingState.ACQUIRING, ImagingState.INTERRUPTED])
 def test_abandoning_an_interrupted_acquisition_marks_it_failed_and_unblocks_case(
-    service: CaseService, session_manager: DatabaseSessionManager
+    service: CaseService, session_manager: DatabaseSessionManager, state: ImagingState
 ) -> None:
     case = service.create_case(CaseCreateDto(title="Imaging", lead_examiner="Examiner"))
     imaging = ImagingService(session_manager)
     operation = imaging.reserve(case.number)
     with session_manager.session() as session:
         session.execute(
-            update(ImagingOperationModel)
-            .where(ImagingOperationModel.id == operation.id)
-            .values(state=ImagingState.ACQUIRING.value)
+            update(ImagingOperationModel).where(ImagingOperationModel.id == operation.id).values(state=state.value)
         )
         session.commit()
 

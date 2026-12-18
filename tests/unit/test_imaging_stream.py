@@ -143,3 +143,19 @@ def test_exclusive_image_creation_preserves_existing_file(tmp_path: Path) -> Non
         attempt_copy()
 
     assert image.read_bytes() == b"existing"
+
+
+def test_sector_recovery_keeps_adjacent_bytes() -> None:
+    from trace_core.imaging.domain import ImagingMediaError
+    from trace_core.imaging.stream import copy_raw_with_regions
+
+    class Damaged(BytesIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            if self.tell() <= 512 < self.tell() + (size or 0):
+                raise ImagingMediaError("bad sector") from OSError(5, "media error")
+            return super().read(size)
+
+    output = BytesIO()
+    _, _, regions = copy_raw_with_regions(Damaged(b"a" * 1536), output, 1536)
+    assert output.getvalue() == b"a" * 512 + bytes(512) + b"a" * 512
+    assert [(r.offset, r.length) for r in regions] == [(512, 512)]
