@@ -173,7 +173,7 @@ async def test_updates_popup_reports_no_update(
 ) -> None:
     from trace_core.updates import checker
 
-    monkeypatch.setattr(checker, "cached_check", lambda target, channel="stable": {"target": ""})
+    monkeypatch.setattr(checker, "peek_cached_update", lambda: {"target": ""})
     app = TraceApp(session_manager)
     async with app.run_test() as pilot:
         app._palette_done("app-status")
@@ -183,3 +183,38 @@ async def test_updates_popup_reports_no_update(
         await pilot.pause()
         text = await _wait(pilot, app, "#status-detail", "System is up to date")
         assert "System is up to date" in text
+
+
+async def test_updates_popup_reports_an_unchecked_cache(
+    session_manager: DatabaseSessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from trace_core.updates import checker
+
+    monkeypatch.setattr(checker, "peek_cached_update", lambda: None)
+    app = TraceApp(session_manager)
+    async with app.run_test() as pilot:
+        app._palette_done("app-status")
+        await pilot.pause()
+        app.screen.query_one("#palette-list", ListView).index = 1
+        await pilot.press("enter")
+        await pilot.pause()
+        text = await _wait(pilot, app, "#status-detail", "Not checked")
+        assert "Not checked" in text
+
+
+async def test_health_rows_reuse_the_supplied_snapshot_and_verification(
+    session_manager: DatabaseSessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from trace_core.tui import status as status_mod
+
+    def refuse(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise AssertionError("health facts were recomputed")
+
+    monkeypatch.setattr("trace_core.core.database.health.fetch_db_snapshot", refuse)
+    monkeypatch.setattr("trace_core.audit.service.AuditService.verify", refuse)
+    snapshot = DbSnapshot(healthy=True, message="connected", masked_url="sqlite://test", tables=["cases"])
+    verification = VerifyResultDto(events_verified=1, first_seq=1, last_seq=1, is_valid=True)
+    ok, rows = status_mod.health_rows(session_manager, snapshot=snapshot, verification=verification)
+    assert ok
+    assert ("Database", "connected", True) in rows
+    assert any(name == "Records" and "all linking correctly" in detail for name, detail, _ in rows)

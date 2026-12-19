@@ -267,3 +267,34 @@ def test_cached_check_uses_live_imaging_state(monkeypatch):
         )
         assert checker.cached_check("manifest")["installable"] == (not active)
     assert cached["installable"]
+
+
+def test_the_installed_version_is_rechecked_after_the_lock(
+    session_manager, signed_release, release_keys, monkeypatch, tmp_path
+):
+    from contextlib import contextmanager
+
+    from trace_core.core.settings import settings
+    from trace_core.updates import checker, signing
+    from trace_core.updates import lifecycle as lifecycle_mod
+
+    monkeypatch.setattr(settings, "storage_root", tmp_path / "storage")
+    signing.import_release_pubkey(release_keys["pub_hex"])
+    manifest, _, art_path, _ = signed_release()
+    locked = {"on": False}
+    real_lock = lifecycle_mod.update_lock
+
+    @contextmanager
+    def observed_lock():
+        with real_lock():
+            locked["on"] = True
+            yield
+
+    monkeypatch.setattr(lifecycle_mod, "update_lock", observed_lock)
+    monkeypatch.setattr(
+        checker,
+        "pointer_version",
+        lambda: (manifest.version if locked["on"] else "0.1.0", None),
+    )
+    with pytest.raises(UpdateNotAvailableError):
+        UpdateLifecycle("tx-reread", session_manager).run(manifest, art_path)

@@ -371,12 +371,11 @@ class InteractiveShell:
         except Exception:
             pending = None
         if pending:
-            lines.append(
-                Text(
-                    f"  ↑ Update {pending['target']} available. Run `trace update install`.",
-                    style=THEME_TOKENS["warning"],
-                )
-            )
+            if pending.get("installable", True):
+                message = f"  ↑ Update {pending['target']} available. Run `trace update install`."
+            else:
+                message = f"  ↑ Update {pending['target']} available, blocked: {pending.get('block_reason') or 'not installable'}."
+            lines.append(Text(message, style=THEME_TOKENS["warning"]))
             lines.append("")
         console.print(Group(*lines))
 

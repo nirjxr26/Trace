@@ -10,7 +10,7 @@ from collections.abc import Collection, Sequence
 from typing import Literal, Protocol, cast
 from uuid import UUID
 
-from sqlalchemy import Select, delete, select
+from sqlalchemy import Select, delete, func, select
 from sqlalchemy.orm import Session, aliased, load_only
 
 from trace_core.core.canonical import canonical_json
@@ -55,6 +55,8 @@ class DeviceRepository(Protocol):
     def links_for_node(self, node: str) -> list[CaseDeviceLink]:
         """Every case a device is filed under. Works before any inspection exists."""
         ...
+
+    def ambiguous_nodes(self, nodes: Collection[str]) -> set[str]: ...
 
     def observed_devices(self, nodes: Collection[str] | None = None) -> dict[str, ObservedDevice]:
         """What the newest observation recorded per node. Lets `device list` name a
@@ -195,6 +197,17 @@ class SqlAlchemyDeviceRepository(
             return []
         stmt = select(CaseDeviceModel).where(CaseDeviceModel.node == node).order_by(CaseDeviceModel.case_number)
         return [_to_link(row) for row in self.session.scalars(stmt).all()]
+
+    def ambiguous_nodes(self, nodes: Collection[str]) -> set[str]:
+        if not nodes:
+            return set()
+        stmt = (
+            select(DeviceFingerprintModel.node)
+            .where(DeviceFingerprintModel.node.in_(nodes))
+            .group_by(DeviceFingerprintModel.node)
+            .having(func.count(func.distinct(DeviceFingerprintModel.serial)) > 1)
+        )
+        return set(self.session.scalars(stmt))
 
     def observed_devices(self, nodes: Collection[str] | None = None) -> dict[str, ObservedDevice]:
         latest = aliased(DeviceFingerprintModel)

@@ -59,6 +59,12 @@ jobs:
           mv dist-a dist
       - run: cyclonedx-py requirements requirements.txt -o sbom.json
       - run: sha256sum dist/* sbom.json > SHA256SUMS
+      - name: Hash the source archive
+        run: |
+          curl -fsSL "https://github.com/nirjxr26/Trace/archive/refs/tags/${GITHUB_REF_NAME}.tar.gz" -o "trace-${GITHUB_REF_NAME}.tar.gz"
+          sha256sum "trace-${GITHUB_REF_NAME}.tar.gz" > SOURCE-SHA256SUMS
+          rm -f "trace-${GITHUB_REF_NAME}.tar.gz"
+          cat SOURCE-SHA256SUMS
       - name: Generate manifest
         env:
           MANIFEST_MIN_VERSION: ${{ inputs.min_version }}
@@ -92,6 +98,7 @@ jobs:
             dist/*
             sbom.json
             SHA256SUMS
+            SOURCE-SHA256SUMS
             release-manifest.json
             stable.json
             trusted-keys.bundle
@@ -103,6 +110,7 @@ jobs:
             dist/*
             sbom.json
             SHA256SUMS
+            SOURCE-SHA256SUMS
             release-manifest.json
             stable.json
             trusted-keys.bundle

@@ -287,7 +287,8 @@ class _ScanResult:
     footer: dict[str, Any]
     counts: dict[str, int]
     record_sha256: str
-    seqs: tuple[int, ...]
+    first_seq: int | None
+    last_seq: int | None
     chain: str | None
     chain_problem: str | None
     attachments: tuple[tuple[str, int, str], ...]
@@ -640,7 +641,8 @@ class BundleReader:
         handle.seek(self._sections_end)
         record_hasher = hashlib.sha256()
         counts: Counter[str] = Counter()
-        seqs: list[int] = []
+        first_seq: int | None = None
+        last_seq: int | None = None
         chain: str | None = None
         chain_problem: str | None = None
         records_checked = 0
@@ -661,7 +663,8 @@ class BundleReader:
                 if previous_seq is not None and seq <= previous_seq:
                     chain_problem = chain_problem or "Record sequences are not strictly ascending"
                 previous_seq = seq
-                seqs.append(seq)
+                first_seq = seq if first_seq is None else min(first_seq, seq)
+                last_seq = seq if last_seq is None else max(last_seq, seq)
                 record_chain = (
                     record.get("chain_hash") if isinstance(record.get("chain_hash"), str) else record.get("chain")
                 )
@@ -703,7 +706,8 @@ class BundleReader:
             footer=footer,
             counts=dict(counts),
             record_sha256=record_hasher.hexdigest(),
-            seqs=tuple(seqs),
+            first_seq=first_seq,
+            last_seq=last_seq,
             chain=chain,
             chain_problem=chain_problem,
             attachments=tuple(attachments),
@@ -782,17 +786,17 @@ class BundleReader:
 
     def _check_sequences(self, scan: _ScanResult) -> list[str]:
         problems: list[str] = []
-        first_seq = min(scan.seqs) if scan.seqs else None
-        last_seq = max(scan.seqs) if scan.seqs else None
+        first_seq = scan.first_seq
+        last_seq = scan.last_seq
         if scan.footer.get("first_seq") != first_seq:
             problems.append("First sequence does not match the footer")
         if scan.footer.get("last_seq") != last_seq:
             problems.append("Last sequence does not match the footer")
-        if scan.seqs and scan.footer.get("last_chain") != scan.chain:
+        if last_seq is not None and scan.footer.get("last_chain") != scan.chain:
             problems.append("Last chain does not match the footer")
         subset = bool(scan.header.get("subset") or scan.manifest.get("subset"))
         tip = scan.header.get("ledger_tip")
-        if not subset and scan.seqs and isinstance(tip, dict):
+        if not subset and last_seq is not None and isinstance(tip, dict):
             if tip.get("last_seq") != scan.footer.get("last_seq"):
                 problems.append("Header ledger tip does not match the footer")
             if (

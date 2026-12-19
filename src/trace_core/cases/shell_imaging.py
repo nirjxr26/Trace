@@ -8,6 +8,7 @@ from trace_core.core.cli.error_handler import capture_cli_errors
 from trace_core.core.cli.output import parse_output_format
 from trace_core.core.cli.registry import ShellContext
 from trace_core.core.cli.shell_base import BaseShellHandler
+from trace_core.core.errors import ApplicationError
 from trace_core.core.ui.renderers import console, prompt_confirm, render_success
 from trace_core.core.ui.theme import THEME_TOKENS
 
@@ -62,14 +63,21 @@ class CaseImagingMixin(BaseShellHandler):
             console.print("[bold red]NO WRITE BLOCKER · NOT EVIDENTIARY[/bold red]")
         with capture_cli_errors("Imaging Acquisition", exit_on_error=False):
             imaging = ImagingService(service.session_manager)
-            preparing = [
-                operation for operation in imaging.list_for_case(ident) if operation.state is ImagingState.PREPARING
-            ]
-            if not preparing:
-                console.print("[dim]No preparing imaging reservation for this case.[/dim]")
+            states = (
+                ImagingState.PREPARING,
+                ImagingState.INTERRUPTED,
+                ImagingState.ACQUIRING,
+                ImagingState.VERIFYING,
+            )
+            candidates = sorted(
+                (operation for operation in imaging.list_for_case(ident) if operation.state in states),
+                key=lambda operation: states.index(operation.state),
+            )
+            if not candidates:
+                console.print("[dim]No resumable imaging operation for this case.[/dim]")
                 return
             operation = imaging.acquire(
-                preparing[0].id,
+                candidates[0].id,
                 source,
                 fixture_root=extract_flag_value(sub_args, "--fixture-root"),
                 allow_real_hardware="--physical" in sub_args,
@@ -77,7 +85,11 @@ class CaseImagingMixin(BaseShellHandler):
                 attest_hardware_write_block="--hardware-write-block" in sub_args,
                 no_write_blocker=no_write_blocker,
             )
-            render_acquired_image(operation)
+            try:
+                manifest = imaging.manifest_for(operation.id)
+            except ApplicationError:
+                manifest = None
+            render_acquired_image(operation, manifest)
 
     def _interactive_abandon_imaging(self, service: CaseService, sub_args: list[str], _ctx: ShellContext) -> None:
         from uuid import UUID

@@ -253,3 +253,15 @@ def test_doctor_generates_a_first_run_key_so_the_gate_can_pass(
     assert res.exit_code == 0, res.output
     assert (temp_storage / "keys").is_dir(), "the key must land in the test storage, not the operator's"
     assert signing.active_key_id().startswith(signing.ED25519_PREFIX)
+
+
+def test_snapshot_does_not_create_the_migration_table(tmp_path: Path) -> None:
+    from trace_core.core.database.health import fetch_db_snapshot
+    from trace_core.core.database.migrations import get_table_names
+
+    manager = DatabaseSessionManager(f"sqlite:///{(tmp_path / 'empty.sqlite').as_posix()}")
+    snapshot = fetch_db_snapshot(manager)
+    assert snapshot.healthy
+    assert snapshot.tables == []
+    assert get_table_names(manager.engine) == []
+    assert snapshot.pending

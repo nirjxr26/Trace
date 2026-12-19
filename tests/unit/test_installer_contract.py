@@ -486,3 +486,13 @@ def test_the_shell_installer_cleans_temporary_artifacts_on_any_exit() -> None:
     body = _shell_function_body("trace_cleanup_temps")
     for token in ("ARCHIVE_FILE", "AUTH_CONFIG", "ASKPASS_FILE", "BUNDLE_FILE", "TRACE_TMP"):
         assert token in body
+
+
+def test_the_release_publishes_the_source_archive_digest_used_by_the_readme() -> None:
+    root = PS1.parent
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    release = (root / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    assert "SOURCE-SHA256SUMS" in readme
+    assert "TRACE_RELEASE_SHA256" in readme
+    assert "SOURCE-SHA256SUMS" in release
+    assert "archive/refs/tags/${GITHUB_REF_NAME}.tar.gz" in release

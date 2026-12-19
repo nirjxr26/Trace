@@ -2,12 +2,13 @@ import json
 from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import Select, func, or_, select
 from sqlalchemy.orm import Session
 
 from trace_core.audit.domain import AuditAction
 from trace_core.audit.models import AuditEventModel
 from trace_core.core.clock import now_utc
+from trace_core.core.database.repository import ilike_literal
 from trace_core.imaging.domain import (
     FAILURE_STATES,
     INACTIVE_STATES,
@@ -78,20 +79,28 @@ class SqlAlchemyImagingRepository:
         )
         return model
 
-    def verification_details(self, operation: ImagingOperation) -> dict[str, object]:
+    def _latest_details(self, operation: ImagingOperation, key: str) -> dict[str, object] | None:
+        from trace_core.core.canonical import canonical_ts, coerce_utc_required
+
         statement = (
-            select(AuditEventModel.payload_json)
+            select(AuditEventModel.payload_json, AuditEventModel.ts)
             .where(
                 AuditEventModel.subject_case_id == operation.case_id,
                 AuditEventModel.action == AuditAction.IMAGING_VERIFYING.value,
             )
             .order_by(AuditEventModel.seq.desc())
         )
-        for payload in self.session.scalars(statement).yield_per(100):
+        for payload, ts in self.session.execute(statement).yield_per(100):
             details = json.loads(payload)["details"]
-            if details.get("operation_id") == str(operation.id) and "bad_region_count" in details:
-                return dict(details)
-        return {}
+            if details.get("operation_id") == str(operation.id) and key in details:
+                return {**details, "checked_at": canonical_ts(coerce_utc_required(ts))}
+        return None
+
+    def verification_details(self, operation: ImagingOperation) -> dict[str, object]:
+        return self._latest_details(operation, "bad_region_count") or {}
+
+    def latest_verification(self, operation: ImagingOperation) -> dict[str, object] | None:
+        return self._latest_details(operation, "verified")
 
     def _has_blocking(self, case_id: UUID | None = None) -> bool:
         statement = select(ImagingOperationModel.id).where(ImagingOperationModel.state.not_in(_INACTIVE_VALUES))
@@ -115,22 +124,47 @@ class SqlAlchemyImagingRepository:
         model = self.session.get(ImagingOperationModel, operation_id)
         return _to_dto(model) if model is not None else None
 
-    def _list(self, *, case_number: str | None = None, limit: int = 100) -> list[ImagingOperation]:
-        if limit <= 0:
-            return []
+    def _filtered(
+        self, case_number: str | None = None, search: str | None = None
+    ) -> Select[tuple[ImagingOperationModel]]:
         statement = select(ImagingOperationModel)
         if case_number is not None:
             statement = statement.where(ImagingOperationModel.case_number == case_number)
-        statement = statement.order_by(ImagingOperationModel.created_at.desc(), ImagingOperationModel.id.asc()).limit(
-            limit
+        term = (search or "").strip()
+        if term:
+            clauses = [
+                ilike_literal(ImagingOperationModel.case_number, term),
+                ilike_literal(ImagingOperationModel.source_node, term),
+                ilike_literal(ImagingOperationModel.source_serial, term),
+            ]
+            try:
+                clauses.append(ImagingOperationModel.id == UUID(term))
+            except ValueError:
+                pass
+            statement = statement.where(or_(*clauses))
+        return statement
+
+    def _list(
+        self, *, case_number: str | None = None, limit: int = 100, search: str | None = None
+    ) -> list[ImagingOperation]:
+        if limit <= 0:
+            return []
+        statement = (
+            self._filtered(case_number, search)
+            .order_by(ImagingOperationModel.created_at.desc(), ImagingOperationModel.id.asc())
+            .limit(limit)
         )
         return [_to_dto(model) for model in self.session.scalars(statement)]
 
-    def list_for_case(self, case_number: str) -> list[ImagingOperation]:
-        return self._list(case_number=case_number)
+    def count(self, *, case_number: str | None = None, search: str | None = None) -> int:
+        statement = self._filtered(case_number, search).with_only_columns(func.count()).order_by(None)
+        return int(self.session.scalar(statement) or 0)
 
-    def list_recent(self, limit: int = 100) -> list[ImagingOperation]:
-        return self._list(limit=limit)
+    def list_for_case(self, case_number: str, search: str | None = None) -> list[ImagingOperation]:
+        return self._list(case_number=case_number, search=search)
+
+    def list_recent(self, limit: int = 100, search: str | None = None) -> list[ImagingOperation]:
+        return self._list(limit=limit, search=search)
 
     def claim_for_acquisition(
         self,

@@ -4,7 +4,7 @@
 
 Local-first forensic case management and device inspection with a tamper-evident chain of custody.
 
-**v0.7.4 · Python 3.12+ · Windows / Linux / macOS · MIT**
+**v0.7.5 · Python 3.12+ · Windows / Linux / macOS · MIT**
 
 </div>
 
@@ -98,16 +98,19 @@ Trace requires **Python 3.12+** and runs on Windows, Linux, and macOS.
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/nirjxr26/Trace/v0.7.4/install.ps1 | iex
+$env:TRACE_REF = "v0.7.5"
+$env:TRACE_RELEASE_SHA256 = "<SHA-256 from SOURCE-SHA256SUMS>"
+irm https://raw.githubusercontent.com/nirjxr26/Trace/v0.7.5/install.ps1 | iex
 ```
 
 **Linux / macOS (POSIX shell; also works in Git Bash on Windows):**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nirjxr26/Trace/v0.7.4/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/nirjxr26/Trace/v0.7.5/install.sh \
+  | TRACE_REF=v0.7.5 TRACE_RELEASE_SHA256="<SHA-256 from SOURCE-SHA256SUMS>" sh
 ```
 
-Both commands are pinned to the `v0.7.4` release tag instead of the moving `main` branch.
+Both commands install the `v0.7.5` release tag, not the moving `main` branch, and verify the downloaded source archive. Copy the archive SHA-256 from `SOURCE-SHA256SUMS` on that release page. The installer refuses an unverified source unless you pass `--allow-unverified`.
 
 The installer runs quietly by default and displays a live four-step progress list (Verifying, Downloading, Installing, Finishing setup). Detailed output is written to `~/.trace/install.log`. On success it prints `Installation complete` and `Trace vX.Y.Z installed successfully.`; on failure it prints `Install failed at '<step>' - see ~/.trace/install.log`.
 

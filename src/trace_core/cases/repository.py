@@ -79,7 +79,11 @@ class SqlAlchemyCaseRepository(SqlAlchemyBaseRepository[CaseModel, Case, uuid.UU
         if self.session.get_bind().dialect.name == "postgresql":
             model = self.session.scalar(statement.with_for_update())
         else:
-            self.session.execute(update(CaseModel).where(CaseModel.id == case_id).values(version=CaseModel.version))
+            self.session.execute(
+                update(CaseModel)
+                .where(CaseModel.id == case_id)
+                .values(version=CaseModel.version, updated_at=CaseModel.updated_at)
+            )
             model = self.session.scalar(statement)
         return self._to_domain(model) if model else None
 

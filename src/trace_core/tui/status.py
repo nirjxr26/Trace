@@ -20,6 +20,8 @@ from trace_core.tui.palette import PALETTE_CSS, PALETTE_LIST_SELECTOR, PALETTE_T
 from trace_core.tui.theme import DOT_BAD, DOT_OK
 
 if TYPE_CHECKING:
+    from trace_core.audit.dto import VerifyResultDto
+    from trace_core.core.database.health import DbSnapshot
     from trace_core.core.database.session import DatabaseSessionManager
 
 MAX_ERROR_DETAIL = 500
@@ -119,7 +121,9 @@ class StatusModal(_BaseModal, ModalScreen[None]):
             return "Not checked"
         target = _cached_target(cached)
         if target:
-            return f"Available {target}"
+            if cached.get("installable", True):
+                return f"Available {target}"
+            return f"Available {target} · blocked"
         return "Up to date"
 
     @staticmethod
@@ -135,8 +139,8 @@ class StatusModal(_BaseModal, ModalScreen[None]):
         from trace_core.core.database.health import fetch_db_snapshot
 
         snapshot = fetch_db_snapshot(self._manager)
-        healthy, _ = health_rows(self._manager)
         result = AuditService(self._manager).verify()
+        healthy, _ = health_rows(self._manager, snapshot=snapshot, verification=result)
         return _StatusFacts(snapshot, healthy, result)
 
     async def _load_all(self) -> None:
@@ -215,11 +219,14 @@ class StatusModal(_BaseModal, ModalScreen[None]):
             self.call_later(self._update_detail, self._bad(f"Check failed · {_detail(exc)}"))
             return
         target = _cached_target(payload)
-        detail: str | Text = (
-            f"Update available to {target}\nInstall with: trace update install"
-            if target
-            else self._good("\u2713 System is up to date")
-        )
+        if payload is None:
+            detail: str | Text = Text("Not checked. Run `trace update check`.", style="muted")
+        elif target and payload.get("installable", True):
+            detail = f"Update available to {target}\nInstall with: trace update install"
+        elif target:
+            detail = f"Update {target} available\nBlocked: {payload.get('block_reason') or 'not installable'}"
+        else:
+            detail = self._good("✓ System is up to date")
         self.call_later(self._update_detail, detail)
 
     async def _load_health(self) -> None:
@@ -236,9 +243,15 @@ class StatusModal(_BaseModal, ModalScreen[None]):
         self.call_later(self._update_detail, body)
 
 
-def health_rows(manager: DatabaseSessionManager | None) -> tuple[bool, list[tuple[str, str, bool]]]:
+def health_rows(
+    manager: DatabaseSessionManager | None,
+    *,
+    snapshot: DbSnapshot | None = None,
+    verification: VerifyResultDto | None = None,
+) -> tuple[bool, list[tuple[str, str, bool]]]:
     from trace_core.core.cli.doctor import (
         _ledger_check,
+        _ledger_row,
         _protection_check,
         _python_check,
         _signing_key_check,
@@ -249,11 +262,12 @@ def health_rows(manager: DatabaseSessionManager | None) -> tuple[bool, list[tupl
 
     manager = manager or db_manager
 
+    current = snapshot if snapshot is not None else fetch_db_snapshot(manager)
+
     def database_rows() -> list[tuple[str, str, bool]]:
-        snapshot = fetch_db_snapshot(manager)
-        rows = [("Database", sanitize_terminal(snapshot.message)[:MAX_ERROR_DETAIL], snapshot.healthy)]
-        if snapshot.healthy:
-            pending = len(snapshot.pending)
+        rows = [("Database", sanitize_terminal(current.message)[:MAX_ERROR_DETAIL], current.healthy)]
+        if current.healthy:
+            pending = len(current.pending)
             rows.append(("Migrations", f"{pending} pending" if pending else "up to date", pending == 0))
         else:
             rows.append(("Migrations", "skipped", True))
@@ -263,7 +277,10 @@ def health_rows(manager: DatabaseSessionManager | None) -> tuple[bool, list[tupl
         ("Python", lambda: [_python_check()]),
         ("Signing Key", lambda: [_signing_key_check()]),
         ("Database", database_rows),
-        ("Records", lambda: [_ledger_check(manager)]),
+        (
+            "Records",
+            lambda: [_ledger_row(verification) if verification is not None else _ledger_check(manager)],
+        ),
         ("Records Protected", lambda: [_protection_check(manager)]),
         ("Storage", lambda: [_storage_check(probe=False)]),
     )

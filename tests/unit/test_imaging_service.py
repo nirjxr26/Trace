@@ -331,3 +331,19 @@ def test_case_lock_serializes_both_reservation_and_closure_orderings(
             release.set()
         assert first_future.result(timeout=20) == f"{first} succeeded"
         assert second_future.result(timeout=20) == f"{second} blocked"
+
+
+def test_search_reaches_operations_beyond_the_recent_limit(
+    service: CaseService, session_manager: DatabaseSessionManager
+) -> None:
+    case = service.create_case(CaseCreateDto(title="Search", lead_examiner="Ex"))
+    imaging = ImagingService(session_manager)
+    oldest = imaging.reserve(case.number)
+    imaging.abandon(oldest.id)
+    for _ in range(2):
+        newer = imaging.reserve(case.number)
+        imaging.abandon(newer.id)
+
+    found = imaging.list_recent(limit=1, search=str(oldest.id))
+    assert [operation.id for operation in found] == [oldest.id]
+    assert imaging.count_recent(search=str(oldest.id)) == 1

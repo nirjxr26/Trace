@@ -68,23 +68,69 @@ class ImagingService(AcquisitionWorkflow, SealingWorkflow):
         super().__init__(session_manager)
         self._device_service = device_service
 
-    def list_for_case(self, case_identifier: str) -> list[ImagingOperation]:
-        with self.transaction() as uow:
-            _require_viewer(uow.session)
-            cases = SqlAlchemyCaseRepository(uow.session)
-            case = cases.resolve(case_identifier)
-            if case is not None:
-                number = case.number
-            else:
-                number = normalize_number(case_identifier)
-                if not cases.is_purged(number):
-                    raise CaseNotFoundError(case_identifier)
-            return SqlAlchemyImagingRepository(uow.session).list_for_case(number)
+    @staticmethod
+    def _resolved_number(session: Session, case_identifier: str) -> str:
+        cases = SqlAlchemyCaseRepository(session)
+        case = cases.resolve(case_identifier)
+        if case is not None:
+            return case.number
+        number = normalize_number(case_identifier)
+        if not cases.is_purged(number):
+            raise CaseNotFoundError(case_identifier)
+        return number
 
-    def list_recent(self, limit: int = 100) -> list[ImagingOperation]:
+    def list_for_case(self, case_identifier: str, search: str | None = None) -> list[ImagingOperation]:
         with self.transaction() as uow:
             _require_viewer(uow.session)
-            return SqlAlchemyImagingRepository(uow.session).list_recent(limit)
+            return SqlAlchemyImagingRepository(uow.session).list_for_case(
+                self._resolved_number(uow.session, case_identifier), search
+            )
+
+    def count_for_case(self, case_identifier: str, search: str | None = None) -> int:
+        with self.transaction() as uow:
+            _require_viewer(uow.session)
+            return SqlAlchemyImagingRepository(uow.session).count(
+                case_number=self._resolved_number(uow.session, case_identifier), search=search
+            )
+
+    def list_recent(self, limit: int = 100, search: str | None = None) -> list[ImagingOperation]:
+        with self.transaction() as uow:
+            _require_viewer(uow.session)
+            return SqlAlchemyImagingRepository(uow.session).list_recent(limit, search)
+
+    def count_recent(self, search: str | None = None) -> int:
+        with self.transaction() as uow:
+            _require_viewer(uow.session)
+            return SqlAlchemyImagingRepository(uow.session).count(search=search)
+
+    def latest_verification(self, operation_id: UUID) -> dict[str, object] | None:
+        with self.transaction() as uow:
+            _require_viewer(uow.session)
+            repository = SqlAlchemyImagingRepository(uow.session)
+            operation = repository.get(operation_id)
+            if operation is None:
+                raise NotFoundError(_IMAGING_OPERATION, str(operation_id))
+            return repository.latest_verification(operation)
+
+    def seal_metadata(self, operation_id: UUID) -> dict[str, object] | None:
+        from pydantic import ValidationError
+
+        from trace_core.imaging.domain import ImagingEncryption
+
+        with self.transaction() as uow:
+            _require_viewer(uow.session)
+            operation = SqlAlchemyImagingRepository(uow.session).get(operation_id)
+            if operation is None:
+                raise NotFoundError(_IMAGING_OPERATION, str(operation_id))
+            seal_meta = operation_paths(operation.case_number, operation.id).case_dir / "seal.json"
+            if not seal_meta.is_file():
+                return None
+            payload = read_manifest_payload(seal_meta)
+            encryption = payload.get("encryption")
+            try:
+                return ImagingEncryption.model_validate(encryption).model_dump(mode="json")
+            except ValidationError:
+                return None
 
     def manifest_for(self, operation_id: UUID) -> dict[str, object]:
         root = Path(settings.storage_root)

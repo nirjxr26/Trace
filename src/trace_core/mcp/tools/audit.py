@@ -173,8 +173,16 @@ async def _run_verify(ctx: ServerContext, mcp_ctx: Context) -> Any:
         return execute(ctx, TOOL_AUDIT_VERIFY, lambda: _verify(ctx, progress))
 
     payload = await anyio.to_thread.run_sync(work)
-    message = "Verification failed" if payload.is_error else "Verified"
-    await mcp_ctx.report_progress((payload.structured_content or {}).get("events_verified", 0), None, message)
+    details = payload.structured_content or {}
+    if payload.is_error:
+        message = "Verification failed"
+    elif details.get("is_valid") is True:
+        message = "Verified"
+    elif details.get("is_valid") is False:
+        message = "Verification found problems"
+    else:
+        message = "Verification finished"
+    await mcp_ctx.report_progress(details.get("events_verified", 0), None, message)
     return payload
 
 

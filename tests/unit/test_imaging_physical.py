@@ -699,3 +699,42 @@ def test_resume_checks_damage_journal_and_keeps_recovered_ranges(
     manifest = json.loads(_manifest_path(temp_storage, completed).read_bytes())
     assert [region["offset"] for region in manifest["bad_regions"]] == [512, unit + 512]
     assert not journal.exists()
+
+
+def test_seal_metadata_is_available_to_the_dossier(tmp_path: Path, temp_storage: Path) -> None:
+    manager = _manager(tmp_path)
+    service = ImagingService(manager)
+    source = synthetic.write_disk(tmp_path / "disk.dd", size=2048)
+    completed = service.acquire(service.reserve(_case(manager)).id, str(source))
+
+    assert service.seal_metadata(completed.id) is None
+    encryption = service.seal_image(completed.id, "correct-passphrase")
+    metadata = service.seal_metadata(completed.id)
+    assert metadata is not None
+    assert metadata["sealed_relpath"] == encryption.sealed_relpath
+
+
+def test_a_crashed_fallback_publication_is_recovered(
+    tmp_path: Path, temp_storage: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    from trace_core.imaging import acquisition
+
+    manager = _manager(tmp_path)
+    service = ImagingService(manager)
+    source = synthetic.write_disk(tmp_path / "disk.dd", size=4096)
+    operation = service.reserve(_case(manager))
+    real_publish = acquisition.publish_image
+
+    def interrupted(partial: Path, image: Path) -> None:
+        shutil.copyfile(partial, image)
+        raise RuntimeError("crash after copy")
+
+    monkeypatch.setattr(acquisition, "publish_image", interrupted)
+    with pytest.raises(RuntimeError, match="crash after copy"):
+        service.acquire(operation.id, str(source))
+
+    monkeypatch.setattr(acquisition, "publish_image", real_publish)
+    completed = service.acquire(operation.id, str(source))
+    assert completed.state is ImagingState.BYTE_VERIFIED

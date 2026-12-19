@@ -336,7 +336,7 @@ class AcquisitionWorkflow(BaseService):
         with paths.partial.open("rb") as handle:
             identity = os.fstat(handle.fileno())
             bound = payload.get("partial_identity")
-            if ("operation_id" in payload or bound is not None or offset == 0) and bound != [
+            if bound is not None and bound != [
                 identity.st_dev,
                 identity.st_ino,
             ]:
@@ -702,7 +702,17 @@ class AcquisitionWorkflow(BaseService):
             raise ImagingAcquisitionError("The acquisition digest was not persisted before verification.")
         try:
             if partial.exists():
-                publish_image(partial, image)
+                if image.exists() and not partial.samefile(image):
+                    existing_ok, *_ = verify_image_with_pieces(image, expected, acquisition_sha256)
+                    if not existing_ok:
+                        raise ImagingPublishError(
+                            "A previous publication left an unverified image; both copies were kept for review."
+                        )
+                    fsync_dir(image.parent)
+                    partial.unlink()
+                    fsync_dir(image.parent)
+                else:
+                    publish_image(partial, image)
             elif not image.exists():
                 raise ImagingDestinationError("Neither the partial nor the final image exists.")
             verified, pieces, *_ = verify_image_with_pieces(image, expected, acquisition_sha256)

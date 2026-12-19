@@ -5,6 +5,7 @@ check passes, so `trace doctor` doubles as the installer's proof gate.
 """
 
 import sys
+from typing import TYPE_CHECKING
 
 import typer
 
@@ -19,6 +20,9 @@ NO_CONNECTION = "no connection"
 RECORDS_NAME = "Records"
 PROTECTED_NAME = "Records protected"
 SIGNING_KEY_NAME = "Signing key"
+
+if TYPE_CHECKING:
+    from trace_core.audit.dto import VerifyResultDto
 
 
 def _python_check() -> tuple[str, str, bool]:
@@ -74,12 +78,7 @@ def _signing_key_check() -> tuple[str, str, bool]:
     return (SIGNING_KEY_NAME, "set", True)
 
 
-def _ledger_check(manager: DatabaseSessionManager) -> tuple[str, str, bool]:
-    """Chain integrity. Reports the row count rather than a bare verdict so an empty
-    ledger is visibly empty rather than indistinguishable from a passing check."""
-    from trace_core.audit.service import AuditService
-
-    res = AuditService(manager).verify()
+def _ledger_row(res: "VerifyResultDto") -> tuple[str, str, bool]:
     if not res.is_valid:
         return (RECORDS_NAME, f"problem at record {res.first_mismatch_seq} ({res.mismatch_type})", False)
     if not res.events_verified:
@@ -88,6 +87,14 @@ def _ledger_check(manager: DatabaseSessionManager) -> tuple[str, str, bool]:
         gaps = ", ".join(str(g) for g in res.sequence_gaps)
         return (RECORDS_NAME, f"{res.events_verified} records, sequence gaps at {gaps}", True)
     return (RECORDS_NAME, f"{res.events_verified} records, all linking correctly", True)
+
+
+def _ledger_check(manager: DatabaseSessionManager) -> tuple[str, str, bool]:
+    """Chain integrity. Reports the row count rather than a bare verdict so an empty
+    ledger is visibly empty rather than indistinguishable from a passing check."""
+    from trace_core.audit.service import AuditService
+
+    return _ledger_row(AuditService(manager).verify())
 
 
 def _protection_check(manager: DatabaseSessionManager) -> tuple[str, str, bool]:

@@ -556,9 +556,7 @@ def ensure_migration_table(engine: Engine) -> set[str]:
     return columns
 
 
-def get_applied_migrations(engine: Engine) -> list[dict[str, Any]]:
-    """Return list of all applied migration records."""
-    cols = ensure_migration_table(engine)
+def _migration_rows(engine: Engine, cols: set[str]) -> list[dict[str, Any]]:
     with engine.connect() as conn:
         has_checksum = "checksum" in cols
         has_scheme = "checksum_scheme" in cols
@@ -579,6 +577,19 @@ def get_applied_migrations(engine: Engine) -> list[dict[str, Any]]:
             }
             for r in rows
         ]
+
+
+def get_applied_migrations(engine: Engine) -> list[dict[str, Any]]:
+    """Return list of all applied migration records."""
+    return _migration_rows(engine, ensure_migration_table(engine))
+
+
+def read_applied_migrations(engine: Engine) -> list[dict[str, Any]] | None:
+    if "schema_migrations" not in get_table_names(engine):
+        return None
+    with engine.connect() as conn:
+        cols = _column_names(conn, "schema_migrations")
+    return _migration_rows(engine, cols)
 
 
 def pending_from_applied(applied: list[dict[str, Any]]) -> list[tuple[int, str]]:

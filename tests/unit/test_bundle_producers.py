@@ -440,3 +440,15 @@ def test_record_versions_track_export_schema_changes() -> None:
     assert REGISTRY["case"].version == 1
     assert REGISTRY["imaging_operation"].version == 1
     assert REGISTRY["imaging_manifest"].version == 2
+
+
+def test_manifest_reports_a_missing_image_file(seed: Seed, temp_storage_root: Path) -> None:
+    def rows() -> dict[str, dict]:
+        return {
+            item["operation_id"]: item
+            for item in produce_imaging_manifests(seed.session, BundleQuery(case_number=CASE_A))
+        }
+
+    assert "image_reason" not in rows()[str(seed.operation_a1)]
+    (temp_storage_root / f"cases/{CASE_A}/imaging/{seed.operation_a1}/image.raw").unlink()
+    assert rows()[str(seed.operation_a1)]["image_reason"] == "imaging artifact file is missing"

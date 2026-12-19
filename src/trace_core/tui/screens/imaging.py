@@ -21,6 +21,7 @@ from trace_core.core.database.session import DatabaseSessionManager
 from trace_core.core.ui.theme import THEME_HEX, THEME_TOKENS
 from trace_core.devices.renderers import format_bytes
 from trace_core.imaging.domain import ImagingInterruptedError, ImagingOperation, ImagingSourceKind, ImagingState
+from trace_core.imaging.paths import bad_regions_from_payload, operation_paths
 from trace_core.imaging.service import ImagingService
 from trace_core.imaging.vault import ALGORITHM, ITERATIONS
 from trace_core.tui.actions import notify_error, run_guarded
@@ -30,7 +31,7 @@ from trace_core.tui.design.widgets import ListDetailConfig, ListDetailPane, Moda
 from trace_core.tui.forms import CasePicker, TextInputModal, YesNoModal, _BaseModal
 from trace_core.tui.palette import PALETTE_CSS, PALETTE_TITLE_CSS
 from trace_core.tui.theme import SELECT_PREFIX, UNSELECTED_PREFIX, detail_placeholder
-from trace_core.tui.widgets import TablePane, matches_query
+from trace_core.tui.widgets import TablePane
 
 TABLE_ID = "imaging-table"
 HEADER_ID = "imaging-header"
@@ -135,6 +136,7 @@ class ImagingProgressModal(_BaseModal):
         stage: str = "acquiring",
         software_only: bool = False,
         no_blocker: bool = False,
+        resume_offset: int = 0,
     ) -> None:
         super().__init__()
         self._preview = preview
@@ -144,6 +146,7 @@ class ImagingProgressModal(_BaseModal):
         self._stage = stage
         self._software_only = software_only
         self._no_blocker = no_blocker
+        self._resume_offset = resume_offset
         self._note = ""
         self._timer: Timer | None = None
         self._done = 0
@@ -232,7 +235,7 @@ class ImagingProgressModal(_BaseModal):
             speed = "124 MB/s"
             bad = "0"
         else:
-            rate = done / elapsed if elapsed > 0 else 0.0
+            rate = max(0, done - self._resume_offset) / elapsed if elapsed > 0 else 0.0
             speed = f"{format_bytes(int(rate))}/s" if rate > 0 else "—"
             eta = int(max(0, total - done) / rate) if rate > 0 else 0
             bad = "—"
@@ -247,6 +250,8 @@ class ImagingProgressModal(_BaseModal):
         self._elapsed_widget.update(f"{elapsed // 60:02d}:{elapsed % 60:02d}")
         self._speed_widget.update(speed)
         self._bad_widget.update(bad)
+        if total and done >= total and self._stage == "acquiring":
+            self.set_stage("verifying")
 
 
 class _Verdicts(NamedTuple):
@@ -288,9 +293,13 @@ def _acquisition_verdict(state: ImagingState, expected: int, copied: int, bad_re
     return "COMPLETE", THEME_HEX["green"]
 
 
-def _integrity_verdict(state: ImagingState, digest: str, readback: str) -> tuple[str, str]:
+def _integrity_verdict(
+    state: ImagingState, digest: str, readback: str, latest_verified: bool | None = None
+) -> tuple[str, str]:
     if state is ImagingState.QUARANTINED:
         return "VERIFICATION FAILED", THEME_HEX["red"]
+    if latest_verified is False:
+        return "LATEST CHECK FAILED", THEME_HEX["red"]
     if state is ImagingState.VERIFYING:
         return "VERIFYING", THEME_HEX["amber"]
     if not digest or not readback or state is not ImagingState.BYTE_VERIFIED:
@@ -368,6 +377,9 @@ class ImagingView(TablePane[ImagingOperation]):
         self._manifest_error_id: UUID | None = None
         self._dossier_manifest: dict[str, object] = {}
         self._manifest_cache: dict[UUID, dict[str, object]] = {}
+        self._check_cache: dict[UUID, dict[str, object] | None] = {}
+        self._seal_cache: dict[UUID, dict[str, object] | None] = {}
+        self._total: int | None = None
 
     @property
     def _service(self) -> ImagingService:
@@ -415,28 +427,24 @@ class ImagingView(TablePane[ImagingOperation]):
     def displayed_count(self) -> int:
         return len(self._items)
 
+    def total_count(self) -> int | None:
+        return self._total
+
     def refresh_data(self) -> None:
         self._manifest_cache.clear()
+        self._check_cache.clear()
+        self._seal_cache.clear()
+        query = self.query_one("#imaging-search", Input).value.strip() or None
         try:
-            operations = (
-                self._service.list_for_case(self._case_number) if self._case_number else self._service.list_recent()
-            )
+            if self._case_number:
+                operations = self._service.list_for_case(self._case_number, search=query)
+                self._total = self._service.count_for_case(self._case_number, search=query)
+            else:
+                operations = self._service.list_recent(search=query)
+                self._total = self._service.count_recent(search=query)
         except Exception as exc:
             notify_error(self.app, exc)
             return
-        query = self.query_one("#imaging-search", Input).value.strip().lower()
-        if query:
-            operations = [
-                operation
-                for operation in operations
-                if matches_query(
-                    query,
-                    operation.case_number,
-                    operation.source_node,
-                    operation.source_serial,
-                    str(operation.id),
-                )
-            ]
         self.fill_table(operations, [str(operation.id) for operation in operations])
 
     def row_cells(self, operation: ImagingOperation, selected: bool) -> list[str]:
@@ -532,7 +540,7 @@ class ImagingView(TablePane[ImagingOperation]):
             "manifest_version": "trace-imaging-manifest-v1",
             "format": "RAW",
             "byte_integrity": "verified",
-            "tool_version": "0.7.4",
+            "tool_version": "0.7.5",
             "expected_bytes": 8_000_000_000,
             "copied_bytes": 7_812_345_678,
             "acquisition_sha256": digest,
@@ -575,7 +583,8 @@ class ImagingView(TablePane[ImagingOperation]):
         piece_raw = manifest.get("piecewise")
         piece = piece_raw if isinstance(piece_raw, dict) else {}
         encryption_raw = manifest.get("encryption")
-        encryption = encryption_raw if isinstance(encryption_raw, dict) else {}
+        seal = self._seal_metadata(operation) or {}
+        encryption = {**(encryption_raw if isinstance(encryption_raw, dict) else {}), **seal}
         digest = str(manifest.get("acquisition_sha256") or operation.acquisition_sha256 or "")
         readback = str(manifest.get("readback_sha256") or operation.readback_sha256 or "")
         verified = bool(digest and readback and digest == readback and operation.state is ImagingState.BYTE_VERIFIED)
@@ -619,10 +628,11 @@ class ImagingView(TablePane[ImagingOperation]):
         bad_regions: list[dict],
         digest: str,
         readback: str,
+        latest_verified: bool | None = None,
     ) -> _Verdicts:
         state = operation.state
         acquisition, acquisition_style = _acquisition_verdict(state, expected, copied, bad_regions)
-        integrity, integrity_style = _integrity_verdict(state, digest, readback)
+        integrity, integrity_style = _integrity_verdict(state, digest, readback, latest_verified)
         evidence, evidence_style, evidence_class = _evidence_verdict(operation, manifest)
         return _Verdicts(
             acquisition,
@@ -642,6 +652,8 @@ class ImagingView(TablePane[ImagingOperation]):
         expected: int,
         bad_regions: list[dict],
         verdicts: _Verdicts,
+        manifest_available: bool = True,
+        latest: dict[str, object] | None = None,
     ) -> list[str]:
         warnings: list[str] = []
         if copied == 0:
@@ -662,6 +674,12 @@ class ImagingView(TablePane[ImagingOperation]):
             warnings.append("Acquisition failed before completion.")
         if verdicts.integrity == "HASH MISMATCH":
             warnings.append("Image bytes no longer match the recorded digest.")
+        if latest is not None and latest.get("verified") is False:
+            checked = latest.get("checked_at")
+            when = f" at {checked}" if checked else ""
+            warnings.append(f"The latest image recheck failed{when}. Open the audit record for details.")
+        if not manifest_available:
+            warnings.append("Manifest unavailable; the damage record is unknown.")
         return warnings
 
     def _dossier_header(
@@ -676,7 +694,10 @@ class ImagingView(TablePane[ImagingOperation]):
         digest: str,
         readback: str,
     ) -> None:
-        verdicts = self._verdicts(operation, manifest, expected, copied, bad_regions, digest, readback)
+        latest = self._latest_check(operation)
+        recorded = latest.get("verified") if latest is not None else None
+        latest_verified = recorded if isinstance(recorded, bool) else None
+        verdicts = self._verdicts(operation, manifest, expected, copied, bad_regions, digest, readback, latest_verified)
         acquisition, acquisition_style, integrity, integrity_style, evidence, evidence_style, _ = verdicts
         body.append(f"{operation.source_model or '—'}\n", style=f"bold {THEME_HEX['title']}")
         body.append(f"RAW acquisition · {operation.case_number}\n\n", style=THEME_TOKENS["accent"])
@@ -686,7 +707,9 @@ class ImagingView(TablePane[ImagingOperation]):
             ("Evidence", evidence, evidence_style),
         ):
             kv_row(body, label, value, LABEL_LG)
-        for warning in self._warnings(operation, manifest, copied, expected, bad_regions, verdicts):
+        for warning in self._warnings(
+            operation, manifest, copied, expected, bad_regions, verdicts, bool(manifest), latest
+        ):
             body.append(f"{warning}\n", style=f"bold {THEME_HEX['amber']}")
         body.append("\n")
         if progress is not None and operation.state in (ImagingState.ACQUIRING, ImagingState.VERIFYING):
@@ -882,6 +905,22 @@ class ImagingView(TablePane[ImagingOperation]):
         self._advanced_manifest(body, manifest, facts)
         self._advanced_diagnostics(body, operation, manifest)
 
+    def _seal_metadata(self, operation: ImagingOperation) -> dict[str, object] | None:
+        if operation.id not in self._seal_cache:
+            try:
+                self._seal_cache[operation.id] = self._service.seal_metadata(operation.id)
+            except Exception:
+                self._seal_cache[operation.id] = None
+        return self._seal_cache[operation.id]
+
+    def _latest_check(self, operation: ImagingOperation) -> dict[str, object] | None:
+        if operation.id not in self._check_cache:
+            try:
+                self._check_cache[operation.id] = self._service.latest_verification(operation.id)
+            except Exception:
+                self._check_cache[operation.id] = None
+        return self._check_cache[operation.id]
+
     def _manifest_for_render(self, operation: ImagingOperation) -> dict[str, object]:
         cached = self._manifest_cache.get(operation.id)
         if cached is not None:
@@ -938,7 +977,7 @@ class ImagingView(TablePane[ImagingOperation]):
         self._begin_acquisition(physical=False)
 
     def action_acquire_physical(self) -> None:
-        self._begin_acquisition(physical=True, hardware_write_block=True)
+        self._begin_acquisition(physical=True)
 
     def action_acquire_software(self) -> None:
         self._begin_acquisition(physical=True, software_write_block=True)
@@ -958,10 +997,17 @@ class ImagingView(TablePane[ImagingOperation]):
         if operation is None:
             self.app.notify("Select an imaging operation first.", severity="warning")
             return
-        if operation.state not in {ImagingState.PREPARING, ImagingState.INTERRUPTED}:
-            self.app.notify("Only a reservation or an interrupted image can be acquired.", severity="warning")
+        resumable = operation.state in {ImagingState.PREPARING, ImagingState.INTERRUPTED}
+        recovered = operation.state in {ImagingState.ACQUIRING, ImagingState.VERIFYING} and self._cancel is None
+        if not resumable and not recovered:
+            self.app.notify(
+                "Only a reservation, interrupted image or unowned in-progress operation can be acquired.",
+                severity="warning",
+            )
             return
         title = "Physical device node" if physical else "Fixture source path"
+        if physical and not software_write_block and not no_write_blocker:
+            title += " · hardware write blocker attested"
         if software_write_block:
             hint = "Linux device, e.g. /dev/sdb · SOFTWARE-ONLY · NOT EVIDENTIARY"
         elif no_write_blocker:
@@ -1006,10 +1052,15 @@ class ImagingView(TablePane[ImagingOperation]):
         self._cancel = threading.Event()
         self._preview = False
         operation = self._selected_operation()
+        try:
+            planned = str(operation_paths(operation.case_number, operation_id).image) if operation is not None else path
+        except Exception:
+            planned = path
         self._progress_modal = ImagingProgressModal(
             device=(operation.source_model if operation is not None else None) or "—",
             case=f"{operation.case_number} · RAW" if operation is not None and operation.case_number else "RAW",
-            destination=path,
+            destination=planned,
+            resume_offset=(operation.copied_bytes or 0) if operation is not None else 0,
             software_only=software_write_block,
             no_blocker=no_write_blocker,
         )
@@ -1119,7 +1170,17 @@ class ImagingView(TablePane[ImagingOperation]):
                 self._cancel = None
             if operation.case_number:
                 self._case_number = operation.case_number
-            await self._show_acquire_outcome(token, "success", "", "Image byte-verified.", "information", 0.9)
+            try:
+                regions = bad_regions_from_payload(self._service.manifest_for(operation.id))
+            except Exception:
+                regions = ()
+            damaged = sum(region.length for region in regions)
+            message = (
+                f"Readback matched; {damaged} bytes were unreadable and zero-filled."
+                if regions
+                else "Image byte-verified."
+            )
+            await self._show_acquire_outcome(token, "success", "", message, "information", 0.9)
         finally:
             if token is self._active_token:
                 self._cancel = None
@@ -1175,6 +1236,7 @@ class ImagingView(TablePane[ImagingOperation]):
                 self.app.notify("Image matches its manifest.")
             else:
                 self.app.notify("Image FAILED verification.", severity="error")
+            self._if_live(self.refresh_data)
 
     def action_seal(self) -> None:
         operation = self._require_byte_verified()

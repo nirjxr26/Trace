@@ -80,6 +80,9 @@ def _remove_targets(targets: tuple[str, ...]) -> list[Path]:
     """Remove each target, reporting per step. Returns the ones that survived."""
     failures: list[Path] = []
     for target in targets:
+        if failures and target == _APP:
+            _step(False, "Kept ~/.trace/app so the launcher still works")
+            break
         path = _trace_root() / target
         if not path.exists():
             continue
@@ -148,8 +151,11 @@ def run_uninstall(purge_data: bool) -> int:
     if failures:
         _report_failures(failures)
         return EXIT_ERROR
-    if shim_ok:
-        console.print(f"{CLOSING_INDENT}Trace has been removed.")
+    if not shim_ok:
+        console.print(f"[yellow]{CLOSING_INDENT}The `trace` launcher could not be removed.[/yellow]")
+        console.print("")
+        return EXIT_ERROR
+    console.print(f"{CLOSING_INDENT}Trace has been removed.")
     console.print("")
     return EXIT_SUCCESS
 

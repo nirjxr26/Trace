@@ -20,6 +20,7 @@ from trace_core.core.cli.error_handler import capture_cli_errors
 from trace_core.core.cli.exit_codes import EXIT_ERROR, EXIT_SUCCESS
 from trace_core.core.cli.output import OUTPUT_HELP, SKIP_CONFIRM_HELP, parse_output_format
 from trace_core.core.database.session import DatabaseSessionManager
+from trace_core.core.errors import ApplicationError
 from trace_core.core.ui.renderers import (
     console,
     format_india_datetime,
@@ -141,7 +142,8 @@ def _acquire_operation(operation_id: UUID, options: _AcquireOptions, force: bool
             last[0] = now
             console.print(f"  [dim]{format_bytes(done)} / {format_bytes(total)}[/dim]")
 
-        operation = ImagingService().acquire(
+        imaging = ImagingService()
+        operation = imaging.acquire(
             operation_id,
             options.source,
             fixture_root=options.fixture_root,
@@ -151,7 +153,11 @@ def _acquire_operation(operation_id: UUID, options: _AcquireOptions, force: bool
             no_write_blocker=options.no_write_blocker,
             progress=_progress,
         )
-        render_acquired_image(operation)
+        try:
+            manifest = imaging.manifest_for(operation.id)
+        except ApplicationError:
+            manifest = None
+        render_acquired_image(operation, manifest)
 
 
 @case_app.command("imaging-acquire")

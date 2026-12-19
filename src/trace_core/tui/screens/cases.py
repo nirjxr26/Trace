@@ -59,7 +59,9 @@ class _LinkedDevice(NamedTuple):
         return device_heading(self.node, self.model or None, self.capacity_bytes)
 
 
-def _device_row(node: str, label: str, observed: dict, current: bool, at, who: str) -> _LinkedDevice:
+def _device_row(
+    node: str, label: str, observed: dict, current: bool, at, who: str, ambiguous: bool = False
+) -> _LinkedDevice:
     """One dossier row. Model and size come from the newest observation for that node.
 
     The model is shown exactly as recorded. `readable_model` shortens a vendor part number
@@ -69,7 +71,7 @@ def _device_row(node: str, label: str, observed: dict, current: bool, at, who: s
     """
     from trace_core.devices.renderers import format_bytes
 
-    record = observed.get(node)
+    record = None if ambiguous else observed.get(node)
     model = record.model if record is not None and record.model else ""
     size = format_bytes(record.capacity_bytes) if record is not None else ""
     capacity = record.capacity_bytes if record is not None else None
@@ -110,8 +112,9 @@ class CasesView(TablePane[CaseResponseDto]):
         self._event_total: dict[str, int] = {}
         self._device_cache: dict[str, list[_LinkedDevice] | None] = {}
         self._imaging_cache: dict[str, list[ImagingOperation] | None] = {}
-        self._case_versions: dict[str, datetime] = {}
         self._integrity_cache: dict[str, bool | None] = {}
+        self._total: int | None = None
+        self._cache_tip: int | None = None
 
     def compose(self) -> ComposeResult:
         yield ListDetailPane(
@@ -130,11 +133,15 @@ class CasesView(TablePane[CaseResponseDto]):
             )
         )
 
-    def _query(self) -> list[CaseResponseDto]:
+    def _filter(self) -> CaseFilterDto:
         query = self.query_one("#case-search", Input).value.strip() or None
-        return self._cases_svc.list_cases(
-            CaseFilterDto(search=query, include_deleted=True, limit=100, recent=self._recent)
-        )
+        return CaseFilterDto(search=query, include_deleted=True, limit=100, recent=self._recent)
+
+    def _query(self) -> list[CaseResponseDto]:
+        return self._cases_svc.list_cases(self._filter())
+
+    def total_count(self) -> int | None:
+        return self._total
 
     def refresh_data(self) -> None:
         """Reload table + dossier. Called on mount, tab switch, and after every mutation."""
@@ -143,14 +150,26 @@ class CasesView(TablePane[CaseResponseDto]):
         except Exception as exc:  # boundary: every service failure becomes a toast, never a crash
             notify_error(self.app, exc)
             return
-        fresh = {c.number: c.updated_at for c in cases}
-        if fresh != self._case_versions:
-            for number in set(self._case_versions) | set(fresh):
-                if self._case_versions.get(number) != fresh.get(number):
-                    self.drop_dossier(number)
-            self._case_versions = fresh
+        from trace_core.audit.service import AuditService
+
+        try:
+            tip = AuditService(self._manager).head()[0]
+        except ApplicationError:
+            tip = None
+        if tip != self._cache_tip:
+            self._event_cache.clear()
+            self._event_total.clear()
+            self._device_cache.clear()
+            self._imaging_cache.clear()
+            self._integrity_cache.clear()
+            self._cache_tip = tip
         self._cases = cases
-        self._imaging_cache.clear()
+        try:
+            self._total = (
+                self._cases_svc.count_cases(self._filter()) if len(cases) >= self._filter().limit else len(cases)
+            )
+        except Exception:
+            self._total = None
         self.fill_table(self._cases, [c.number for c in self._cases])
 
     def row_cells(self, case: CaseResponseDto, selected: bool) -> list:  # type: ignore[no-untyped-def]
@@ -331,20 +350,30 @@ class CasesView(TablePane[CaseResponseDto]):
         """
         if case_number in self._device_cache:
             return self._device_cache[case_number]
-        from trace_core.devices.helpers import do_case_links, do_observed_devices
+        from trace_core.devices.helpers import do_ambiguous_nodes, do_case_links, do_observed_devices
 
         rows: list[_LinkedDevice] = []
         try:
             observed = do_observed_devices(self._manager)
             current = do_case_links(self._manager, case_number)
+            history = self._previously_linked(case_number)
+            ambiguous = do_ambiguous_nodes(self._manager, {link.node for link in current} | set(history))
             rows = [
-                _device_row(link.node, link.label or "", observed, True, link.linked_at, link.linked_by)
+                _device_row(
+                    link.node,
+                    link.label or "",
+                    observed,
+                    True,
+                    link.linked_at,
+                    link.linked_by,
+                    link.node in ambiguous,
+                )
                 for link in current
             ]
             linked_now = {row.node for row in rows}
-            for node, (at, who) in self._previously_linked(case_number).items():
+            for node, (at, who) in history.items():
                 if node not in linked_now:
-                    rows.append(_device_row(node, "", observed, False, at, who))
+                    rows.append(_device_row(node, "", observed, False, at, who, node in ambiguous))
             self._device_cache[case_number] = rows
             return rows
         except (ApplicationError, SQLAlchemyError):
