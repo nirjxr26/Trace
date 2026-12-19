@@ -9,6 +9,7 @@ from typing import BinaryIO, cast
 
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
+from trace_core.core import sealed_stream
 from trace_core.core.errors import ValidationError
 from trace_core.core.fs import fsync_dir
 from trace_core.core.sealed import (
@@ -17,13 +18,14 @@ from trace_core.core.sealed import (
     kdf_iterations_valid,
     unb64,
 )
-from trace_core.core.sealed import (
-    KDF_ITERATIONS as ITERATIONS,
+from trace_core.imaging.destination import (
+    artifact_stat,
+    publication_journal,
+    publish_exclusive,
+    read_checkpoint,
+    unchanged,
+    write_checkpoint,
 )
-from trace_core.core.sealed import (
-    b64 as _b64,
-)
-from trace_core.imaging.destination import publish_exclusive
 
 AAD = b"trace-imaging-seal-v1"
 SEAL_CHUNK_SIZE = 4 * 1024 * 1024
@@ -48,7 +50,7 @@ def _derive_key(passphrase: str, salt: bytes, iterations: int) -> bytes:
 
 
 @contextmanager
-def _temp_output(target: Path) -> Iterator[BinaryIO]:
+def _temp_output(target: Path, *, sealing: bool = False) -> Iterator[BinaryIO]:
     fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=f"{target.name}.", suffix=".tmp")
     tmp = Path(tmp_name)
     try:
@@ -57,43 +59,41 @@ def _temp_output(target: Path) -> Iterator[BinaryIO]:
             out.flush()
             os.fsync(out.fileno())
         os.chmod(tmp, 0o600)
-        _publish(tmp, target)
+        _publish(tmp, target, sealing=sealing)
         fsync_dir(target.parent)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
 
 
-def seal_file(source: Path, target: Path, passphrase: str, plaintext_sha256: str) -> tuple[int, dict[str, str | int]]:
-    salt = os.urandom(16)
-    nonce = os.urandom(12)
-    key = _derive_key(passphrase, salt, ITERATIONS)
-    header: dict[str, str | int] = {
-        "alg": ALGORITHM,
-        "iterations": ITERATIONS,
-        "salt": _b64(salt),
-        "nonce": _b64(nonce),
-        "plaintext_sha256": plaintext_sha256,
-    }
-    header_line = json.dumps(header).encode("ascii") + b"\n"
+def _context(path: Path) -> bytes:
+    return b"trace-imaging-seal-v2:" + path.parent.name.encode("utf-8")
 
-    with _temp_output(target) as out:
-        out.write(header_line)
-        encryptor = Cipher(algorithms.AES(key), modes.GCM(nonce)).encryptor()
-        encryptor.authenticate_additional_data(AAD)
-        digest = hashlib.sha256()
-        with source.open("rb") as reader:
-            while True:
-                chunk = reader.read(SEAL_CHUNK_SIZE)
-                if not chunk:
-                    break
-                digest.update(chunk)
-                out.write(encryptor.update(chunk))
-        if digest.hexdigest() != plaintext_sha256:
+
+def recover_seal(path: Path, passphrase: str, digest: str) -> int:
+    journal = read_checkpoint(publication_journal(path))
+    initial = artifact_stat(path)
+    if (
+        not journal
+        or journal.get("target") != [initial.st_dev, initial.st_ino]
+        or journal.get("expected_bytes") != initial.st_size
+    ):
+        raise ValidationError("Cannot establish ownership of the existing seal. Preserve it for review.")
+    with path.open("rb") as reader, open(os.devnull, "wb") as sink:
+        info = sealed_stream.open_stream(reader, sink, passphrase, aad=_context(path))
+    if info.plaintext_sha256 != digest or not unchanged(path, initial):
+        raise ValidationError("The pending seal does not match this operation.")
+    return initial.st_size
+
+
+def seal_file(source: Path, target: Path, passphrase: str, plaintext_sha256: str) -> tuple[int, dict[str, str | int]]:
+    sealed_stream._check_passphrase(passphrase)
+    sealed_stream._check_chunk_size(SEAL_CHUNK_SIZE)
+    with _temp_output(target, sealing=True) as out, source.open("rb") as reader:
+        info = sealed_stream._seal_into(reader, out, passphrase, aad=_context(target), chunk_size=SEAL_CHUNK_SIZE)
+        if info.plaintext_sha256 != plaintext_sha256:
             raise ValidationError("The image changed before it could be sealed.")
-        out.write(encryptor.finalize())
-        out.write(encryptor.tag)
-    return target.stat().st_size, header
+    return target.stat().st_size, {"alg": ALGORITHM, "version": 2}
 
 
 def _read_header(reader: BinaryIO) -> tuple[dict[str, object], int]:
@@ -122,15 +122,25 @@ def _read_header(reader: BinaryIO) -> tuple[dict[str, object], int]:
     return header, len(header_line)
 
 
-def open_sealed(source: Path, target: Path, passphrase: str) -> str:
+def open_sealed(source: Path, target: Path, passphrase: str, operation_digest: str) -> str:
     try:
         with source.open("rb") as reader:
+            prefix = reader.read(len(sealed_stream.MAGIC))
+            reader.seek(0)
+            if prefix == sealed_stream.MAGIC:
+                with _temp_output(target) as out:
+                    info = sealed_stream.open_stream(reader, out, passphrase, aad=_context(source))
+                    if info.plaintext_sha256 != operation_digest:
+                        raise ValidationError("Unsealed image does not match the operation digest.")
+                return info.plaintext_sha256
             header, header_len = _read_header(reader)
             salt = _unb64(str(header["salt"]))
             nonce = _unb64(str(header["nonce"]))
             key = _derive_key(passphrase, salt, cast(int, header["iterations"]))
             expected_hash = str(header["plaintext_sha256"])
             tag = source.stat().st_size - header_len - GCM_TAG_BYTES
+            if tag > (1 << 36) - 32:
+                raise ValidationError("Legacy sealed image exceeds the supported message size.")
             if tag < 0:
                 raise ValidationError("Sealed image body is missing.")
             decryptor = Cipher(algorithms.AES(key), modes.GCM(nonce)).decryptor()
@@ -154,7 +164,7 @@ def open_sealed(source: Path, target: Path, passphrase: str) -> str:
                 if tail:
                     digest.update(tail)
                     out.write(tail)
-                if digest.hexdigest() != expected_hash:
+                if digest.hexdigest() != expected_hash or expected_hash != operation_digest:
                     raise ValidationError("Decrypted image does not match its recorded SHA-256.")
     except ValidationError:
         raise
@@ -163,13 +173,20 @@ def open_sealed(source: Path, target: Path, passphrase: str) -> str:
     return expected_hash
 
 
-def _publish(temp: Path, target: Path) -> None:
+def _publish(temp: Path, target: Path, *, sealing: bool) -> None:
     if target.exists():
-        raise ValidationError(f"Refusing to overwrite existing file: {target}")
-    publish_exclusive(
+        raise ValidationError("Refusing to overwrite an existing file.")
+    journal = publication_journal(target) if sealing else None
+    if journal:
+        info = artifact_stat(temp)
+        write_checkpoint(journal, {"target": [info.st_dev, info.st_ino], "expected_bytes": info.st_size})
+    published = publish_exclusive(
         temp,
         target,
-        exists_error=lambda: ValidationError(f"Refusing to overwrite existing file: {target}"),
+        exists_error=lambda: ValidationError("Refusing to overwrite an existing file."),
         write_error=lambda: ValidationError("The sealed image could not be written."),
+        journal=journal,
     )
+    if not os.path.samestat(published, artifact_stat(target)):
+        raise ValidationError("The published output changed.")
     os.unlink(temp)

@@ -47,7 +47,6 @@ class CaseImagingMixin(BaseShellHandler):
             console.print("[dim]Reservation only; no image acquired.[/dim]")
 
     def _interactive_acquire_imaging(self, service: CaseService, sub_args: list[str], ctx: ShellContext) -> None:
-        from trace_core.imaging.domain import ImagingState
         from trace_core.imaging.service import ImagingService
 
         ident = _resolve_or_prompt_identifier(sub_args, ctx, "to acquire an image")
@@ -60,22 +59,26 @@ class CaseImagingMixin(BaseShellHandler):
             return
         no_write_blocker = "--no-write-blocker" in sub_args
         if no_write_blocker:
-            console.print("[bold red]NO WRITE BLOCKER · NOT EVIDENTIARY[/bold red]")
+            console.print("[bold red]DIRECT · NOT EVIDENTIARY · Other software may change the drive.[/bold red]")
         with capture_cli_errors("Imaging Acquisition", exit_on_error=False):
             imaging = ImagingService(service.session_manager)
-            states = (
-                ImagingState.PREPARING,
-                ImagingState.INTERRUPTED,
-                ImagingState.ACQUIRING,
-                ImagingState.VERIFYING,
-            )
-            candidates = sorted(
-                (operation for operation in imaging.list_for_case(ident) if operation.state in states),
-                key=lambda operation: states.index(operation.state),
-            )
+            candidates = imaging.resumable_for_case(ident)
             if not candidates:
                 console.print("[dim]No resumable imaging operation for this case.[/dim]")
                 return
+            selected = extract_flag_value(sub_args, "--operation")
+            if not selected and len(candidates) > 1:
+                for item in candidates:
+                    console.print(
+                        f"{item.id}  {item.source_serial or '-'}  {item.copied_bytes or 0} bytes  {item.blocker_mode.value}",
+                        markup=False,
+                    )
+                selected = Prompt.ask("Operation UUID", choices=[str(item.id) for item in candidates])
+            if selected:
+                candidates = [item for item in candidates if str(item.id) == selected]
+                if not candidates:
+                    console.print("[dim]No matching resumable operation for this case.[/dim]")
+                    return
             operation = imaging.acquire(
                 candidates[0].id,
                 source,

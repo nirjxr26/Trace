@@ -55,6 +55,7 @@ _COMMAND_SPECS: tuple[_CommandSpec, ...] = (
     _CommandSpec("imaging-reserve", "Reserve image", "bound to case", "Imaging", "n"),
     _CommandSpec("imaging-acquire", "Acquire image", "fixture or resume", "Imaging", "a"),
     _CommandSpec("imaging-acquire-physical", "Acquire physical", "write-protection gate", "Imaging", "p"),
+    _CommandSpec("imaging-acquire-direct", "Acquire direct", "no protection check · not evidentiary", "Imaging", "b"),
     _CommandSpec("imaging-verify", "Verify image", "whole + piece hashes", "Imaging", "v"),
     _CommandSpec("imaging-seal", "Seal image", "passphrase", "Imaging", "s"),
     _CommandSpec("imaging-unseal", "Unseal image", "decrypt + verify", "Imaging", "u"),

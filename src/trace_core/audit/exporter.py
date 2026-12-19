@@ -9,7 +9,7 @@ from trace_core.audit.domain import CANONICAL_VERSION, HASH_ALGO, SPEC_VERSION
 from trace_core.audit.models import AuditEventModel
 from trace_core.audit.repository import _common_fields
 from trace_core.core.canonical import _coerce_utc_required, canonical_ts
-from trace_core.core.fs import atomic_write_lines
+from trace_core.core.fs import atomic_write_stream
 
 
 def _ledger_tip(session) -> tuple[int, str]:  # type: ignore[no-untyped-def]
@@ -52,14 +52,16 @@ def export_bundle(session, out_path: str | Path) -> Path:  # type: ignore[no-unt
     from trace_core.audit.helpers import bind_head_to_tail, enforce_verify_policy
     from trace_core.audit.verifier import verify_rows
 
-    stmt = select(AuditEventModel).order_by(AuditEventModel.seq.asc())
-    enforce_verify_policy(bind_head_to_tail(session, verify_rows(session.scalars(stmt).yield_per(500))))
     tip_seq, tip_chain = _ledger_tip(session)
     header = _header(tip_seq, tip_chain)
+    stmt = select(AuditEventModel).order_by(AuditEventModel.seq.asc())
 
-    def _lines():  # type: ignore[no-untyped-def]
-        yield header
-        for m in session.scalars(stmt).yield_per(500):
-            yield json.dumps(_record_dict(m), ensure_ascii=False) + "\n"
+    def _write(handle) -> None:  # type: ignore[no-untyped-def]
+        handle.write(header)
+        result = verify_rows(
+            session.scalars(stmt).yield_per(500),
+            on_row=lambda m: handle.write(json.dumps(_record_dict(m), ensure_ascii=False) + "\n"),
+        )
+        enforce_verify_policy(bind_head_to_tail(session, result))
 
-    return atomic_write_lines(out_path, _lines(), newline="\n")
+    return atomic_write_stream(out_path, _write, newline="\n")

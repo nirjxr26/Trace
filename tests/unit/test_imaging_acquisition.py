@@ -147,7 +147,10 @@ def test_readback_mismatch_quarantines_the_image(
     source = synthetic.write_disk(tmp_path / "fixture.dd", size=1024)
     service = ImagingService(manager)
     operation = service.reserve(number)
-    monkeypatch.setattr("trace_core.imaging.acquisition.verify_image_with_pieces", lambda *args, **kwargs: (False, ()))
+    monkeypatch.setattr(
+        "trace_core.imaging.acquisition.verify_image_with_pieces",
+        lambda *args, **kwargs: (False, (), None, 0),
+    )
 
     with pytest.raises(ImagingReadbackError):
         service.acquire(operation.id, str(source))

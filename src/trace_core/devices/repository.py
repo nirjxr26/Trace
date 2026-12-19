@@ -210,6 +210,8 @@ class SqlAlchemyDeviceRepository(
         return set(self.session.scalars(stmt))
 
     def observed_devices(self, nodes: Collection[str] | None = None) -> dict[str, ObservedDevice]:
+        if nodes is not None and not nodes:
+            return {}
         latest = aliased(DeviceFingerprintModel)
         node_query = select(DeviceFingerprintModel.node)
         if nodes is not None:

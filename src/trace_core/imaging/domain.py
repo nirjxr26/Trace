@@ -27,6 +27,8 @@ class ImagingSourceKind(StrEnum):
 
 
 class BlockerMode(StrEnum):
+    DIRECT = "DIRECT"
+    SOFTWARE = "SOFTWARE"
     HARDWARE = "HARDWARE"
     NONE = "NONE"
 
@@ -40,6 +42,7 @@ class ImagingFailure(StrEnum):
     DESTINATION_UNAVAILABLE = "DESTINATION_UNAVAILABLE"
     DESTINATION_EXISTS = "DESTINATION_EXISTS"
     DESTINATION_WRITE_FAILED = "DESTINATION_WRITE_FAILED"
+    READBACK_FAILED = "READBACK_FAILED"
     READBACK_MISMATCH = "READBACK_MISMATCH"
     MANIFEST_FAILED = "MANIFEST_FAILED"
     PUBLISH_FAILED = "PUBLISH_FAILED"
@@ -94,6 +97,14 @@ class ImagingDestinationExistsError(ImagingDestinationError):
 
 
 class ImagingReadbackError(ImagingAcquisitionError):
+    pass
+
+
+class ImagingReadbackFailedError(ImagingReadbackError):
+    pass
+
+
+class ImagingManifestError(ImagingDestinationError):
     pass
 
 
@@ -200,7 +211,7 @@ class ImagingOperation(BaseModel):
         return _utc_or_raise(value, "An imaging operation requires UTC timestamps.")
 
 
-EvidenceClass = Literal["HARDWARE_WRITE_BLOCK", "SOFTWARE_ONLY", "UNVERIFIED_WRITE_PROTECTION", "FIXTURE"]
+EvidenceClass = Literal["DIRECT", "HARDWARE_WRITE_BLOCK", "SOFTWARE_ONLY", "UNVERIFIED_WRITE_PROTECTION", "FIXTURE"]
 
 NO_BLOCKER_LIMITATION = (
     "NO WRITE BLOCKER · NOT EVIDENTIARY — no hardware write blocker was used; not for evidentiary purposes."
@@ -250,11 +261,16 @@ def require_eligible_case(status: CaseStatus, is_deleted: bool) -> None:
         raise ImagingTransitionError("Imaging requires an open or under-review, non-archived case.")
 
 
-def require_fixture_source(kind: ImagingSourceKind) -> None:
-    if kind is not ImagingSourceKind.FILE:
-        raise ImagingSourceUnsupportedError(
-            "Physical device acquisition is not enabled. This build acquires fixture files only."
-        )
+def capture_mode(*, physical: bool, direct: bool, software: bool, hardware: bool) -> BlockerMode:
+    if sum((direct, software, hardware)) > 1:
+        raise ImagingTransitionError("Select one write-blocker mode, not both")
+    if not physical and (software or hardware):
+        raise ImagingTransitionError("Write blocking applies only to physical acquisitions; pass --physical")
+    if physical and direct:
+        return BlockerMode.DIRECT
+    if software:
+        return BlockerMode.SOFTWARE
+    return BlockerMode.HARDWARE if hardware else BlockerMode.NONE
 
 
 TERMINAL_STATES = frozenset({ImagingState.BYTE_VERIFIED, ImagingState.FAILED, ImagingState.QUARANTINED})

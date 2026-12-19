@@ -124,12 +124,18 @@ class LinuxDevice:
             return ()
 
     def inspect(self, device: DeviceInfo) -> DeviceInspection:
+        return self._inspect(device, enrich=True)
+
+    def inspect_identity(self, device: DeviceInfo) -> DeviceInspection:
+        return self._inspect(device, enrich=False)
+
+    def _inspect(self, device: DeviceInfo, *, enrich: bool) -> DeviceInspection:
         name = Path(device.node).name
         if not self._exists(name):
             raise DeviceGoneError(device.node)
         entry = self._entry(name)
         native = self._native(device, name, entry)
-        cause, firmware, enriched_wwn = self._enrich(name, native.interface)
+        cause, firmware, enriched_wwn = self._enrich(name, native.interface) if enrich else (None, None, None)
         enriched = cause is None and bool(firmware or enriched_wwn)
         source: Literal["os", "smartctl", "synthetic"]
         if is_synthetic_serial(native.serial):

@@ -4,7 +4,7 @@ import shutil
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, BinaryIO, Protocol
+from typing import TYPE_CHECKING, Any, BinaryIO, Protocol
 from uuid import UUID
 
 from trace_core.audit.builder import for_imaging_event
@@ -26,10 +26,14 @@ from trace_core.devices.domain import DeviceInfo, DeviceInspection, WpVerdict
 from trace_core.devices.service import DeviceService
 from trace_core.devices.synthetic import synthetic_serial
 from trace_core.imaging.destination import (
+    artifact_stat,
     discard_checkpoint,
     open_partial,
+    publication_journal,
     publish_image,
     read_checkpoint,
+    require_space,
+    unchanged,
     verify_image_with_pieces,
     write_checkpoint,
     write_manifest,
@@ -45,10 +49,12 @@ from trace_core.imaging.domain import (
     ImagingFailure,
     ImagingInterruptedError,
     ImagingManifest,
+    ImagingManifestError,
     ImagingOperation,
     ImagingPiecewise,
     ImagingPublishError,
     ImagingReadbackError,
+    ImagingReadbackFailedError,
     ImagingSource,
     ImagingSourceChangedError,
     ImagingSourceKind,
@@ -56,18 +62,20 @@ from trace_core.imaging.domain import (
     ImagingSourceUnavailableError,
     ImagingState,
     ImagingTransitionError,
+    capture_mode,
     require_eligible_case,
 )
 from trace_core.imaging.paths import (
     _IMAGING_OPERATION,
     OperationPaths,
     bad_regions_from_payload,
-    check_existing_manifest,
     evidence_class,
     limitations,
+    operation_paths,
     start_details,
 )
 from trace_core.imaging.repository import SqlAlchemyImagingRepository
+from trace_core.imaging.safety import require_separate_disks
 from trace_core.imaging.software_block import preflight_software_write_block
 from trace_core.imaging.source import SourceReader, open_source
 from trace_core.imaging.stream import (
@@ -75,8 +83,9 @@ from trace_core.imaging.stream import (
     PIECE_SIZE,
     Cancelled,
     HashLike,
+    PhaseProgress,
     Progress,
-    ProgressWithDigest,
+    check_cancelled,
     copy_raw_with_regions,
 )
 
@@ -106,11 +115,12 @@ class AcquisitionWorkflow(BaseService):
         progress: Progress | None,
         cancelled: Cancelled | None,
         state: _AcquiringState | None = None,
+        phase: PhaseProgress | None = None,
     ) -> ImagingOperation:
         verifying, bad_regions = self._acquire_bytes(
             operation, source, source_stat, paths, offset, progress=progress, cancelled=cancelled, state=state
         )
-        return self._verify_and_publish(verifying, source, paths, bad_regions)
+        return self._verify_and_publish(verifying, source, paths, bad_regions, cancelled=cancelled, phase=phase)
 
     def _load_acquirable(self, operation_id: UUID) -> ImagingOperation:
         with self.transaction() as uow:
@@ -149,17 +159,18 @@ class AcquisitionWorkflow(BaseService):
         allow_software_write_block: bool,
         attest_hardware_write_block: bool,
         no_write_blocker: bool,
-    ) -> None:
+    ) -> BlockerMode:
         if device.requires_real_hardware_opt_in and not allow_real_hardware:
             raise AuthorizationError(f"{source_node} is real hardware; pass --physical to proceed")
-        if allow_software_write_block and not allow_real_hardware:
-            raise AuthorizationError("Software write blocking applies only to physical acquisitions; pass --physical")
-        if attest_hardware_write_block and not allow_real_hardware:
-            raise AuthorizationError("Hardware write blocking applies only to physical acquisitions; pass --physical")
-        if allow_software_write_block and attest_hardware_write_block:
-            raise AuthorizationError("Select either software or hardware write blocking, not both")
-        if no_write_blocker and (allow_software_write_block or attest_hardware_write_block):
-            raise AuthorizationError("Select one write-blocker mode, not both")
+        try:
+            return capture_mode(
+                physical=allow_real_hardware,
+                direct=no_write_blocker,
+                software=allow_software_write_block,
+                hardware=attest_hardware_write_block,
+            )
+        except ImagingTransitionError as exc:
+            raise AuthorizationError(str(exc)) from exc
 
     @staticmethod
     def _resolve_source_device(devices: list[DeviceInfo], source_node: str) -> DeviceInfo:
@@ -196,10 +207,12 @@ class AcquisitionWorkflow(BaseService):
         allow_software_write_block: bool = False,
         attest_hardware_write_block: bool = False,
         no_write_blocker: bool = False,
+        *,
+        destination: Path,
     ) -> tuple[ImagingSource, os.stat_result | None]:
         devices = device_service.list_devices()
         device = self._resolve_source_device(devices, source_node)
-        self._require_write_block_opt_ins(
+        mode = self._require_write_block_opt_ins(
             device,
             source_node,
             allow_real_hardware,
@@ -213,30 +226,47 @@ class AcquisitionWorkflow(BaseService):
                 source_stat = os.stat(device.node)
             except OSError as exc:
                 raise ImagingSourceUnavailableError("Cannot bind the physical source.") from exc
-        inspection = device_service.inspect_device(device.node, allow_real_hardware=allow_real_hardware)
-        gate = device_service.check_device(device.node, inspection=inspection, allow_real_hardware=allow_real_hardware)
-        if gate.verdict is not WpVerdict.READ_ONLY:
-            raise ImagingSourceUnavailableError("The source did not pass the read-only gate.")
-        software_write_block = preflight_software_write_block(device.node) if allow_software_write_block else None
-        if device.size_bytes is None:
-            raise ImagingSourceUnavailableError("The source does not report a byte size.")
-        self._require_resume_identity(operation, inspection, device)
         kind = ImagingSourceKind(device.kind.value)
+        if device.size_bytes is None or (kind is ImagingSourceKind.OS and device.size_bytes == 0):
+            raise ImagingSourceUnavailableError("The source does not report a usable byte size.")
+        if kind is ImagingSourceKind.OS:
+            require_separate_disks(device.node, self.session_manager.url, destination)
         if kind is ImagingSourceKind.FILE:
+            mode = BlockerMode.NONE
             source_stat = self._fixture_source_stat(device)
+        if operation is not None and operation.blocker_mode is not mode:
+            raise ImagingSourceUnavailableError("Resume requires the original acquisition mode.")
+        inspection = device_service._inspect(device, imaging=True)
+        if inspection.device != device or inspection.fingerprint.capacity_bytes != device.size_bytes:
+            raise ImagingSourceChangedError("Source identity or capacity changed during inspection.")
+        if kind is ImagingSourceKind.OS and (
+            inspection.fingerprint.source == "synthetic" or not inspection.fingerprint.serial.value.strip()
+        ):
+            raise ImagingSourceUnavailableError("Physical imaging requires an identifiable drive.")
+        self._require_resume_identity(operation, inspection, device)
+        if mode is BlockerMode.DIRECT:
+            protection = "NOT_CHECKED"
+            adapter = getattr(getattr(device_service, "inspector", None), "adapter_version", "native")
+        else:
+            gate = device_service._check(device, inspection)
+            if gate.verdict is not WpVerdict.READ_ONLY:
+                raise ImagingSourceUnavailableError("The source did not pass the read-only gate.")
+            protection = gate.verdict.value
+            adapter = gate.evidence.adapter_version
+        software_write_block = preflight_software_write_block(device.node) if mode is BlockerMode.SOFTWARE else None
         source = ImagingSource(
             node=device.node,
             kind=kind,
             serial=inspection.fingerprint.serial.value,
             model=inspection.fingerprint.model,
             size_bytes=device.size_bytes,
-            protection=gate.verdict.value,
-            adapter=gate.evidence.adapter_version,
-            synthetic=gate.evidence.platform == "fake",
+            protection=protection,
+            adapter=adapter,
+            synthetic=kind is ImagingSourceKind.FILE,
             inspected_at=inspection.inspected_at,
             software_write_block=software_write_block,
-            hardware_write_block=attest_hardware_write_block,
-            blocker_mode=BlockerMode.HARDWARE if attest_hardware_write_block else BlockerMode.NONE,
+            hardware_write_block=mode is BlockerMode.HARDWARE,
+            blocker_mode=mode,
         )
         return source, source_stat
 
@@ -246,7 +276,7 @@ class AcquisitionWorkflow(BaseService):
     ) -> None:
         if operation is None:
             return
-        if inspection.fingerprint.serial.value != operation.source_serial:
+        if device.node != operation.source_node or inspection.fingerprint.serial.value != operation.source_serial:
             raise ImagingSourceChangedError("The resumed source is not the device that was originally selected.")
         if inspection.fingerprint.model != operation.source_model or device.kind.value != operation.source_kind:
             raise ImagingSourceChangedError("The resumed source identity changed.")
@@ -298,15 +328,20 @@ class AcquisitionWorkflow(BaseService):
             return claimed
 
     def _checkpoint_payload(
-        self, operation: ImagingOperation, paths: OperationPaths, payload: dict[str, object] | None = None
-    ) -> dict[str, object]:
+        self,
+        operation: ImagingOperation,
+        paths: OperationPaths,
+        payload: dict[str, object] | None = None,
+        *,
+        completed: bool = False,
+    ) -> dict[str, Any]:
         if payload is None:
             payload = read_checkpoint(paths.checkpoint)
-        if payload is None or not paths.case_dir.is_dir() or not paths.partial.is_file():
+        if payload is None or not paths.case_dir.is_dir() or (not completed and not paths.partial.is_file()):
             raise ImagingDestinationError("No usable resume checkpoint exists for this operation.")
         if (
-            payload.get("operation_id", str(operation.id)) != str(operation.id)
-            or payload.get("blocker_mode", operation.blocker_mode.value) != operation.blocker_mode.value
+            payload.get("operation_id") != str(operation.id)
+            or payload.get("blocker_mode") != operation.blocker_mode.value
         ):
             raise ImagingDestinationError("The checkpoint does not match this operation.")
         if payload.get("source_serial") != operation.source_serial:
@@ -317,14 +352,35 @@ class AcquisitionWorkflow(BaseService):
         if expected is None:
             raise ImagingDestinationError("The operation has no expected byte count.")
         offset = payload.get("offset")
-        if not isinstance(offset, int) or offset < 0 or offset > expected:
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0 or offset > expected:
             raise ImagingDestinationError("The resume checkpoint has an invalid offset.")
+        identity = payload.get("partial_identity")
+        if (
+            payload.get("source_node") != operation.source_node
+            or not isinstance(identity, list)
+            or len(identity) != 2
+            or any(type(number) is not int for number in identity)
+            or not isinstance(payload.get("tool_version"), str)
+            or not isinstance(payload.get("source"), dict)
+            or not isinstance(payload.get("bad_regions"), list)
+        ):
+            raise ImagingDestinationError(_PARTIAL_MISMATCH)
+        if completed:
+            if offset != expected or payload.get("digest") != operation.acquisition_sha256:
+                raise ImagingDestinationError("The completed checkpoint is inconsistent.")
+            return payload
         if paths.partial.is_symlink() or paths.partial.stat().st_size < offset:
             raise ImagingDestinationError(_PARTIAL_MISMATCH)
         return payload
 
     def _acquiring_state(
-        self, operation: ImagingOperation, paths: OperationPaths, payload: dict[str, object] | None = None
+        self,
+        operation: ImagingOperation,
+        paths: OperationPaths,
+        payload: dict[str, object] | None = None,
+        *,
+        cancelled: Cancelled | None = None,
+        validating: Progress | None = None,
     ) -> _AcquiringState:
         payload = self._checkpoint_payload(operation, paths, payload)
         offset = payload.get("offset")
@@ -333,23 +389,40 @@ class AcquisitionWorkflow(BaseService):
             raise ImagingDestinationError("The checkpoint has no completed-copy digest.")
         regions = self._read_regions(paths.checkpoint, payload)
         hasher = hashlib.sha256()
+        pending = iter(regions)
+        region = next(pending, None)
         with paths.partial.open("rb") as handle:
             identity = os.fstat(handle.fileno())
             bound = payload.get("partial_identity")
-            if bound is not None and bound != [
-                identity.st_dev,
-                identity.st_ino,
-            ]:
+            if bound is None:
+                raise ImagingDestinationError(
+                    "The resume checkpoint has no file identity; abandon it or recover from the preserved artifacts."
+                )
+            if bound != [identity.st_dev, identity.st_ino]:
                 raise ImagingDestinationError(_PARTIAL_MISMATCH)
             remaining = offset
+            validated = 0
             while remaining:
+                if cancelled is not None and cancelled():
+                    raise ImagingInterruptedError("Acquisition cancelled; a resume checkpoint was written.")
                 chunk = handle.read(min(remaining, CHUNK_SIZE))
                 if not chunk:
                     raise ImagingDestinationError(_PARTIAL_MISMATCH)
+                while region is not None and region.offset < validated + len(chunk):
+                    end = region.offset + region.length
+                    if any(memoryview(chunk)[max(0, region.offset - validated) : end - validated]):
+                        raise ImagingDestinationError("Damage record does not match the saved bytes.")
+                    if end > validated + len(chunk):
+                        break
+                    region = next(pending, None)
                 hasher.update(chunk)
                 remaining -= len(chunk)
-            if hasher.hexdigest() != digest:
-                raise ImagingDestinationError(_PARTIAL_MISMATCH)
+                validated += len(chunk)
+                if validating is not None:
+                    validating(validated, offset)
+            check_cancelled(cancelled)
+        if hasher.hexdigest() != digest:
+            raise ImagingDestinationError(_PARTIAL_MISMATCH)
         return offset, digest, regions, hasher, identity
 
     def _resume_claim(
@@ -392,6 +465,7 @@ class AcquisitionWorkflow(BaseService):
         if identity is None:
             try:
                 case_dir.mkdir(exist_ok=False, mode=0o700)
+                fsync_dir(case_dir.parent)
             except FileExistsError as exc:
                 raise ImagingDestinationExistsError("The imaging operation directory already exists.") from exc
             except OSError as exc:
@@ -429,7 +503,7 @@ class AcquisitionWorkflow(BaseService):
     def _check_synthetic_source(
         source: ImagingSource, stream_digest: str, new_regions: tuple[ImagingBadRegion, ...], offset: int
     ) -> None:
-        if source.synthetic and not new_regions and source.serial != synthetic_serial(stream_digest) and offset == 0:
+        if source.synthetic and not new_regions and source.serial != synthetic_serial(stream_digest):
             raise ImagingSourceChangedError("The fixture source no longer matches its preflight identity.")
 
     def _acquire_bytes(
@@ -448,26 +522,26 @@ class AcquisitionWorkflow(BaseService):
         writer: BinaryIO | None = None
         reader = open_source(source, source_stat)
         if state is not None:
-            offset, initial_digest, prior_regions, hasher, identity = state
+            offset, _, prior_regions, hasher, identity = state
         else:
             hasher = hashlib.sha256()
-            initial_digest = hasher.hexdigest()
             prior_regions = ()
             identity = None
         live_regions = list(prior_regions)
         try:
             ensure_dir(case_dir.parent)
+            require_space(case_dir.parent, source.size_bytes - offset)
             reader.open(offset)
             writer = self._prepare_writer(paths, source, offset, identity)
             resume_progress, resume_cancelled = self._checkpoint_callbacks(
-                operation, source, checkpoint, offset, progress, cancelled, live_regions, initial_digest, writer
+                operation, source, checkpoint, offset, progress, cancelled, live_regions, hasher, writer
             )
             copied, digest, bad_regions = copy_raw_with_regions(
                 reader,
                 writer,
                 operation.expected_bytes or 0,
                 offset=offset,
-                progress_with_digest=resume_progress,
+                progress=resume_progress,
                 digest=hasher,
                 cancelled=resume_cancelled,
                 regions=live_regions,
@@ -483,15 +557,26 @@ class AcquisitionWorkflow(BaseService):
             write_checkpoint(
                 checkpoint, self._checkpoint_data(operation, source, copied + offset, digest, identity, bad_regions)
             )
+            check_cancelled(cancelled)
         except ImagingInterruptedError:
             self._close_writer(writer)
             self._close_reader(reader)
-            self._fail_operation(operation, ImagingFailure.INTERRUPTED, target=ImagingState.INTERRUPTED)
+            self._fail_operation(
+                operation, ImagingFailure.INTERRUPTED, target=ImagingState.INTERRUPTED, checkpoint=checkpoint
+            )
             raise
         except Exception as exc:
             self._close_writer(writer)
             self._close_reader(reader)
-            self._fail_operation(operation, _failure_for(exc))
+            recoverable = isinstance(exc, (ImagingSourceUnavailableError, ImagingSourceReadError, OSError, EOFError))
+            target = ImagingState.INTERRUPTED if recoverable and checkpoint.is_file() else ImagingState.FAILED
+            self._fail_operation(
+                operation, _failure_for(exc), target=target, checkpoint=checkpoint if recoverable else None
+            )
+            if isinstance(exc, (EOFError, BlockingIOError)):
+                raise ImagingSourceReadError("The source ended before its reported size.") from exc
+            if isinstance(exc, OSError):
+                raise ImagingDestinationError("Destination write or sync failed. Check available storage.") from exc
             raise
         verifying = self._mark_verifying(operation, copied + offset, digest, bad_regions, evidence_class(source))
         return verifying, bad_regions
@@ -507,6 +592,7 @@ class AcquisitionWorkflow(BaseService):
     ) -> dict[str, object]:
         return {
             "operation_id": str(operation.id),
+            "source": source.model_dump(mode="json"),
             "partial_identity": [identity.st_dev, identity.st_ino],
             "offset": offset,
             "expected_bytes": operation.expected_bytes or 0,
@@ -517,6 +603,7 @@ class AcquisitionWorkflow(BaseService):
             "digest": digest,
             "bad_regions": [region.model_dump() for region in bad_regions],
             "tool_version": settings.version,
+            "limitations": list(limitations(source)),
         }
 
     @staticmethod
@@ -528,11 +615,10 @@ class AcquisitionWorkflow(BaseService):
         progress: Progress | None,
         cancelled: Cancelled | None,
         regions: list[ImagingBadRegion],
-        digest: str,
+        digest: HashLike,
         writer: BinaryIO,
-    ) -> tuple[ProgressWithDigest, Cancelled]:
+    ) -> tuple[Progress, Cancelled]:
         position = offset
-        digest_value = digest
         saved = offset
         recorded = 0
         journal = checkpoint.with_suffix(".regions")
@@ -543,7 +629,7 @@ class AcquisitionWorkflow(BaseService):
             nonlocal saved, recorded
             writer.flush()
             os.fsync(writer.fileno())
-            data = AcquisitionWorkflow._checkpoint_data(operation, source, position, digest_value, identity)
+            data = AcquisitionWorkflow._checkpoint_data(operation, source, position, digest.hexdigest(), identity)
             if regions:
                 if recorded < len(regions):
                     lines = b"".join(canonical_json(region.model_dump()) + b"\n" for region in regions[recorded:])
@@ -562,10 +648,9 @@ class AcquisitionWorkflow(BaseService):
             write_checkpoint(checkpoint, data)
             saved = position
 
-        def _progress(done: int, total: int, running_digest: str) -> None:
-            nonlocal position, digest_value
+        def _progress(done: int, total: int) -> None:
+            nonlocal position
             position = done
-            digest_value = running_digest
             if done - saved >= _CHECKPOINT_BYTES and done < total:
                 _write_checkpoint()
             if progress is not None:
@@ -587,7 +672,7 @@ class AcquisitionWorkflow(BaseService):
         try:
             reader.close()
         except ImagingSourceReadError:
-            pass
+            get_logger().warning("Source cleanup failed after interruption.")
 
     @staticmethod
     def _read_regions(checkpoint: Path, payload: dict[str, object]) -> tuple[ImagingBadRegion, ...]:
@@ -630,28 +715,31 @@ class AcquisitionWorkflow(BaseService):
     def _recover_verification(
         self,
         operation: ImagingOperation,
-        source: ImagingSource,
         paths: OperationPaths,
-        payload: dict[str, object] | None,
+        *,
+        cancelled: Cancelled | None,
+        phase: PhaseProgress | None,
     ) -> ImagingOperation:
-        if (
-            not payload
-            or payload.get("operation_id", str(operation.id)) != str(operation.id)
-            or payload.get("expected_bytes") != operation.expected_bytes
-            or payload.get("offset") != operation.expected_bytes
-            or payload.get("digest") != operation.acquisition_sha256
-            or payload.get("source_serial") != operation.source_serial
-            or payload.get("evidence_class") != evidence_class(source)
-            or operation.blocker_mode != source.blocker_mode
-        ):
-            raise ImagingDestinationError("Cannot establish original verification provenance.")
-        regions = bad_regions_from_payload(payload)
+        payload = self._checkpoint_payload(operation, paths, completed=True)
+        source = ImagingSource.model_validate(payload["source"])
+        regions = self._read_regions(paths.checkpoint, payload)
         with self.transaction() as uow:
             require_mutator(uow.session, action="recover image verification")
             details = SqlAlchemyImagingRepository(uow.session).verification_details(operation)
-        if not self._damage_matches(details, regions, evidence_class(source)):
-            raise ImagingDestinationError("The recorded damage does not match the checkpoint.")
-        return self._verify_and_publish(operation, source, paths, regions)
+        if not self._damage_matches(details, regions, evidence_class(source)) or (
+            details.get("source") != source.model_dump(mode="json")
+            or details.get("tool_version") != payload.get("tool_version")
+            or details.get("limitations") != payload.get("limitations")
+            or details.get("acquisition_sha256") != operation.acquisition_sha256
+            or source.blocker_mode != operation.blocker_mode
+            or source.protection != operation.source_protection
+            or source.serial != operation.source_serial
+            or source.node != operation.source_node
+            or source.model != operation.source_model
+            or source.size_bytes != operation.expected_bytes
+        ):
+            raise ImagingDestinationError("Cannot establish original verification provenance.")
+        return self._verify_and_publish(operation, source, paths, regions, cancelled=cancelled, phase=phase)
 
     def _mark_verifying(
         self,
@@ -661,6 +749,10 @@ class AcquisitionWorkflow(BaseService):
         bad_regions: tuple[ImagingBadRegion, ...],
         classification: str,
     ) -> ImagingOperation:
+        paths = operation_paths(operation.case_number, operation.id)
+        checkpoint = self._checkpoint_payload(operation, paths)
+        if checkpoint["offset"] != copied or checkpoint["digest"] != acquisition_sha256:
+            raise ImagingDestinationError("The durable checkpoint does not match the completed copy.")
         with self.transaction() as uow:
             require_mutator(uow.session, action="verify an imaging acquisition")
             updated = SqlAlchemyImagingRepository(uow.session).mark_verifying(operation.id, copied, acquisition_sha256)
@@ -677,6 +769,9 @@ class AcquisitionWorkflow(BaseService):
                             "copied_bytes": copied,
                             "acquisition_sha256": acquisition_sha256,
                             "region_digest": self._damage_digest(bad_regions),
+                            "source": checkpoint["source"],
+                            "tool_version": checkpoint["tool_version"],
+                            "limitations": checkpoint["limitations"],
                             "evidence_class": classification,
                             "bad_region_count": len(bad_regions),
                             "bad_region_bytes": sum(region.length for region in bad_regions),
@@ -693,19 +788,28 @@ class AcquisitionWorkflow(BaseService):
         source: ImagingSource,
         paths: OperationPaths,
         bad_regions: tuple[ImagingBadRegion, ...] = (),
+        *,
+        cancelled: Cancelled | None = None,
+        phase: PhaseProgress | None = None,
     ) -> ImagingOperation:
-        partial, checkpoint, image, manifest = paths.partial, paths.checkpoint, paths.image, paths.manifest
+        partial, image, manifest = paths.partial, paths.image, paths.manifest
         image_relpath = paths.image_relpath
         expected = operation.expected_bytes or 0
         acquisition_sha256 = operation.acquisition_sha256
         if acquisition_sha256 is None:
             raise ImagingAcquisitionError("The acquisition digest was not persisted before verification.")
         try:
-            self._publish_completed(partial, image, expected, acquisition_sha256)
-            verified, pieces, *_ = verify_image_with_pieces(image, expected, acquisition_sha256)
-            if not verified:
+            payload = self._checkpoint_payload(operation, paths, completed=True)
+            identity = payload["partial_identity"]
+            verified, pieces, _, count = self._publish_completed(
+                partial, image, expected, acquisition_sha256, identity=identity, cancelled=cancelled, phase=phase
+            )
+            if not verified or count != expected:
                 raise ImagingReadbackError("The published image did not match the acquisition stream.")
-            finished_at = now_utc()
+            image_stat = artifact_stat(image)
+            finished_at = operation.updated_at
+            if finished_at is None:
+                raise ImagingDestinationError("Missing verification start time.")
             piecewise = ImagingPiecewise(chunk_size=PIECE_SIZE, count=len(pieces), hashes=pieces)
             evidence = evidence_class(source)
             manifest_model = ImagingManifest(
@@ -722,22 +826,52 @@ class AcquisitionWorkflow(BaseService):
                 bad_regions=bad_regions,
                 created_at=operation.created_at,
                 finished_at=finished_at,
-                tool_version=settings.version,
+                tool_version=str(payload["tool_version"]),
                 evidence_class=evidence,
                 blocker_mode=source.blocker_mode,
-                limitations=limitations(source),
+                limitations=tuple(payload["limitations"]),
             )
-            if manifest.exists():
-                check_existing_manifest(manifest, operation, pieces, bad_regions)
-            else:
-                write_manifest(manifest, canonical_json(manifest_model.model_dump(mode="json")) + b"\n")
-            verified_operation = self._mark_verified(operation, expected, acquisition_sha256, finished_at)
+            data = canonical_json(manifest_model.model_dump(mode="json"))
+            check_cancelled(cancelled)
+            if phase:
+                phase("committing", expected, expected)
+            check_cancelled(cancelled)
             try:
-                discard_checkpoint(checkpoint)
-                checkpoint.with_suffix(".regions").unlink(missing_ok=True)
-            except OSError:
-                get_logger().warning("Verified image retained; checkpoint cleanup failed.")
+                if manifest.exists():
+                    artifact_stat(manifest)
+                    if manifest.read_bytes() != data + b"\n":
+                        raise ImagingManifestError("Existing manifest conflicts with the original acquisition.")
+                else:
+                    write_manifest(manifest, data + b"\n")
+                manifest_stat = artifact_stat(manifest)
+                if not unchanged(image, image_stat):
+                    raise ImagingPublishError("The image changed before completion.")
+                if partial.exists():
+                    saved = artifact_stat(partial)
+                    if [saved.st_dev, saved.st_ino] != identity:
+                        raise ImagingPublishError("The partial changed before completion.")
+            except ImagingDestinationExistsError:
+                raise
+            except (OSError, ImagingDestinationError) as exc:
+                raise ImagingManifestError("The imaging manifest could not be finalized.") from exc
+            verified_operation = self._mark_verified(
+                operation,
+                expected,
+                acquisition_sha256,
+                now_utc(),
+                hashlib.sha256(data).hexdigest(),
+                paths,
+                image_stat,
+                manifest_stat,
+                bad_regions,
+                evidence,
+                self._summary(manifest_model),
+                hashlib.sha256(data + b"\n").hexdigest(),
+            )
+            self._cleanup_verified(paths, identity, image_stat)
             return verified_operation
+        except ImagingInterruptedError:
+            raise
         except ImagingAcquisitionError as exc:
             self._fail_operation(operation, _failure_for(exc))
             raise
@@ -746,28 +880,110 @@ class AcquisitionWorkflow(BaseService):
             raise ImagingPublishError("The image could not be finalized safely.") from exc
 
     @staticmethod
-    def _publish_completed(partial: Path, image: Path, expected: int, acquisition_sha256: str) -> None:
-        if not partial.exists():
-            if not image.exists():
-                raise ImagingDestinationError("Neither the partial nor the final image exists.")
-            return
-        if not image.exists() or partial.samefile(image):
-            publish_image(partial, image)
-            return
-        existing_ok, *_ = verify_image_with_pieces(image, expected, acquisition_sha256)
-        if not existing_ok:
-            raise ImagingPublishError(
-                "A previous publication left an unverified image; both copies were kept for review."
+    def _cleanup_verified(paths: OperationPaths, identity: list[int], image_stat: os.stat_result) -> None:
+        partial, image, checkpoint = paths.partial, paths.image, paths.checkpoint
+        try:
+            if partial.exists():
+                saved = artifact_stat(partial)
+                if [saved.st_dev, saved.st_ino] != identity or not unchanged(image, image_stat):
+                    raise ImagingPublishError("Cleanup ownership changed.")
+                partial.unlink()
+            publication_journal(image).unlink(missing_ok=True)
+            discard_checkpoint(checkpoint)
+            checkpoint.with_suffix(".regions").unlink(missing_ok=True)
+            fsync_dir(image.parent)
+        except (OSError, ImagingAcquisitionError):
+            get_logger().warning("Verified image retained; checkpoint cleanup failed.")
+
+    @staticmethod
+    def _publish_completed(
+        partial: Path,
+        image: Path,
+        expected: int,
+        acquisition_sha256: str,
+        *,
+        identity: list[int] | None = None,
+        cancelled: Cancelled | None = None,
+        phase: PhaseProgress | None = None,
+    ) -> tuple[bool, tuple[str, ...], str | None, int]:
+        journal = publication_journal(image)
+        check_cancelled(cancelled)
+        if identity is None or len(identity) != 2:
+            raise ImagingPublishError("An unowned image cannot be finalized.")
+        if partial.exists():
+            saved = artifact_stat(partial)
+            if identity != [saved.st_dev, saved.st_ino] or saved.st_size != expected:
+                raise ImagingPublishError("The partial image changed before publication.")
+        if not image.exists():
+            if not partial.exists() or journal.exists():
+                raise ImagingPublishError("Publication ownership is incomplete; preserve the artifacts for review.")
+            if phase:
+                phase("publishing", 0, expected)
+            publish_image(
+                partial,
+                image,
+                cancelled=cancelled,
+                progress=(lambda n, t: phase("publishing", n, t)) if phase else None,
             )
-        fsync_dir(image.parent)
-        partial.unlink()
-        fsync_dir(image.parent)
+        current = artifact_stat(image)
+        target = [current.st_dev, current.st_ino]
+        if identity != target:
+            ownership = read_checkpoint(journal)
+            if (
+                ownership is None
+                or ownership.get("source") != identity
+                or ownership.get("target") != target
+                or ownership.get("expected_bytes") != expected
+            ):
+                raise ImagingPublishError(
+                    "A previous publication left an unowned image; both copies were kept for review."
+                )
+        if phase:
+            phase("verifying", 0, expected)
+        result = verify_image_with_pieces(
+            image,
+            expected,
+            acquisition_sha256,
+            cancelled=cancelled,
+            progress=(lambda n, t: phase("verifying", n, t)) if phase else None,
+        )
+        check_cancelled(cancelled)
+        if not unchanged(image, current):
+            raise ImagingPublishError("The final image changed during verification.")
+        return result
+
+    @staticmethod
+    def _summary(manifest: ImagingManifest) -> dict[str, object]:
+        summary = manifest.model_dump(mode="json", exclude={"piecewise", "bad_regions"})
+        summary["piecewise"] = {
+            "algorithm": manifest.piecewise.algorithm,
+            "count": manifest.piecewise.count,
+            "chunk_size": manifest.piecewise.chunk_size,
+        }
+        summary["bad_regions"] = [region.model_dump() for region in manifest.bad_regions[:8]]
+        summary["bad_region_count"] = len(manifest.bad_regions)
+        summary["bad_region_bytes"] = sum(region.length for region in manifest.bad_regions)
+        return summary
 
     def _mark_verified(
-        self, operation: ImagingOperation, readback_bytes: int, readback_sha256: str, finished_at: datetime
+        self,
+        operation: ImagingOperation,
+        readback_bytes: int,
+        readback_sha256: str,
+        finished_at: datetime,
+        manifest_digest: str,
+        paths: OperationPaths,
+        image_stat: os.stat_result,
+        manifest_stat: os.stat_result,
+        regions: tuple[ImagingBadRegion, ...],
+        evidence: str,
+        summary: dict[str, object],
+        file_digest: str,
     ) -> ImagingOperation:
         with self.transaction() as uow:
             require_mutator(uow.session, action="complete an imaging acquisition")
+            if not unchanged(paths.image, image_stat) or not unchanged(paths.manifest, manifest_stat):
+                raise ImagingPublishError("Artifacts changed before completion.")
             updated = SqlAlchemyImagingRepository(uow.session).mark_verified(
                 operation.id, readback_bytes, readback_sha256, finished_at
             )
@@ -781,6 +997,14 @@ class AcquisitionWorkflow(BaseService):
                         operation.case_id,
                         operation.id,
                         {
+                            "manifest_sha256": manifest_digest,
+                            "manifest_file_sha256": file_digest,
+                            "summary": summary,
+                            "evidence_class": evidence,
+                            "source_protection": operation.source_protection,
+                            "non_evidentiary": evidence != "HARDWARE_WRITE_BLOCK",
+                            "bad_region_bytes": sum(r.length for r in regions),
+                            "bad_region_count": len(regions),
                             "expected_bytes": readback_bytes,
                             "copied_bytes": updated.copied_bytes,
                             "acquisition_sha256": readback_sha256,
@@ -797,7 +1021,12 @@ class AcquisitionWorkflow(BaseService):
             return updated
 
     def _fail_operation(
-        self, operation: ImagingOperation, failure: ImagingFailure, *, target: ImagingState | None = None
+        self,
+        operation: ImagingOperation,
+        failure: ImagingFailure,
+        *,
+        target: ImagingState | None = None,
+        checkpoint: Path | None = None,
     ) -> ImagingOperation | None:
         with self.transaction() as uow:
             require_mutator(uow.session, action="record an imaging failure")
@@ -810,7 +1039,9 @@ class AcquisitionWorkflow(BaseService):
             chosen = target or (
                 ImagingState.QUARANTINED if current.state is ImagingState.VERIFYING else ImagingState.FAILED
             )
-            updated = imaging.mark_failure(operation.id, chosen, failure, now_utc())
+            durable = read_checkpoint(checkpoint) if checkpoint is not None else None
+            saved = durable.get("offset") if durable and durable.get("operation_id") == str(operation.id) else None
+            updated = imaging.mark_failure(operation.id, chosen, failure, now_utc(), copied_bytes=saved)
             if updated is None:
                 raise NotFoundError(_IMAGING_OPERATION, str(operation.id))
             action = (
@@ -826,7 +1057,7 @@ class AcquisitionWorkflow(BaseService):
                         {
                             "failure_category": failure.value,
                             "state": chosen.value,
-                            "copied_bytes": current.copied_bytes,
+                            "copied_bytes": updated.copied_bytes,
                         },
                     ),
                     self._actor(),
@@ -853,14 +1084,9 @@ class AcquisitionWorkflow(BaseService):
         if writer is None:
             return
         try:
-            writer.flush()
-            os.fsync(writer.fileno())
-        except OSError:
-            pass
-        try:
             writer.close()
         except OSError:
-            pass
+            get_logger().warning("Destination cleanup failed. Only the last durable checkpoint is usable.")
 
 
 _FAILURE_BY_EXCEPTION: tuple[tuple[type[BaseException] | tuple[type[BaseException], ...], ImagingFailure], ...] = (
@@ -869,6 +1095,8 @@ _FAILURE_BY_EXCEPTION: tuple[tuple[type[BaseException] | tuple[type[BaseExceptio
     (ImagingSourceChangedError, ImagingFailure.SOURCE_CHANGED),
     ((ImagingSourceReadError, EOFError, BlockingIOError), ImagingFailure.SOURCE_READ_FAILED),
     (ImagingDestinationExistsError, ImagingFailure.DESTINATION_EXISTS),
+    (ImagingManifestError, ImagingFailure.MANIFEST_FAILED),
+    (ImagingReadbackFailedError, ImagingFailure.READBACK_FAILED),
     (ImagingDestinationError, ImagingFailure.DESTINATION_WRITE_FAILED),
     (ImagingReadbackError, ImagingFailure.READBACK_MISMATCH),
     (ImagingPublishError, ImagingFailure.PUBLISH_FAILED),

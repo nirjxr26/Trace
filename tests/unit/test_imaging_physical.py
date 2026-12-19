@@ -50,6 +50,11 @@ NODE = r"\\.\PhysicalDrive9"
 SERIAL = "PHYSICAL-9"
 
 
+@pytest.fixture
+def separate_disks(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("trace_core.imaging.acquisition.require_separate_disks", lambda *args: None)
+
+
 class FakeDeviceService:
     def __init__(self, node: str, size: int) -> None:
         self.node = node
@@ -66,6 +71,12 @@ class FakeDeviceService:
                 model_hint="Fake disk",
             )
         ]
+
+    def _inspect(self, device: DeviceInfo, *, imaging: bool) -> DeviceInspection:
+        return self.inspect_device(device.node, allow_real_hardware=imaging)
+
+    def _check(self, device: DeviceInfo, inspection: DeviceInspection) -> GateCheck:
+        return self.check_device(device.node, inspection=inspection, allow_real_hardware=True)
 
     def inspect_device(self, node: str, *, allow_real_hardware: bool = False) -> DeviceInspection:
         self.allowed.append(allow_real_hardware)
@@ -135,6 +146,7 @@ def test_copy_raw_raises_interrupted_on_cancel() -> None:
         copy_raw(BytesIO(b"abc"), BytesIO(), 3, cancelled=lambda: True)
 
 
+@pytest.mark.usefixtures("separate_disks")
 def test_physical_requires_explicit_opt_in(tmp_path: Path, temp_storage: Path) -> None:
     manager = _manager(tmp_path)
     number = _case(manager)
@@ -150,6 +162,7 @@ def test_physical_requires_explicit_opt_in(tmp_path: Path, temp_storage: Path) -
     assert service.list_for_case(number)[0].state is ImagingState.PREPARING
 
 
+@pytest.mark.usefixtures("separate_disks")
 def test_physical_acquire_produces_byte_verified_image(tmp_path: Path, temp_storage: Path) -> None:
     manager = _manager(tmp_path)
     number = _case(manager)
@@ -174,6 +187,7 @@ def test_physical_acquire_produces_byte_verified_image(tmp_path: Path, temp_stor
     assert AuditAction.IMAGING_COMPLETED in actions
 
 
+@pytest.mark.usefixtures("separate_disks")
 def test_interrupted_physical_acquisition_resumes(tmp_path: Path, temp_storage: Path) -> None:
     manager = _manager(tmp_path)
     number = _case(manager)
@@ -207,6 +221,76 @@ def test_interrupted_physical_acquisition_resumes(tmp_path: Path, temp_storage: 
     assert image.read_bytes() == source.read_bytes()
 
 
+@pytest.mark.usefixtures("separate_disks")
+def test_resume_refuses_a_checkpoint_without_file_identity(tmp_path: Path, temp_storage: Path) -> None:
+    manager = _manager(tmp_path)
+    number = _case(manager)
+    source = synthetic.write_disk(tmp_path / "disk.dd", size=1024 * 1024 + 1024)
+    devices = FakeDeviceService(str(source), source.stat().st_size)
+    service = ImagingService(manager, device_service=cast(DeviceService, devices))
+    operation = service.reserve(number)
+    position = {"done": 0}
+
+    with pytest.raises(ImagingInterruptedError):
+        service.acquire(
+            operation.id,
+            str(source),
+            allow_real_hardware=True,
+            progress=lambda done, _: position.update(done=done),
+            cancelled=lambda: position["done"] >= 1024 * 1024,
+        )
+
+    checkpoint = next(temp_storage.rglob("image.partial.checkpoint.json"))
+    payload = json.loads(checkpoint.read_text(encoding="utf-8"))
+    payload.pop("partial_identity")
+    checkpoint.write_text(json.dumps(payload), encoding="utf-8")
+    before = checkpoint.read_bytes()
+
+    with pytest.raises(ImagingDestinationError, match="no file identity"):
+        service.acquire(operation.id, str(source), allow_real_hardware=True)
+    assert checkpoint.read_bytes() == before
+
+
+@pytest.mark.usefixtures("separate_disks")
+def test_resume_validation_reports_progress_and_stops_on_cancel(tmp_path: Path, temp_storage: Path) -> None:
+    manager = _manager(tmp_path)
+    number = _case(manager)
+    source = synthetic.write_disk(tmp_path / "disk.dd", size=1024 * 1024 + 1024)
+    devices = FakeDeviceService(str(source), source.stat().st_size)
+    service = ImagingService(manager, device_service=cast(DeviceService, devices))
+    operation = service.reserve(number)
+    position = {"done": 0}
+
+    with pytest.raises(ImagingInterruptedError):
+        service.acquire(
+            operation.id,
+            str(source),
+            allow_real_hardware=True,
+            progress=lambda done, _: position.update(done=done),
+            cancelled=lambda: position["done"] >= 1024 * 1024,
+        )
+
+    interrupted = service.list_for_case(number)[0]
+    checkpoint = next(temp_storage.rglob("image.partial.checkpoint.json"))
+    before = checkpoint.read_bytes()
+    seen: list[tuple[int, int]] = []
+
+    with pytest.raises(ImagingInterruptedError):
+        service.acquire(
+            interrupted.id,
+            str(source),
+            allow_real_hardware=True,
+            validating=lambda done, total: seen.append((done, total)),
+            cancelled=lambda: bool(seen),
+        )
+
+    assert seen
+    assert seen[-1][1] == json.loads(checkpoint.read_text(encoding="utf-8"))["offset"]
+    assert checkpoint.read_bytes() == before
+    assert service.list_for_case(number)[0].state is ImagingState.INTERRUPTED
+
+
+@pytest.mark.usefixtures("separate_disks")
 def test_acquiring_state_recovers_after_verification_mark_failure(
     tmp_path: Path, temp_storage: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -299,6 +383,7 @@ def test_cli_hardware_write_block_flag_reaches_the_service(monkeypatch: pytest.M
     assert seen.get("attest_hardware_write_block") is True
 
 
+@pytest.mark.usefixtures("separate_disks")
 def test_verification_detects_image_corruption(tmp_path: Path, temp_storage: Path) -> None:
     manager = _manager(tmp_path)
     number = _case(manager)
@@ -318,6 +403,7 @@ def test_verification_detects_image_corruption(tmp_path: Path, temp_storage: Pat
     assert service.verify_image(completed.id) is False
 
 
+@pytest.mark.usefixtures("separate_disks")
 def test_cli_verify_reports_a_corrupted_image(
     tmp_path: Path, temp_storage: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -591,6 +677,7 @@ def test_manifest_identity_and_actual_readback(tmp_path: Path, temp_storage: Pat
     assert details["complete"] is False
 
 
+@pytest.mark.usefixtures("separate_disks")
 def test_source_replaced_after_gate_is_refused(tmp_path: Path, temp_storage: Path) -> None:
     from trace_core.imaging.domain import ImagingSourceChangedError
 
@@ -621,7 +708,7 @@ def test_published_link_recovers_and_cleanup_failure_keeps_success(
     operation = service.reserve(_case(manager))
     publish = acquisition.publish_image
 
-    def stop(partial: Path, image: Path) -> None:
+    def stop(partial: Path, image: Path, **kwargs: object) -> None:
         image.hardlink_to(partial)
         raise RuntimeError("stopped")
 
@@ -648,7 +735,7 @@ def test_losing_unseal_preserves_existing_winner(
     service.seal_image(completed.id, "correct-passphrase")
     out = tmp_path / "unsealed.raw"
 
-    def lose(sealed: Path, target: Path, passphrase: str) -> str:
+    def lose(sealed: Path, target: Path, passphrase: str, operation_digest: str) -> str:
         target.write_bytes(b"winner")
         raise ValidationError("collision")
 
@@ -714,27 +801,84 @@ def test_seal_metadata_is_available_to_the_dossier(tmp_path: Path, temp_storage:
     assert metadata["sealed_relpath"] == encryption.sealed_relpath
 
 
+def test_dossier_inspection_keeps_the_count_but_not_piece_hashes(tmp_path: Path, temp_storage: Path) -> None:
+    manager = _manager(tmp_path)
+    service = ImagingService(manager)
+    source = synthetic.write_disk(tmp_path / "disk.dd", size=2048)
+    completed = service.acquire(service.reserve(_case(manager)).id, str(source))
+
+    compact = service.inspect(completed.id)
+    piece = compact.manifest["piecewise"]
+    assert isinstance(piece, dict)
+    assert piece["hashes"] == ()
+    assert piece["hash_count"] == piece["count"] > 0
+    full = service.inspect(completed.id, include_hashes=True)
+    full_piece = full.manifest["piecewise"]
+    assert isinstance(full_piece, dict)
+    assert len(full_piece["hashes"]) == piece["count"]
+
+
 def test_a_crashed_fallback_publication_is_recovered(
     tmp_path: Path, temp_storage: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import shutil
+    import os
 
-    from trace_core.imaging import acquisition
+    from trace_core.imaging import acquisition, destination
+    from trace_core.imaging.paths import operation_paths
 
     manager = _manager(tmp_path)
     service = ImagingService(manager)
     source = synthetic.write_disk(tmp_path / "disk.dd", size=4096)
     operation = service.reserve(_case(manager))
+    partial = operation_paths(operation.case_number, operation.id).partial
+    import errno
+
+    real_link = os.link
     real_publish = acquisition.publish_image
 
-    def interrupted(partial: Path, image: Path) -> None:
-        shutil.copyfile(partial, image)
+    def no_links(*args, **kwargs):  # type: ignore[no-untyped-def]
+        raise OSError(errno.ENOTSUP, "hard links unavailable")
+
+    def crash_before_seal(path: Path, target: Path, **kwargs: object) -> None:
+        real_publish(path, target)
+        assert path == partial
+        assert path.exists()
+        assert target.exists()
+        assert not path.samefile(target)
         raise RuntimeError("crash after copy")
 
-    monkeypatch.setattr(acquisition, "publish_image", interrupted)
+    monkeypatch.setattr(destination.os, "link", no_links)
+    monkeypatch.setattr(acquisition, "publish_image", crash_before_seal)
     with pytest.raises(RuntimeError, match="crash after copy"):
         service.acquire(operation.id, str(source))
 
+    monkeypatch.setattr(destination.os, "link", real_link)
     monkeypatch.setattr(acquisition, "publish_image", real_publish)
+    calls: list[int] = []
+    real_verify = acquisition.verify_image_with_pieces
+
+    def counting(*args, **kwargs):  # type: ignore[no-untyped-def]
+        calls.append(1)
+        return real_verify(*args, **kwargs)
+
+    monkeypatch.setattr(acquisition, "verify_image_with_pieces", counting)
     completed = service.acquire(operation.id, str(source))
     assert completed.state is ImagingState.BYTE_VERIFIED
+    assert len(calls) == 1
+    journal = destination.publication_journal(operation_paths(completed.case_number, completed.id).image)
+    assert not journal.exists()
+
+
+def test_a_matching_image_without_a_publication_record_is_kept_for_review(tmp_path: Path) -> None:
+    from trace_core.imaging.acquisition import AcquisitionWorkflow
+    from trace_core.imaging.domain import ImagingPublishError
+
+    data = b"trace" * 1024
+    partial, image = tmp_path / "image.partial", tmp_path / "image.raw"
+    partial.write_bytes(data)
+    image.write_bytes(data)
+
+    with pytest.raises(ImagingPublishError, match="unowned"):
+        AcquisitionWorkflow._publish_completed(partial, image, len(data), hashlib.sha256(data).hexdigest())
+    assert partial.exists()
+    assert image.exists()

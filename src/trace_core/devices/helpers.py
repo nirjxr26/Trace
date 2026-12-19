@@ -61,9 +61,11 @@ def do_enumerate(
     is usable without inspecting first, and so a listed device can be described; that
     read is separate and touches no device."""
     service = _service(session_manager)
-    devices = service.list_devices(kind, audit_recognition=audit_recognition)
+    devices = service.list_devices(kind)
     if observed is None:
         observed = service.observed_devices([device.node for device in devices])
+    if audit_recognition:
+        service.record_recognition(devices, kind, observed)
     return _to_dtos(devices, observed)
 
 

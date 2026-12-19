@@ -263,6 +263,28 @@ def test_list_bundles(tmp_path: Path, registry: dict[str, RecordSpec], temp_stor
     assert all(set(entry) == {"name", "size", "sealed", "modified"} for entry in entries.values())
 
 
+def test_listing_opens_each_export_once(
+    tmp_path: Path, temp_storage_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = temp_storage_root / "exports"
+    root.mkdir()
+    for name in ("a.trcb", "b.trcb", "notes.txt"):
+        (root / name).write_bytes(b"plain")
+    real_open = Path.open
+    opened: list[str] = []
+
+    def counting(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        if self.parent == root:
+            opened.append(self.name)
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", counting)
+
+    service.list_bundles()
+
+    assert sorted(opened) == ["a.trcb", "b.trcb", "notes.txt"]
+
+
 def test_legacy_json_envelope_still_detected(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

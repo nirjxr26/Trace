@@ -115,10 +115,16 @@ class DeviceService(BaseService):
             self._record_recognition(found, normalized_kind)
         return found
 
-    def _record_recognition(self, devices: list[DeviceInfo], kind: str) -> None:
+    def record_recognition(self, devices: list[DeviceInfo], kind: str, observed: dict[str, ObservedDevice]) -> None:
+        self._record_recognition(devices, kind, observed)
+
+    def _record_recognition(
+        self, devices: list[DeviceInfo], kind: str, observed: dict[str, ObservedDevice] | None = None
+    ) -> None:
         with self.transaction() as uow:
             actor = self._mutator_actor(uow)
-            observed = SqlAlchemyDeviceRepository(uow.session).observed_devices([device.node for device in devices])
+            if observed is None:
+                observed = SqlAlchemyDeviceRepository(uow.session).observed_devices([device.node for device in devices])
             entries = [
                 {
                     "node": device.node,
@@ -209,10 +215,15 @@ class DeviceService(BaseService):
             return SqlAlchemyDeviceRepository(uow.session).links_for_node(node)
 
     def inspect_device(self, node: str, *, allow_real_hardware: bool = False) -> DeviceInspection:
-        device = self._resolve(node, allow_real_hardware)
+        return self._inspect(self._resolve(node, allow_real_hardware))
+
+    def _inspect(self, device: DeviceInfo, *, imaging: bool = False) -> DeviceInspection:
         with self.transaction() as authz:
             self._mutator_actor(authz)
-        inspection = self.inspector.inspect(device)
+        identity = (
+            getattr(self.inspector, "inspect_identity", None) if imaging and device.kind is DeviceKind.OS else None
+        )
+        inspection = identity(device) if callable(identity) else self.inspector.inspect(device)
 
         with self.transaction() as uow:
             actor = self._mutator_actor(uow)
@@ -229,7 +240,18 @@ class DeviceService(BaseService):
         acknowledge_unverified_source: bool = False,
         override_reason: str = "",
     ) -> GateCheck:
-        device = self._resolve(node, allow_real_hardware)
+        return self._check(
+            self._resolve(node, allow_real_hardware), inspection, acknowledge_unverified_source, override_reason
+        )
+
+    def _check(
+        self,
+        device: DeviceInfo,
+        inspection: DeviceInspection | None,
+        acknowledge_unverified_source: bool = False,
+        override_reason: str = "",
+    ) -> GateCheck:
+        node = device.node
         with self.transaction() as authz:
             self._mutator_actor(authz)
         captured = inspection if inspection is not None else self.inspector.inspect(device)

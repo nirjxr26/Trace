@@ -680,6 +680,26 @@ def test_export_record_line_is_byte_for_byte_stable(tmp_path, session_manager: D
     assert raw.endswith(b"\n")
 
 
+def test_export_reads_the_ledger_rows_once(tmp_path, session_manager: DatabaseSessionManager) -> None:
+    from sqlalchemy import event
+
+    CaseService(session_manager).create_case(CaseCreateDto(title="Once", lead_examiner="Ex"))
+    statements: list[str] = []
+
+    def count(conn, cursor, statement, parameters, context, executemany):  # type: ignore[no-untyped-def]
+        text = " ".join(statement.split()).upper()
+        if text.startswith("SELECT") and "FROM AUDIT_EVENTS" in text:
+            statements.append(text)
+
+    event.listen(session_manager.engine, "before_cursor_execute", count)
+    try:
+        AuditService(session_manager).export(tmp_path / "once.jsonl")
+    finally:
+        event.remove(session_manager.engine, "before_cursor_execute", count)
+
+    assert len([text for text in statements if " WHERE " not in text]) == 1, statements
+
+
 def test_export_handles_all_nullable_fields_null(tmp_path, session_manager: DatabaseSessionManager) -> None:
     with session_manager.session() as s:
         SqlAlchemyAuditRepository(s).append(

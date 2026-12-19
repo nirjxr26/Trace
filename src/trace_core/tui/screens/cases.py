@@ -354,10 +354,11 @@ class CasesView(TablePane[CaseResponseDto]):
 
         rows: list[_LinkedDevice] = []
         try:
-            observed = do_observed_devices(self._manager)
             current = do_case_links(self._manager, case_number)
             history = self._previously_linked(case_number)
-            ambiguous = do_ambiguous_nodes(self._manager, {link.node for link in current} | set(history))
+            nodes = {link.node for link in current} | set(history)
+            observed = do_observed_devices(self._manager, nodes) if nodes else {}
+            ambiguous = do_ambiguous_nodes(self._manager, nodes) if nodes else set()
             rows = [
                 _device_row(
                     link.node,

@@ -333,7 +333,16 @@ def render_acquired_image(operation: Any, manifest: dict[str, Any] | None = None
         console.print(f"  Damage    {len(regions)} region(s), {damaged} bytes zero-filled")
     else:
         render_success(f"Image byte-verified for operation {operation.id}.")
-    console.print(f"  Blocker     {operation.blocker_mode.value}")
+    mode = operation.blocker_mode.value
+    label = {
+        "DIRECT": "DIRECT · NOT EVIDENTIARY · live source may change",
+        "HARDWARE": "HARDWARE ATTESTED",
+        "SOFTWARE": "SOFTWARE ONLY · NOT EVIDENTIARY",
+    }.get(mode, "No hardware attestation")
+    console.print(f"  Blocker   {label}")
+    console.print(f"  Gate      {getattr(operation, 'source_protection', None) or 'Unavailable'}")
+    if not manifest:
+        console.print("  Damage    Unavailable")
     console.print(f"  SHA-256   {operation.acquisition_sha256}")
     console.print(f"  Bytes     {operation.copied_bytes}")
     console.print(f"  Image     {operation.image_relpath}")

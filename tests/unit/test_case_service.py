@@ -44,6 +44,16 @@ def test_create_and_get_case(service: CaseService) -> None:
     assert by_uuid.number == created.number
 
 
+def test_count_cases_is_zero_before_any_case(service: CaseService) -> None:
+    assert service.count_cases() == 0
+    assert service.count_cases(CaseFilterDto(include_deleted=True)) == 0
+
+    service.create_case(CaseCreateDto(title="Count", lead_examiner="Ex"))
+
+    assert service.count_cases() == 1
+    assert service.count_cases(CaseFilterDto(include_deleted=True)) == 1
+
+
 def test_duplicate_case_number_raises(service: CaseService) -> None:
     dto = CaseCreateDto(
         number="2026-DUP-0001",

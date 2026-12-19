@@ -247,12 +247,23 @@ def _dispatch_record(record: Mapping[str, Any], *, allow_unknown: bool) -> str:
     return kind
 
 
-def legacy_envelope(path: Path) -> dict[str, Any] | None:
+def classify_file(path: Path) -> tuple[bool, dict[str, Any] | None]:
     try:
         with path.open("rb") as handle:
             head = handle.read(_ENVELOPE_HEADER_MAX_BYTES)
     except OSError:
-        return None
+        return False, None
+    if head.startswith(sealed_stream.MAGIC):
+        return True, None
+    return False, _legacy_envelope(head)
+
+
+def legacy_envelope(path: Path) -> dict[str, Any] | None:
+    sealed, envelope = classify_file(path)
+    return None if sealed else envelope
+
+
+def _legacy_envelope(head: bytes) -> dict[str, Any] | None:
     if not head.lstrip().startswith(b"{"):
         return None
     try:
