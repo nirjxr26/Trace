@@ -701,20 +701,7 @@ class AcquisitionWorkflow(BaseService):
         if acquisition_sha256 is None:
             raise ImagingAcquisitionError("The acquisition digest was not persisted before verification.")
         try:
-            if partial.exists():
-                if image.exists() and not partial.samefile(image):
-                    existing_ok, *_ = verify_image_with_pieces(image, expected, acquisition_sha256)
-                    if not existing_ok:
-                        raise ImagingPublishError(
-                            "A previous publication left an unverified image; both copies were kept for review."
-                        )
-                    fsync_dir(image.parent)
-                    partial.unlink()
-                    fsync_dir(image.parent)
-                else:
-                    publish_image(partial, image)
-            elif not image.exists():
-                raise ImagingDestinationError("Neither the partial nor the final image exists.")
+            self._publish_completed(partial, image, expected, acquisition_sha256)
             verified, pieces, *_ = verify_image_with_pieces(image, expected, acquisition_sha256)
             if not verified:
                 raise ImagingReadbackError("The published image did not match the acquisition stream.")
@@ -757,6 +744,24 @@ class AcquisitionWorkflow(BaseService):
         except OSError as exc:
             self._fail_operation(operation, ImagingFailure.PUBLISH_FAILED)
             raise ImagingPublishError("The image could not be finalized safely.") from exc
+
+    @staticmethod
+    def _publish_completed(partial: Path, image: Path, expected: int, acquisition_sha256: str) -> None:
+        if not partial.exists():
+            if not image.exists():
+                raise ImagingDestinationError("Neither the partial nor the final image exists.")
+            return
+        if not image.exists() or partial.samefile(image):
+            publish_image(partial, image)
+            return
+        existing_ok, *_ = verify_image_with_pieces(image, expected, acquisition_sha256)
+        if not existing_ok:
+            raise ImagingPublishError(
+                "A previous publication left an unverified image; both copies were kept for review."
+            )
+        fsync_dir(image.parent)
+        partial.unlink()
+        fsync_dir(image.parent)
 
     def _mark_verified(
         self, operation: ImagingOperation, readback_bytes: int, readback_sha256: str, finished_at: datetime

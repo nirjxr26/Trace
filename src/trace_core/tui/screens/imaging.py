@@ -309,6 +309,16 @@ def _integrity_verdict(
     return "HASH MISMATCH", THEME_HEX["red"]
 
 
+def _evidence_warning(operation: ImagingOperation, verdicts: _Verdicts) -> str | None:
+    if verdicts.evidence_class == "SOFTWARE_ONLY":
+        return "Software-only write blocking. Not evidentiary."
+    if operation.blocker_mode.value == "NONE" and operation.source_kind is not ImagingSourceKind.FILE:
+        return "No hardware write blocker was used. Not evidentiary."
+    if verdicts.evidence_class == "UNVERIFIED_WRITE_PROTECTION":
+        return "Write protection unverified."
+    return None
+
+
 def _evidence_verdict(operation: ImagingOperation, manifest: dict[str, object]) -> tuple[str, str, str]:
     evidence_class = str(manifest.get("evidence_class") or "")
     if evidence_class == "HARDWARE_WRITE_BLOCK" or (
@@ -660,12 +670,9 @@ class ImagingView(TablePane[ImagingOperation]):
             warnings.append("No source bytes were acquired.")
         if _synthetic_source(operation, manifest):
             warnings.append("Synthetic source. Not evidence.")
-        if verdicts.evidence_class == "SOFTWARE_ONLY":
-            warnings.append("Software-only write blocking. Not evidentiary.")
-        elif operation.blocker_mode.value == "NONE" and operation.source_kind is not ImagingSourceKind.FILE:
-            warnings.append("No hardware write blocker was used. Not evidentiary.")
-        elif verdicts.evidence_class == "UNVERIFIED_WRITE_PROTECTION":
-            warnings.append("Write protection unverified.")
+        evidence_warning = _evidence_warning(operation, verdicts)
+        if evidence_warning:
+            warnings.append(evidence_warning)
         if bad_regions:
             warnings.append("Unreadable source regions were zero-filled.")
         if 0 < copied < expected:
@@ -1170,23 +1177,24 @@ class ImagingView(TablePane[ImagingOperation]):
                 self._cancel = None
             if operation.case_number:
                 self._case_number = operation.case_number
-            try:
-                regions = bad_regions_from_payload(self._service.manifest_for(operation.id))
-            except Exception:
-                regions = ()
-            damaged = sum(region.length for region in regions)
-            message = (
-                f"Readback matched; {damaged} bytes were unreadable and zero-filled."
-                if regions
-                else "Image byte-verified."
+            await self._show_acquire_outcome(
+                token, "success", "", self._completion_message(operation), "information", 0.9
             )
-            await self._show_acquire_outcome(token, "success", "", message, "information", 0.9)
         finally:
             if token is self._active_token:
                 self._cancel = None
                 self._clear_progress(token)
                 self._active_token = None
             self._if_live(self.refresh_data)
+
+    def _completion_message(self, operation: ImagingOperation) -> str:
+        try:
+            regions = bad_regions_from_payload(self._service.manifest_for(operation.id))
+        except Exception:
+            return "Image byte-verified."
+        if not regions:
+            return "Image byte-verified."
+        return f"Readback matched; {sum(region.length for region in regions)} bytes were unreadable and zero-filled."
 
     def _token_allows(self, token: object | None) -> bool:
         return token is None or token is self._active_token

@@ -262,6 +262,13 @@ class UpdateLifecycle:
         pre_parts = self._override_parts(current, manifest, allow_minimum_bypass)
         pre_note = self._join_override_parts(pre_parts)
         with update_lock(), update_migration_owner(self.transaction_id):
+            locked_version, pointer_problem = pointer_version()
+            if pointer_problem is not None:
+                raise UpdateError(f"cannot tell which version is installed - {pointer_problem}. Run `trace recovery`.")
+            if locked_version is not None:
+                current = locked_version
+                if not is_update_available(current, manifest):
+                    raise UpdateNotAvailableError(f"no update available (current {current})")
             begin_update_migration(self.transaction_id)
             try:
                 return self._run_locked(
@@ -390,17 +397,6 @@ class UpdateLifecycle:
 
         # Outer run() already holds update_lock(); inner is reentrant via thread-local depth.
         with update_lock():
-            from trace_core.core.settings import settings
-            from trace_core.updates.checker import pointer_version
-            from trace_core.updates.errors import UpdateNotAvailableError
-            from trace_core.updates.policy import is_update_available
-
-            fresh, pointer_problem = pointer_version()
-            if pointer_problem is not None:
-                raise UpdateError(f"cannot tell which version is installed - {pointer_problem}. Run `trace recovery`.")
-            current = fresh if fresh is not None else settings.version
-            if not is_update_available(current, manifest):
-                raise UpdateNotAvailableError(f"no update available (current {current})")
             self.transition(UpdateState.CHECKING)
             override_note = self._authorize(
                 current, manifest, channel, started_at, gate, allow_minimum_bypass, override_note

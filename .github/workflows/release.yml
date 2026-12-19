@@ -61,7 +61,7 @@ jobs:
       - run: sha256sum dist/* sbom.json > SHA256SUMS
       - name: Hash the source archive
         run: |
-          curl -fsSL "https://github.com/nirjxr26/Trace/archive/refs/tags/${GITHUB_REF_NAME}.tar.gz" -o "trace-${GITHUB_REF_NAME}.tar.gz"
+          curl --proto '=https' --proto-redir '=https' -fsSL "https://github.com/nirjxr26/Trace/archive/refs/tags/${GITHUB_REF_NAME}.tar.gz" -o "trace-${GITHUB_REF_NAME}.tar.gz"
           sha256sum "trace-${GITHUB_REF_NAME}.tar.gz" > SOURCE-SHA256SUMS
           rm -f "trace-${GITHUB_REF_NAME}.tar.gz"
           cat SOURCE-SHA256SUMS

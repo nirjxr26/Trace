@@ -296,5 +296,6 @@ def test_the_installed_version_is_rechecked_after_the_lock(
         "pointer_version",
         lambda: (manifest.version if locked["on"] else "0.1.0", None),
     )
+    lifecycle = UpdateLifecycle("tx-reread", session_manager)
     with pytest.raises(UpdateNotAvailableError):
-        UpdateLifecycle("tx-reread", session_manager).run(manifest, art_path)
+        lifecycle.run(manifest, art_path)
