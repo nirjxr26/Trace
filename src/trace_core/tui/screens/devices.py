@@ -269,7 +269,9 @@ class DevicesView(TablePane[DeviceInfoDto]):
         self._append_fingerprint(body, device)
         section_head(body, "LINKED CASES")
         cases = self._cases_for(device.node)
-        if cases:
+        if cases is None:
+            body.append("  Linked cases unavailable.\n", style="dim")
+        elif cases:
             for number in cases:
                 body.append(f"  {sanitize_terminal(number)}  Current\n", style=THEME_HEX["value"])
         else:
@@ -297,7 +299,7 @@ class DevicesView(TablePane[DeviceInfoDto]):
         self._audit_refs_cache.clear()
         self.render_detail()
 
-    def _cases_for(self, node: str) -> list[str]:
+    def _cases_for(self, node: str) -> list[str] | None:
         """Cases this device is filed under. Cached per node so a dossier repaint never
         hits the database."""
         if node in self._cases_cache:
@@ -307,7 +309,7 @@ class DevicesView(TablePane[DeviceInfoDto]):
         try:
             cases = do_node_case_labels(self._manager, node)
         except Exception:
-            return []
+            return None
         self._cases_cache[node] = cases
         return cases
 
@@ -555,7 +557,8 @@ class DevicesView(TablePane[DeviceInfoDto]):
 
         def _link() -> str:
             link = do_link(self._manager, node, case_number)
-            return f"Filed {sanitize_terminal(link.node)} under {link.case_number}."
+            identity = "" if link.serial else " No observation matched; identity is unverified."
+            return f"Filed {sanitize_terminal(link.node)} under {link.case_number}.{identity}"
 
         self._apply_filing(node, case_number, _link)
 
@@ -567,12 +570,29 @@ class DevicesView(TablePane[DeviceInfoDto]):
 
         try:
             links = do_node_links(self._manager, node)
-        except Exception:
-            links = []
+        except Exception as exc:
+            self.app.notify(f"Could not read filed cases: {sanitize_terminal(str(exc))}", severity="error")
+            return
         if not links:
             self.app.notify(f"{sanitize_terminal(node)} is not filed under any case.", severity="warning")
             return
-        case_number = links[0].case_number
+        if len(links) == 1:
+            self._confirm_unlink(node, links[0].case_number)
+            return
+        choices = [(link.case_number, "") for link in links]
+
+        def load(term: str) -> list[tuple[str, str]]:
+            wanted = term.strip().lower()
+            return [row for row in choices if wanted in row[0].lower()]
+
+        from trace_core.tui.forms import CasePicker
+
+        self.app.push_screen(
+            CasePicker(load, title="Remove from which case?"),
+            lambda number: self._confirm_unlink(node, number) if number else None,
+        )
+
+    def _confirm_unlink(self, node: str, case_number: str) -> None:
         from trace_core.tui.forms import YesNoModal
 
         self.app.push_screen(

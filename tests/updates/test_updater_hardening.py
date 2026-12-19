@@ -379,3 +379,19 @@ def test_staging_refuses_a_symlinked_destination(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="Refusing"):
         updater_mod.stage_artifact(src, staging, expected_sha256=digest)
     assert outside.read_bytes() == b"do not overwrite"
+
+
+def test_peek_reports_the_live_forensic_gate(temp_storage_root: Path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from trace_core.devices import operation_state
+    from trace_core.updates import cache, checker
+
+    monkeypatch.setattr(
+        cache,
+        "read_check_cache",
+        lambda: {"payload": {"current": checker.get_installed_version(), "available": True, "target": "9.9.9"}},
+    )
+    monkeypatch.setattr(operation_state, "forensic_operation_active", lambda *args, **kwargs: True)
+    pending = checker.peek_cached_update()
+    assert pending is not None
+    assert pending["installable"] is False
+    assert pending["block_reason"] == "forensic operation active"

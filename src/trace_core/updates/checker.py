@@ -291,5 +291,16 @@ def peek_cached_update() -> dict[str, Any] | None:
     if payload.get("current") != get_installed_version():
         return None
     if payload.get("available") and payload.get("target"):
-        return payload
+        from trace_core.devices.operation_state import forensic_operation_active
+        from trace_core.updates.gate import ForensicOperationGate, GateDecision
+
+        decision = ForensicOperationGate(lambda _: forensic_operation_active()).can_install_update()
+        if decision is GateDecision.ALLOWED:
+            return payload
+        reason = (
+            "forensic operation active"
+            if decision is GateDecision.ACTIVE_OPERATION
+            else "forensic operation status unknown"
+        )
+        return {**payload, "installable": False, "block_reason": reason}
     return None

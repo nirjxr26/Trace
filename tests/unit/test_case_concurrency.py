@@ -131,3 +131,17 @@ def test_injectable_clock() -> None:
         assert case.opened_at == fixed_time
     finally:
         reset_clock()
+
+
+def test_locking_for_imaging_does_not_bump_the_case_timestamp(session_manager: DatabaseSessionManager) -> None:
+    case = CaseService(session_manager).create_case(CaseCreateDto(title="Lock", lead_examiner="Ex"))
+    with session_manager.session() as session:
+        repository = SqlAlchemyCaseRepository(session)
+        before = repository.get_by_number(case.number)
+        repository.lock_for_imaging(case.id)
+        session.commit()
+    with session_manager.session() as session:
+        after = SqlAlchemyCaseRepository(session).get_by_number(case.number)
+    assert before is not None
+    assert after is not None
+    assert after.updated_at == before.updated_at

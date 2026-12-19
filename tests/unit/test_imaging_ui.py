@@ -411,3 +411,14 @@ async def test_imaging_inspect_modals_open(session_manager: DatabaseSessionManag
         await pilot.press("ctrl+h")
         await pilot.pause()
         assert isinstance(app.screen, BadRegionsModal)
+
+
+def test_a_failed_latest_recheck_overrides_the_recorded_hash_match() -> None:
+    from trace_core.tui.screens.imaging import _integrity_verdict
+
+    digest = "a" * 64
+    assert _integrity_verdict(ImagingState.BYTE_VERIFIED, digest, digest)[0] == "HASH MATCH"
+    assert (
+        _integrity_verdict(ImagingState.BYTE_VERIFIED, digest, digest, latest_verified=False)[0]
+        == "LATEST CHECK FAILED"
+    )

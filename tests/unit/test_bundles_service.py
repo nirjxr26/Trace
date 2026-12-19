@@ -472,3 +472,71 @@ def test_decrypt_invalid_input_preserves_old_destination(tmp_path: Path) -> None
     with pytest.raises(BundleError):
         service.decrypt_bundle(source, out=target, force=True)
     assert target.read_bytes() == b"original"
+
+
+def test_receipt_tip_reports_the_ledger_head_for_a_filtered_export(
+    session_manager: DatabaseSessionManager, tmp_path: Path
+) -> None:
+    from trace_core.audit.repository import SqlAlchemyAuditRepository
+    from trace_core.cases.dto import CaseCreateDto
+    from trace_core.cases.service import CaseService
+
+    cases = CaseService(session_manager)
+    cases.create_case(CaseCreateDto(title="Tip", lead_examiner="Ex"))
+    cases.create_case(CaseCreateDto(title="Later", lead_examiner="Ex"))
+    with session_manager.session() as session:
+        tip_seq, _ = SqlAlchemyAuditRepository(session).head()
+    receipt = service.export_bundle(
+        session_manager,
+        service.ExportRequest(profile="audit-extract", query=BundleQuery(to_seq=1), out=tmp_path / "extract.trcb"),
+    )
+    assert tip_seq > 1
+    assert receipt.last_seq == 1
+    assert receipt.tip_seq == tip_seq
+
+
+def test_rendered_receipt_tip_reports_the_ledger_head(session_manager: DatabaseSessionManager, tmp_path: Path) -> None:
+    from trace_core.audit.repository import SqlAlchemyAuditRepository
+    from trace_core.cases.dto import CaseCreateDto
+    from trace_core.cases.service import CaseService
+
+    cases = CaseService(session_manager)
+    cases.create_case(CaseCreateDto(title="Tip", lead_examiner="Ex"))
+    cases.create_case(CaseCreateDto(title="Later", lead_examiner="Ex"))
+    with session_manager.session() as session:
+        tip_seq, _ = SqlAlchemyAuditRepository(session).head()
+    receipt = service.export_bundle(
+        session_manager,
+        service.ExportRequest(
+            profile="audit-extract",
+            format="jsonl",
+            query=BundleQuery(to_seq=1),
+            out=tmp_path / "extract.jsonl",
+        ),
+    )
+    assert receipt.last_seq == 1
+    assert receipt.tip_seq == tip_seq
+
+
+def test_export_reports_a_missing_image_as_an_omitted_artifact(
+    session_manager: DatabaseSessionManager,
+    tmp_path: Path,
+    registry: dict[str, RecordSpec],
+    producers: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(service, "_PRODUCER_MODULES", ())
+    register_record(RecordSpec(kind="imaging_operation", version=1, parse=lambda payload: payload))
+    register_record(RecordSpec(kind="imaging_manifest", version=2, parse=lambda payload: payload))
+    register_producer("imaging_operation", lambda session, query: iter([{"operation_id": "op-1"}]))
+    register_producer(
+        "imaging_manifest",
+        lambda session, query: iter([{"operation_id": "op-1", "image_reason": "imaging artifact file is missing"}]),
+    )
+    receipt = service.export_bundle(
+        session_manager,
+        service.ExportRequest(
+            profile="imaging-export", query=BundleQuery(case_number="2026-CR-0001"), out=tmp_path / "imaging.trcb"
+        ),
+    )
+    assert receipt.omitted_artifacts == ("op-1-image.bin: imaging artifact file is missing",)

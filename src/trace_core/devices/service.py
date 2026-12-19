@@ -151,9 +151,11 @@ class DeviceService(BaseService):
 
         with self.transaction() as uow:
             actor = self._mutator_actor(uow)
+            record = SqlAlchemyDeviceRepository(uow.session).observed_devices([cleaned]).get(cleaned)
             link = CaseDeviceLink(
                 case_number=case,
                 node=cleaned,
+                serial=record.serial if record is not None else None,
                 label=label or None,
                 linked_at=now_utc(),
                 linked_by=actor,
@@ -181,6 +183,11 @@ class DeviceService(BaseService):
         with self.transaction() as uow:
             self._mutator_actor(uow)
             return SqlAlchemyDeviceRepository(uow.session).observation_history(serial, limit)
+
+    def ambiguous_nodes(self, nodes: Collection[str]) -> set[str]:
+        with self.transaction() as uow:
+            self._mutator_actor(uow)
+            return SqlAlchemyDeviceRepository(uow.session).ambiguous_nodes(nodes)
 
     def observed_devices(self, nodes: Collection[str] | None = None) -> dict[str, ObservedDevice]:
         """What the newest observation recorded per node. A read; `list_devices` itself

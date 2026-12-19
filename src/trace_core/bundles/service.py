@@ -340,6 +340,8 @@ def _export_container(
                 data, produced = _split_attachments(payload)
                 if kind == "imaging_manifest" and data.get("reason") and not data.get("manifest_attachment"):
                     omitted.append(f"{data['operation_id']}-manifest.json: {data['reason']}")
+                if kind == "imaging_manifest" and data.get("image_reason"):
+                    omitted.append(f"{data['operation_id']}-image.bin: {data['image_reason']}")
                 for name, media_type, path in produced:
                     if not request.include_artifacts:
                         omitted.append(name)
@@ -410,8 +412,12 @@ def _export_rendered(
     selected = query if query is not None else BundleQuery()
     counts: dict[str, int] = {}
     bounds = _SeqBounds()
+    tip_seq: int | None = None
     with manager.session() as session:
         system = _system_record(session, manager)
+        ledger_tip = system.get("ledger_tip")
+        if isinstance(ledger_tip, dict) and isinstance(ledger_tip.get("last_seq"), int):
+            tip_seq = ledger_tip["last_seq"]
         rows = _rendered_rows(session, manager, profile, selected, system, counts, bounds)
         if fmt == "html":
             sections = (
@@ -435,7 +441,7 @@ def _export_rendered(
         attachments=(),
         first_seq=bounds.first,
         last_seq=bounds.last,
-        tip_seq=bounds.last,
+        tip_seq=tip_seq,
         sha256=sha256_file(target),
         key_id="",
         sealed=False,
@@ -508,6 +514,7 @@ def _receipt_for_plain(
     attachments: list[AttachmentReceipt] = []
     first_seq: int | None = None
     last_seq: int | None = None
+    tip_seq: int | None = None
     key_id = ""
     with BundleReader(path) as reader:
         manifest = reader.manifest
@@ -547,16 +554,20 @@ def _receipt_for_plain(
                 first_seq = footer.get("first_seq")
                 last_seq = footer.get("last_seq")
             key_id = str(header.get("key_id", ""))
+            ledger_tip = header.get("ledger_tip")
+            if isinstance(ledger_tip, dict) and isinstance(ledger_tip.get("last_seq"), int):
+                tip_seq = ledger_tip["last_seq"]
         else:
-            seqs: list[int] = []
             for record in reader.iter_records():
                 kind = str(record.get("kind", ""))
                 records[kind] = records.get(kind, 0) + 1
                 seq = record.get("seq")
                 if isinstance(seq, int) and not isinstance(seq, bool):
-                    seqs.append(seq)
-            first_seq = min(seqs) if seqs else None
-            last_seq = max(seqs) if seqs else None
+                    first_seq = seq if first_seq is None else min(first_seq, seq)
+                    last_seq = seq if last_seq is None else max(last_seq, seq)
+            ledger_tip = header.get("ledger_tip")
+            if isinstance(ledger_tip, dict) and isinstance(ledger_tip.get("last_seq"), int):
+                tip_seq = ledger_tip["last_seq"]
     return BundleReceipt(
         path=path,
         profile=profile,
@@ -566,7 +577,7 @@ def _receipt_for_plain(
         attachments=tuple(attachments),
         first_seq=first_seq,
         last_seq=last_seq,
-        tip_seq=last_seq,
+        tip_seq=tip_seq,
         sha256=sha256_file(path),
         key_id=key_id,
         sealed=sealed,

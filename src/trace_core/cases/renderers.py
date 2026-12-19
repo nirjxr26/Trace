@@ -322,9 +322,17 @@ def render_cases(cases: list[CaseResponseDto], output: str = "table", active_num
     render_output(output, cases, lambda: render_case_table(cases, active_number=active_number))
 
 
-def render_acquired_image(operation: Any) -> None:
+def render_acquired_image(operation: Any, manifest: dict[str, Any] | None = None) -> None:
     """Success block shared by the CLI and shell acquisition paths."""
-    render_success(f"Image byte-verified for operation {operation.id}.")
+    from trace_core.imaging.paths import bad_regions_from_payload
+
+    regions = bad_regions_from_payload(manifest) if manifest else ()
+    if regions:
+        damaged = sum(region.length for region in regions)
+        render_success(f"Image readback matched for operation {operation.id}; {damaged} bytes were unreadable.")
+        console.print(f"  Damage    {len(regions)} region(s), {damaged} bytes zero-filled")
+    else:
+        render_success(f"Image byte-verified for operation {operation.id}.")
     console.print(f"  Blocker     {operation.blocker_mode.value}")
     console.print(f"  SHA-256   {operation.acquisition_sha256}")
     console.print(f"  Bytes     {operation.copied_bytes}")

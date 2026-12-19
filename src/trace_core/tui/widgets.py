@@ -248,7 +248,7 @@ class TablePane[T](Vertical):
         self._last_cursor: int | None = None
         self._table_widget: DataTable | None = None
         self._header_widget: Static | None = None
-        self._header_count: int | None = None
+        self._header_count: tuple[int, int | None] | None = None
 
     def row_cells(self, item: T, selected: bool) -> Sequence[Any]:
         raise NotImplementedError
@@ -292,16 +292,20 @@ class TablePane[T](Vertical):
     def displayed_count(self) -> int:
         return len(self._items)
 
+    def total_count(self) -> int | None:
+        return None
+
     def _update_header(self) -> None:
         from trace_core.tui.theme import header_with_count
 
         count = self.displayed_count()
-        if count == self._header_count:
+        total = self.total_count()
+        if (count, total) == self._header_count:
             return
-        self._header_count = count
+        self._header_count = (count, total)
         if self._header_widget is None:
             self._header_widget = self.query_one(f"#{self.HEADER_ID}", Static)
-        self._header_widget.update(header_with_count(self.COLUMNS, count))
+        self._header_widget.update(header_with_count(self.COLUMNS, count, total))
 
     def fill_table(self, rows: Sequence[T], keys: Sequence[str]) -> None:
         """Replace the table body and restore the cursor onto the same row index.

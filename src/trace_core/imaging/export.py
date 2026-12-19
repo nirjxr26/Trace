@@ -107,14 +107,16 @@ def _operation_statement(query: BundleQuery) -> Select[tuple[ImagingOperationMod
     return stmt.order_by(ImagingOperationModel.created_at.asc(), ImagingOperationModel.id.asc())
 
 
-def _contained_file(root: Path, relpath: str | None, what: str) -> Path | None:
+def _contained_file(root: Path, relpath: str | None, what: str) -> tuple[Path | None, str | None]:
     if not relpath:
-        return None
+        return None, None
     try:
         target = check_contained(root / relpath, root, what=what)
     except ValueError:
-        return None
-    return target if target.is_file() else None
+        return None, f"{what} path escapes the storage root"
+    if not target.is_file():
+        return None, f"{what} file is missing"
+    return target, None
 
 
 def _read_manifest(root: Path, relpath: str | None) -> tuple[dict[str, Any] | None, str | None, Path | None]:
@@ -172,7 +174,7 @@ def produce_imaging_manifests(session: Session, query: BundleQuery) -> Iterable[
                     "path": str(manifest_path),
                 }
             )
-        image_path = _contained_file(root, row.image_relpath, "imaging artifact")
+        image_path, image_reason = _contained_file(root, row.image_relpath, "imaging artifact")
         if image_path is not None:
             attachments.append(
                 {
@@ -187,6 +189,8 @@ def produce_imaging_manifests(session: Session, query: BundleQuery) -> Iterable[
             "manifest": manifest,
             "reason": reason,
         }
+        if image_reason is not None:
+            record["image_reason"] = image_reason
         if manifest is not None and len(canonical_json({"kind": KIND_MANIFEST, "v": 2, **record})) > RECORD_MAX_BYTES:
             record.update(manifest=None, reason="wrapped manifest exceeds record cap")
         if record["manifest"] is None and manifest_path is not None:

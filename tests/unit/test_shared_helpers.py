@@ -483,3 +483,21 @@ def test_a_blocked_purge_target_is_reported_and_keeps_the_launcher(tmp_path, mon
     assert shim.exists(), "the launcher must survive a partial purge"
     assert storage.exists()
     assert not trust.exists(), "a blocked storage must not skip the remaining purge target"
+
+
+def test_a_launcher_that_cannot_be_removed_is_an_error_exit(tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    from trace_core.core.cli import uninstall
+
+    home = tmp_path / "home"
+    bin_dir = home / ".local" / "bin"
+    bin_dir.mkdir(parents=True)
+    shim = bin_dir / "trace"
+    shim.write_text("#!/bin/sh\n", encoding="utf-8")
+    monkeypatch.setattr(uninstall, "_trace_root", lambda: home / ".trace")
+    monkeypatch.setattr(uninstall, "_shim_paths", lambda: [shim])
+    monkeypatch.setattr(uninstall, "_remove", lambda path: False)
+    with console.capture() as capture:
+        code = uninstall.run_uninstall(purge_data=False)
+    out = capture.get()
+    assert code == EXIT_ERROR
+    assert "launcher" in out, out

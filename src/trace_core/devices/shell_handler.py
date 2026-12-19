@@ -114,7 +114,8 @@ class DeviceShellCommandHandler(BaseShellHandler):
             return False
         if act == "link":
             link = do_link(None, node, case_number, label=_flag(args, "--label") or None)
-            render_success(f"Filed {sanitize_terminal(link.node)} under {link.case_number}.")
+            identity = "" if link.serial else " No observation matched; identity is unverified."
+            render_success(f"Filed {sanitize_terminal(link.node)} under {link.case_number}.{identity}")
         else:
             do_unlink(None, node, case_number)
             render_success(f"Removed {sanitize_terminal(node)} from {case_number}.")

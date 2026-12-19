@@ -251,7 +251,7 @@ class BundleWriter:
             attachments=tuple(self._attachment_receipts),
             first_seq=self._first_seq,
             last_seq=self._last_seq,
-            tip_seq=self._last_seq,
+            tip_seq=self._ledger_tip[0] if self._ledger_tip is not None else self._last_seq,
             sha256=sha256_file(self._path),
             key_id=str(header["key_id"]),
             sealed=sealed_info is not None,

@@ -262,6 +262,13 @@ class UpdateLifecycle:
         pre_parts = self._override_parts(current, manifest, allow_minimum_bypass)
         pre_note = self._join_override_parts(pre_parts)
         with update_lock(), update_migration_owner(self.transaction_id):
+            locked_version, pointer_problem = pointer_version()
+            if pointer_problem is not None:
+                raise UpdateError(f"cannot tell which version is installed - {pointer_problem}. Run `trace recovery`.")
+            if locked_version is not None:
+                current = locked_version
+                if not is_update_available(current, manifest):
+                    raise UpdateNotAvailableError(f"no update available (current {current})")
             begin_update_migration(self.transaction_id)
             try:
                 return self._run_locked(

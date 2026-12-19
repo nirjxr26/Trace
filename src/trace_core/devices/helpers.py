@@ -70,6 +70,10 @@ def do_enumerate(
 do_list = do_enumerate
 
 
+def do_ambiguous_nodes(session_manager: DatabaseSessionManager | None, nodes: Collection[str]) -> set[str]:
+    return _service(session_manager).ambiguous_nodes(nodes)
+
+
 def do_observed_devices(
     session_manager: DatabaseSessionManager | None, nodes: Collection[str] | None = None
 ) -> dict[str, ObservedDevice]:
@@ -127,8 +131,10 @@ def _case_device_history(session_manager: DatabaseSessionManager | None, case_nu
     return history
 
 
-def _device_row(observed: dict[str, ObservedDevice], node: str, label: str, is_current: bool) -> dict[str, object]:
-    record = observed.get(node)
+def _device_row(
+    observed: dict[str, ObservedDevice], node: str, label: str, is_current: bool, ambiguous: bool = False
+) -> dict[str, object]:
+    record = None if ambiguous else observed.get(node)
     model = record.model if record is not None and record.model else ""
     capacity = record.capacity_bytes if record is not None else None
     return {
@@ -152,13 +158,14 @@ def do_case_device_rows(
         current = do_case_links(session_manager, case_number)
         observed = do_observed_devices(session_manager)
         history = _case_device_history(session_manager, case_number)
+        ambiguous = do_ambiguous_nodes(session_manager, {link.node for link in current} | set(history))
     except ApplicationError as exc:
         console.print(f"[dim]Filed devices unavailable — {exc}[/dim]\n")
         return None
 
-    rows = [_device_row(observed, link.node, link.label or "", True) for link in current]
+    rows = [_device_row(observed, link.node, link.label or "", True, link.node in ambiguous) for link in current]
     linked_now = {row["node"] for row in rows}
-    rows.extend(_device_row(observed, node, "", False) for node in history if node not in linked_now)
+    rows.extend(_device_row(observed, node, "", False, node in ambiguous) for node in history if node not in linked_now)
     return rows
 
 
