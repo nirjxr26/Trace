@@ -89,6 +89,7 @@ DISK_SIZE_WIDTH: Final[int] = 8
 IOCTL_STORAGE_QUERY_PROPERTY: Final[int] = 0x2D1400
 IOCTL_DISK_GET_DRIVE_GEOMETRY_EX: Final[int] = 0x000700A0
 IOCTL_DISK_IS_WRITABLE: Final[int] = 0x00070024
+IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: Final[int] = 0x00560000
 IOCTL_STORAGE_GET_DEVICE_NUMBER: Final[int] = 0x2D1080
 
 STORAGE_PROPERTY_QUERY: Final[int] = 0
@@ -132,6 +133,12 @@ class Win32Device:
         ]
 
     def inspect(self, device: DeviceInfo) -> DeviceInspection:
+        return self._inspect(device, enrich=True)
+
+    def inspect_identity(self, device: DeviceInfo) -> DeviceInspection:
+        return self._inspect(device, enrich=False)
+
+    def _inspect(self, device: DeviceInfo, *, enrich: bool) -> DeviceInspection:
         index = _index_of(device.node)
         if index is None:
             raise DeviceGoneError(device.node)
@@ -139,7 +146,7 @@ class Win32Device:
         drive = self._drive(index)
         if drive is None:
             raise DeviceGoneError(device.node)
-        cause, wwn = self._enrich(index, drive.interface)
+        cause, wwn = self._enrich(index, drive.interface) if enrich else (None, None)
         serial_value = drive.serial or absent_serial(node, size_bytes=drive.size_bytes, model=drive.model)
         source: Literal["os", "smartctl", "synthetic"] = "os"
         if is_synthetic_serial(serial_value):
@@ -388,6 +395,26 @@ def _volume_disk_number(letter: str) -> int | None:
     if returned < STORAGE_DEVICE_NUMBER_SIZE:
         return None
     return int.from_bytes(bytes(buffer[4:8]), "little")
+
+
+def workspace_disk(path: str) -> int:
+    kernel = _windll()
+    mount = ctypes.create_unicode_buffer(WINDOWS_PATH_BUFFER)
+    volume = ctypes.create_unicode_buffer(WINDOWS_PATH_BUFFER)
+    if kernel is None or not kernel.GetVolumePathNameW(ctypes.c_wchar_p(path), mount, len(mount)):
+        raise OSError("Unknown storage mount.")
+    if not kernel.GetVolumeNameForVolumeMountPointW(mount, volume, len(volume)):
+        raise OSError("Unknown storage volume.")
+    handle, _ = _open_node(volume.value.rstrip("\\"), 0)
+    if handle is None:
+        raise OSError("Storage volume is unavailable.")
+    try:
+        result = _device_ioctl(handle, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, 0, 0, 32)
+        if result is None or result[1] < 32 or int.from_bytes(result[0][:4], "little") != 1:
+            raise OSError("Expected a single physical storage extent.")
+        return int.from_bytes(result[0][8:12], "little")
+    finally:
+        _close(handle)
 
 
 def _system_volume_numbers() -> dict[str, int | None]:

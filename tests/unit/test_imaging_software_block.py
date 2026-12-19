@@ -11,6 +11,7 @@ from trace_core.imaging.domain import (
     ImagingSourceUnsupportedError,
     SoftwareWriteBlock,
 )
+from trace_core.imaging.paths import evidence_class, start_details
 from trace_core.imaging.service import ImagingService, OperationPaths
 from trace_core.tui.app import TraceApp
 from trace_core.tui.screens.imaging import ImagingProgressModal
@@ -203,13 +204,13 @@ def test_evidence_class_requires_hardware_attestation() -> None:
         synthetic=False,
         inspected_at=now_utc(),
     )
-    assert ImagingService._evidence_class(source) == "UNVERIFIED_WRITE_PROTECTION"
+    assert evidence_class(source) == "UNVERIFIED_WRITE_PROTECTION"
     attested = source.model_copy(update={"hardware_write_block": True})
-    assert ImagingService._evidence_class(attested) == "HARDWARE_WRITE_BLOCK"
+    assert evidence_class(attested) == "HARDWARE_WRITE_BLOCK"
 
 
 def test_start_details_carry_software_only_label() -> None:
-    details = ImagingService._start_details(_software_source(), None, resumed=False)
+    details = start_details(_software_source(), None, resumed=False)
     assert details["evidence_class"] == "SOFTWARE_ONLY"
     block = details["software_write_block"]
     assert isinstance(block, dict)

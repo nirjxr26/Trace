@@ -84,21 +84,29 @@ def _bundle_rows(path: Path) -> int:
         return max(sum(1 for line in handle if line.strip()) - 1, 0)
 
 
-def _sha256(path: Path) -> str:
+def _rows_and_sha256(path: Path) -> tuple[int, str]:
     import hashlib
 
+    rows = 0
+    digest = hashlib.sha256()
     with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
+        for line in handle:
+            digest.update(line)
+            if line.strip():
+                rows += 1
+    return max(rows - 1, 0), digest.hexdigest()
 
 
 def _receipt(path: Path, *, sealed: bool, rows: int | None = None) -> BundleReceipt:
-    return BundleReceipt(
-        path=path,
-        rows=_bundle_rows(path) if rows is None else rows,
-        size_bytes=path.stat().st_size,
-        sha256=_sha256(path),
-        sealed=sealed,
-    )
+    size_bytes = path.stat().st_size
+    if rows is None:
+        rows, sha256 = _rows_and_sha256(path)
+    else:
+        import hashlib
+
+        with path.open("rb") as handle:
+            sha256 = hashlib.file_digest(handle, "sha256").hexdigest()
+    return BundleReceipt(path=path, rows=rows, size_bytes=size_bytes, sha256=sha256, sealed=sealed)
 
 
 def receipt_rows(receipt: BundleReceipt) -> list[tuple[str, str]]:
@@ -131,9 +139,6 @@ def next_step_for(receipt: BundleReceipt) -> str:
 
 
 def do_export(svc: AuditService, out: str = "", passphrase: str | None = None, *, force: bool = False) -> BundleReceipt:  # type: ignore[no-untyped-def]
-    from trace_core.audit.vault import encrypt_bytes
-    from trace_core.core.fs import atomic_write_lines
-
     dest = out or str(default_export_path(bool(passphrase)))
     target = sealed_destination(dest) if passphrase else Path(dest)
     check_export_dest(str(target), force)
@@ -145,8 +150,9 @@ def do_export(svc: AuditService, out: str = "", passphrase: str | None = None, *
     try:
         svc.export(str(tmp))
         rows = _bundle_rows(tmp)
-        sealed = encrypt_bytes(tmp.read_bytes(), passphrase)
-        atomic_write_lines(target, [sealed.decode("ascii")])
+        from trace_core.core.sealed_stream import seal_file
+
+        seal_file(tmp, target, passphrase)
     finally:
         tmp.unlink(missing_ok=True)
     return _receipt(target, sealed=True, rows=rows)
@@ -159,7 +165,15 @@ def do_decrypt(in_path: str, out: str = "", passphrase: str = "", *, force: bool
 
     dest = out or str(plain_destination(in_path))
     check_export_dest(dest, force)
-    plain = decrypt_bytes(Path(in_path).read_bytes(), passphrase)
+    source = Path(in_path)
+    from trace_core.core.sealed_stream import MAGIC, open_file
+
+    with source.open("rb") as handle:
+        prefix = handle.read(len(MAGIC))
+    if prefix == MAGIC:
+        open_file(source, Path(dest), passphrase)
+        return _receipt(Path(dest), sealed=False)
+    plain = decrypt_bytes(source.read_bytes(), passphrase)
     path = Path(atomic_write_lines(dest, [plain.decode("utf-8")]))
     return _receipt(path, sealed=False)
 

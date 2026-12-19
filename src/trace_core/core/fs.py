@@ -331,6 +331,18 @@ def atomic_write_lines(
     return _atomic_write(path, mode, _write, encoding, newline)
 
 
+def atomic_write_stream(
+    path: str | Path,
+    write: Callable[[IO[Any]], None],
+    *,
+    encoding: str = "utf-8",
+    newline: str | None = None,
+    mode: int = 0o600,
+) -> Path:
+    """Callback sibling of atomic_write_lines: stream into the temp, publish only on success."""
+    return _atomic_write(path, mode, write, encoding, newline)
+
+
 def atomic_write_bytes(path: str | Path, data: bytes, *, mode: int = 0o600) -> Path:
     """Binary sibling of atomic_write_lines — the same write discipline, one implementation."""
 
@@ -387,7 +399,9 @@ def fsync_dir(path: str | Path) -> None:
         fd = os.open(Path(path), os.O_RDONLY)
     except OSError:
         # Windows cannot open a directory handle at all; POSIX can and must.
-        return
+        if os.name == "nt":
+            return
+        raise
     try:
         os.fsync(fd)
     finally:

@@ -51,6 +51,45 @@ def test_reservation_is_case_linked_audited_and_blocks_close_and_archive(
         imaging.reserve(case.number)
 
 
+def test_counts_are_zero_before_any_operation(service: CaseService, session_manager: DatabaseSessionManager) -> None:
+    imaging = ImagingService(session_manager)
+    assert imaging.count_recent() == 0
+    case = service.create_case(CaseCreateDto(title="Counts", lead_examiner="Ex"))
+    assert imaging.count_for_case(case.number) == 0
+
+    imaging.reserve(case.number)
+
+    assert imaging.count_recent() == 1
+    assert imaging.count_for_case(case.number) == 1
+
+
+def test_node_history_is_limited_in_the_database(service: CaseService, session_manager: DatabaseSessionManager) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    case = service.create_case(CaseCreateDto(title="Node history", lead_examiner="Ex"))
+    with session_manager.session() as session:
+        for index in range(5):
+            session.add(
+                ImagingOperationModel(
+                    case_id=case.id,
+                    case_number=case.number,
+                    created_by="Ex",
+                    created_at=datetime(2026, 1, 1, tzinfo=UTC) + timedelta(seconds=index),
+                    source_node="disk-A",
+                )
+            )
+        session.add(
+            ImagingOperationModel(case_id=case.id, case_number=case.number, created_by="Ex", source_node="disk-B")
+        )
+        session.commit()
+
+    rows = ImagingService(session_manager).list_recent_for_node("disk-A", 2)
+
+    assert len(rows) == 2
+    assert all(row.source_node == "disk-A" for row in rows)
+    assert rows[0].created_at > rows[1].created_at
+
+
 def test_abandoning_reservation_is_audited_and_unblocks_case(
     service: CaseService, session_manager: DatabaseSessionManager
 ) -> None:

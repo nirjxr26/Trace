@@ -1,4 +1,5 @@
 import platform
+import re
 from enum import StrEnum
 from pathlib import Path
 
@@ -10,7 +11,6 @@ from trace_core.imaging.domain import (
 )
 
 _UDEV_DIRS = (Path("/etc/udev/rules.d"), Path("/run/udev/rules.d"), Path("/usr/lib/udev/rules.d"))
-_SETRO_MARKERS = ("blockdev --setro", "wrtblk", "blkroset")
 
 
 class AutoState(StrEnum):
@@ -85,11 +85,13 @@ def _mdadm_auto_state(text: str) -> AutoState:
 def _lvm_auto_state(text: str) -> AutoState:
     found = False
     for raw in text.splitlines():
-        line = raw.strip()
-        if not line.startswith("auto_activation_volume_list"):
+        line = raw.partition("#")[0].strip()
+        if "auto_activation_volume_list" not in line:
             continue
+        if found:
+            return AutoState.UNKNOWN
         found = True
-        if "[]" not in line:
+        if not re.fullmatch(r"auto_activation_volume_list\s*=\s*\[\s*\]", line):
             return AutoState.ENABLED
     return AutoState.DISABLED if found else AutoState.ENABLED
 
@@ -133,8 +135,21 @@ def _write_block_rule(body: str) -> bool:
             logical += line[:-1] + " "
             continue
         logical += line
-        if 'ACTION=="add"' in logical and "RUN+" in logical and any(m in logical.lower() for m in _SETRO_MARKERS):
-            return True
+        fields = [field.strip() for field in logical.partition("#")[0].split(",")]
+        if (
+            'ACTION=="add"' in fields
+            and 'SUBSYSTEM=="block"' in fields
+            and all(field in {'ACTION=="add"', 'SUBSYSTEM=="block"'} or field.startswith("RUN+=") for field in fields)
+        ):
+            for field in fields:
+                command = field.removeprefix("RUN+=").strip('"').split()
+                if len(command) < 2 or command[-1] not in {"%k", "$env{DEVNAME}", "/dev/%k", "%N"}:
+                    continue
+                program = Path(command[0]).name.lower()
+                if (program == "blockdev" and command[1:-1] == ["--setro"]) or (
+                    program in {"wrtblk", "blkroset"} and len(command) == 2
+                ):
+                    return True
         logical = ""
     return False
 
@@ -190,15 +205,16 @@ def _mounted(node: str) -> bool | None:
         candidates.update(entry.name for entry in sys_parent.glob(f"{parent}[0-9]*"))
         candidates.update(entry.name for entry in sys_parent.glob(f"{parent}p[0-9]*"))
         holders = sys_parent / "holders"
-        if holders.exists():
-            candidates.update(entry.name for entry in holders.iterdir())
+        if holders.exists() and any(holders.iterdir()):
+            return None
     except OSError:
         return None
     wanted = set()
     for name in candidates:
         numbers = _device_numbers(name)
-        if numbers is not None:
-            wanted.add(numbers)
+        if numbers is None:
+            return None
+        wanted.add(numbers)
     if not wanted:
         return None
     mounts = _read_text(Path("/proc/self/mountinfo"))
@@ -213,6 +229,14 @@ def _mounted(node: str) -> bool | None:
             if (int(major), int(minor)) in wanted:
                 return True
         except ValueError:
+            return None
+    if not mounts.strip() or not holders.is_dir():
+        return None
+    for name in candidates - {parent}:
+        try:
+            if any((Path("/sys/class/block") / name / "holders").iterdir()):
+                return None
+        except OSError:
             return None
     return False
 

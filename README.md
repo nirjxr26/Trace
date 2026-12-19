@@ -4,7 +4,7 @@
 
 Local-first forensic case management and device inspection with a tamper-evident chain of custody.
 
-**v0.7.5 · Python 3.12+ · Windows / Linux / macOS · MIT**
+**v0.7.6 · Python 3.12+ · Windows / Linux / macOS · MIT**
 
 </div>
 
@@ -98,19 +98,19 @@ Trace requires **Python 3.12+** and runs on Windows, Linux, and macOS.
 **Windows (PowerShell):**
 
 ```powershell
-$env:TRACE_REF = "v0.7.5"
+$env:TRACE_REF = "v0.7.6"
 $env:TRACE_RELEASE_SHA256 = "<SHA-256 from SOURCE-SHA256SUMS>"
-irm https://raw.githubusercontent.com/nirjxr26/Trace/v0.7.5/install.ps1 | iex
+irm https://raw.githubusercontent.com/nirjxr26/Trace/v0.7.6/install.ps1 | iex
 ```
 
 **Linux / macOS (POSIX shell; also works in Git Bash on Windows):**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/nirjxr26/Trace/v0.7.5/install.sh \
-  | TRACE_REF=v0.7.5 TRACE_RELEASE_SHA256="<SHA-256 from SOURCE-SHA256SUMS>" sh
+curl -fsSL https://raw.githubusercontent.com/nirjxr26/Trace/v0.7.6/install.sh \
+  | TRACE_REF=v0.7.6 TRACE_RELEASE_SHA256="<SHA-256 from SOURCE-SHA256SUMS>" sh
 ```
 
-Both commands install the `v0.7.5` release tag, not the moving `main` branch, and verify the downloaded source archive. Copy the archive SHA-256 from `SOURCE-SHA256SUMS` on that release page. The installer refuses an unverified source unless you pass `--allow-unverified`.
+Both commands install the `v0.7.6` release tag, not the moving `main` branch, and verify the downloaded source archive. Copy the archive SHA-256 from `SOURCE-SHA256SUMS` on that release page. The installer refuses an unverified source unless you pass `--allow-unverified`.
 
 The installer runs quietly by default and displays a live four-step progress list (Verifying, Downloading, Installing, Finishing setup). Detailed output is written to `~/.trace/install.log`. On success it prints `Installation complete` and `Trace vX.Y.Z installed successfully.`; on failure it prints `Install failed at '<step>' - see ~/.trace/install.log`.
 
@@ -277,3 +277,14 @@ mypy src tests                       # static type check
 ## License
 
 Trace is released under the MIT license (declared in `pyproject.toml`).
+
+## Physical imaging
+
+Use `--physical` for protected acquisition. Trace requires a read-only gate result.
+Use `--hardware-write-block` only to attest an independently validated hardware blocker.
+Linux software checks require `--allow-software-write-block` and remain non-evidentiary.
+
+Use `--physical --no-write-blocker` for **direct, non-evidentiary** acquisition.
+Trace opens the source read-only and skips protection probes and setup. Other programs can change the drive.
+Start a fresh operation after a partial direct copy. Neither mode permits a system or workspace disk.
+In the imaging screen, use `p` for protected capture or `b` for direct capture.

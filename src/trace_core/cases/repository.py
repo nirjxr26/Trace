@@ -191,7 +191,7 @@ class SqlAlchemyCaseRepository(SqlAlchemyBaseRepository[CaseModel, Case, uuid.UU
 
     def count_cases(self, filters: CaseFilterDto | None = None) -> int:
         f = filters or CaseFilterDto()
-        stmt = self._filtered(f).with_only_columns(func.count()).order_by(None)
+        stmt = self._filtered(f).with_only_columns(func.count(CaseModel.id)).order_by(None)
         return int(self.session.scalar(stmt) or 0)
 
     def _set_archived(

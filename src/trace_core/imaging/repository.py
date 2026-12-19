@@ -1,4 +1,5 @@
 import json
+from collections.abc import Iterable
 from datetime import datetime
 from uuid import UUID
 
@@ -7,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from trace_core.audit.domain import AuditAction
 from trace_core.audit.models import AuditEventModel
+from trace_core.core.canonical import canonical_ts, coerce_utc_required
 from trace_core.core.clock import now_utc
 from trace_core.core.database.repository import ilike_literal
 from trace_core.imaging.domain import (
@@ -79,14 +81,14 @@ class SqlAlchemyImagingRepository:
         )
         return model
 
-    def _latest_details(self, operation: ImagingOperation, key: str) -> dict[str, object] | None:
-        from trace_core.core.canonical import canonical_ts, coerce_utc_required
-
+    def _latest_details(
+        self, operation: ImagingOperation, key: str, action: AuditAction = AuditAction.IMAGING_VERIFYING
+    ) -> dict[str, object] | None:
         statement = (
             select(AuditEventModel.payload_json, AuditEventModel.ts)
             .where(
                 AuditEventModel.subject_case_id == operation.case_id,
-                AuditEventModel.action == AuditAction.IMAGING_VERIFYING.value,
+                AuditEventModel.action == action.value,
             )
             .order_by(AuditEventModel.seq.desc())
         )
@@ -95,6 +97,36 @@ class SqlAlchemyImagingRepository:
             if details.get("operation_id") == str(operation.id) and key in details:
                 return {**details, "checked_at": canonical_ts(coerce_utc_required(ts))}
         return None
+
+    def latest_verifications(self, operations: Iterable[ImagingOperation]) -> dict[UUID, dict[str, object]]:
+        wanted = {(op.case_id, str(op.id)): op.id for op in operations}
+        found: dict[UUID, dict[str, object]] = {}
+        if not wanted:
+            return found
+        statement = (
+            select(AuditEventModel.subject_case_id, AuditEventModel.payload_json, AuditEventModel.ts)
+            .where(
+                AuditEventModel.subject_case_id.in_({case_id for case_id, _ in wanted}),
+                AuditEventModel.action == AuditAction.IMAGING_VERIFYING.value,
+            )
+            .order_by(AuditEventModel.seq.desc())
+        )
+        for case_id, payload, ts in self.session.execute(statement).yield_per(100):
+            details = json.loads(payload).get("details", {})
+            if not isinstance(details, dict) or "verified" not in details:
+                continue
+            key = (case_id, str(details.get("operation_id")))
+            if key in wanted:
+                found[wanted.pop(key)] = {**details, "checked_at": canonical_ts(coerce_utc_required(ts))}
+            if not wanted:
+                break
+        return found
+
+    def seal_details(self, operation: ImagingOperation) -> dict[str, object] | None:
+        return self._latest_details(operation, "sealed_relpath", AuditAction.IMAGING_SEALED)
+
+    def completion_details(self, operation: ImagingOperation) -> dict[str, object]:
+        return self._latest_details(operation, "readback_sha256", AuditAction.IMAGING_COMPLETED) or {}
 
     def verification_details(self, operation: ImagingOperation) -> dict[str, object]:
         return self._latest_details(operation, "bad_region_count") or {}
@@ -157,14 +189,46 @@ class SqlAlchemyImagingRepository:
         return [_to_dto(model) for model in self.session.scalars(statement)]
 
     def count(self, *, case_number: str | None = None, search: str | None = None) -> int:
-        statement = self._filtered(case_number, search).with_only_columns(func.count()).order_by(None)
+        statement = (
+            self._filtered(case_number, search).with_only_columns(func.count(ImagingOperationModel.id)).order_by(None)
+        )
         return int(self.session.scalar(statement) or 0)
 
     def list_for_case(self, case_number: str, search: str | None = None) -> list[ImagingOperation]:
         return self._list(case_number=case_number, search=search)
 
+    def resumable_for_case(self, case_number: str) -> list[ImagingOperation]:
+        statement = (
+            self._filtered(case_number)
+            .where(
+                ImagingOperationModel.state.in_(
+                    (
+                        ImagingState.PREPARING.value,
+                        ImagingState.ACQUIRING.value,
+                        ImagingState.INTERRUPTED.value,
+                        ImagingState.VERIFYING.value,
+                    )
+                )
+            )
+            .order_by(ImagingOperationModel.created_at.desc(), ImagingOperationModel.id.asc())
+        )
+        return [_to_dto(row) for row in self.session.scalars(statement)]
+
     def list_recent(self, limit: int = 100, search: str | None = None) -> list[ImagingOperation]:
         return self._list(limit=limit, search=search)
+
+    def list_recent_for_node(self, node: str, limit: int = 2, *, serial: str | None = None) -> list[ImagingOperation]:
+        if limit <= 0:
+            return []
+        statement = (
+            select(ImagingOperationModel)
+            .where(
+                ImagingOperationModel.source_serial == serial if serial else ImagingOperationModel.source_node == node
+            )
+            .order_by(ImagingOperationModel.created_at.desc(), ImagingOperationModel.id.asc())
+            .limit(limit)
+        )
+        return [_to_dto(model) for model in self.session.scalars(statement)]
 
     def claim_for_acquisition(
         self,
@@ -204,7 +268,6 @@ class SqlAlchemyImagingRepository:
         model.state = ImagingState.ACQUIRING.value
         model.failure_category = None
         model.finished_at = None
-        model.started_at = started_at
         model.updated_at = started_at
         self.session.flush()
         return _to_dto(model)
@@ -252,12 +315,16 @@ class SqlAlchemyImagingRepository:
         target: ImagingState,
         failure: ImagingFailure,
         finished_at: datetime,
+        *,
+        copied_bytes: int | None = None,
     ) -> ImagingOperation | None:
         if target not in FAILURE_STATES:
             raise ImagingTransitionError("Only an interrupted, failed, or quarantined state can record a failure.")
         model = self._claim(operation_id, target)
         if model is None:
             return None
+        if copied_bytes is not None:
+            model.copied_bytes = copied_bytes
         model.failure_category = failure.value
         model.finished_at = finished_at
         model.updated_at = finished_at

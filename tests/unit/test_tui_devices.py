@@ -106,16 +106,16 @@ async def test_check_records_a_gate_and_shows_it(session_manager, device_file_en
         assert "open_exclusive" in detail
 
 
-async def test_check_writes_the_gate_to_the_ledger(session_manager, device_file_env: Path) -> None:
+async def test_check_writes_the_gate_to_the_ledger(file_session_manager, device_file_env: Path) -> None:
     from sqlalchemy import text
 
-    app = TraceApp(session_manager)
+    app = TraceApp(file_session_manager)
     async with app.run_test(size=(120, 34)) as pilot:
         await pilot.press("2")
         await _settle(app, pilot)
         await pilot.press("c")
-        await _wait_detail(app, pilot, "Kind")
-    with session_manager.session() as session:
+        await _wait_detail(app, pilot, "WRITE PROTECTION")
+    with file_session_manager.session() as session:
         actions = [row[0] for row in session.execute(text("SELECT action FROM audit_events")).fetchall()]
     assert "DEVICE_GATE_CHECKED" in actions
 
@@ -637,7 +637,7 @@ async def test_a_device_link_event_names_the_device(session_manager, device_file
     assert "bag 4471" in text, "and its label carried through"
 
 
-async def test_device_history_names_the_recorder(session_manager, device_file_env: Path) -> None:
+async def test_device_history_names_the_recorder(file_session_manager, device_file_env: Path) -> None:
     """Regression: the HISTORY block read row.case_number, which ObservationDto never had,
     so device-history crashed on any inspected device. Observations carry the recorder,
     not a case - linkage is current-state in case_devices, not a property of old rows."""
@@ -645,10 +645,10 @@ async def test_device_history_names_the_recorder(session_manager, device_file_en
     from trace_core.tui.screens.devices import DevicesView
 
     node = str(device_file_env / "disk-a.dd")
-    serial = do_inspect(session_manager, node).fingerprint.serial
-    recorder = do_history(session_manager, serial)[0].inspected_by
+    serial = do_inspect(file_session_manager, node).fingerprint.serial
+    recorder = do_history(file_session_manager, serial)[0].inspected_by
 
-    app = TraceApp(session_manager)
+    app = TraceApp(file_session_manager)
     async with app.run_test(size=(120, 34)) as pilot:
         await pilot.press("2")
         await _settle(app, pilot)
@@ -757,7 +757,7 @@ async def test_device_poll_pauses_on_hidden_tab(session_manager, monkeypatch) ->
 
 
 async def test_acknowledge_accepts_an_unverified_source_after_the_typed_token(
-    session_manager, device_file_env: Path, monkeypatch: pytest.MonkeyPatch
+    file_session_manager, device_file_env: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from sqlalchemy import select
 
@@ -771,7 +771,7 @@ async def test_acknowledge_accepts_an_unverified_source_after_the_typed_token(
         device_helpers, "_service", lambda manager=None: DeviceService(manager, adapter, adapter, adapter)
     )
 
-    app = TraceApp(session_manager)
+    app = TraceApp(file_session_manager)
     async with app.run_test(size=(120, 34)) as pilot:
         await pilot.press("2")
         await _settle(app, pilot)
@@ -782,7 +782,7 @@ async def test_acknowledge_accepts_an_unverified_source_after_the_typed_token(
         detail = await _wait_detail(app, pilot, "UNKNOWN")
         assert "WRITE PROTECTION" in detail
 
-    with session_manager.session() as session:
+    with file_session_manager.session() as session:
         actions = [row.action for row in session.scalars(select(AuditEventModel).order_by(AuditEventModel.seq)).all()]
     assert "DEVICE_OVERRIDE" in actions, "the acknowledgement must reach the service and the ledger"
 

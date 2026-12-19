@@ -207,6 +207,26 @@ def test_a_case_link_row_stays_a_case_subject(session_manager, svc, box: Path) -
     assert row.subject_device_serial is None
 
 
+def test_an_explicit_list_reads_observations_once(
+    session_manager, svc, box: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from trace_core.devices import helpers
+
+    calls = []
+    real = svc.observed_devices
+
+    def observed(nodes=None):  # type: ignore[no-untyped-def]
+        calls.append(nodes)
+        return real(nodes)
+
+    monkeypatch.setattr(svc, "observed_devices", observed)
+    monkeypatch.setattr(helpers, "_service", lambda manager=None: svc)
+
+    helpers.do_enumerate(session_manager, "all", audit_recognition=True)
+
+    assert len(calls) == 1
+
+
 def test_an_explicit_list_records_one_recognition_row(session_manager, svc, box: Path) -> None:
     import json
 

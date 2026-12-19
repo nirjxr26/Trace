@@ -422,3 +422,7 @@ def test_a_failed_latest_recheck_overrides_the_recorded_hash_match() -> None:
         _integrity_verdict(ImagingState.BYTE_VERIFIED, digest, digest, latest_verified=False)[0]
         == "LATEST CHECK FAILED"
     )
+    assert (
+        _integrity_verdict(ImagingState.BYTE_VERIFIED, digest, digest, latest_unavailable=True)[0]
+        == "CHECK UNAVAILABLE"
+    )

@@ -175,6 +175,10 @@ def produce_imaging_manifests(session: Session, query: BundleQuery) -> Iterable[
                 }
             )
         image_path, image_reason = _contained_file(root, row.image_relpath, "imaging artifact")
+        if row.state in {"VERIFYING", "ACQUIRING", "INTERRUPTED"}:
+            image_path, image_reason = None, "publication incomplete"
+        if image_path is not None and image_path.stat().st_size > ATTACHMENT_MAX_BYTES:
+            image_path, image_reason = None, "exceeds attachment cap"
         if image_path is not None:
             attachments.append(
                 {
@@ -186,6 +190,12 @@ def produce_imaging_manifests(session: Session, query: BundleQuery) -> Iterable[
         record: dict[str, Any] = {
             "operation_id": str(row.id),
             "manifest_relpath": row.manifest_relpath,
+            "state": row.state,
+            "blocker_mode": row.blocker_mode,
+            "source_protection": row.source_protection,
+            "damage_recorded": bool(manifest["bad_regions"])
+            if manifest and isinstance(manifest.get("bad_regions"), list)
+            else None,
             "manifest": manifest,
             "reason": reason,
         }

@@ -19,7 +19,7 @@ from trace_core.audit.repository import SqlAlchemyAuditRepository
 from trace_core.bundles import formats
 from trace_core.bundles.errors import BundleError, BundleFormatError, BundleUnsupportedError
 from trace_core.bundles.profiles import PROFILES, Profile
-from trace_core.bundles.reader import BundleReader, legacy_envelope
+from trace_core.bundles.reader import BundleReader, classify_file, legacy_envelope
 from trace_core.bundles.receipt import AttachmentReceipt, BundleReceipt, BundleVerdict
 from trace_core.bundles.records import SYSTEM_KIND, ensure_system_record
 from trace_core.bundles.registry import get_record, producer_for
@@ -206,11 +206,12 @@ def list_bundles(root: str | Path | None = None) -> list[dict[str, Any]]:
             info = path.stat()
         except OSError:
             continue
+        sealed, envelope = classify_file(path)
         entries.append(
             {
                 "name": path.relative_to(base).as_posix(),
                 "size": info.st_size,
-                "sealed": _has_magic(path, sealed_stream.MAGIC) or legacy_envelope(path) is not None,
+                "sealed": sealed or envelope is not None,
                 "modified": canonical_ts(datetime.fromtimestamp(info.st_mtime, UTC)),
             }
         )

@@ -10,20 +10,21 @@ from uuid import UUID
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.notifications import SeverityLevel
 from textual.timer import Timer
-from textual.widgets import DataTable, Input, ListItem, ListView, Static
+from textual.widgets import DataTable, Input, Static
 
 from trace_core.cases.dto import CaseFilterDto
 from trace_core.cases.service import CaseService
 from trace_core.core.database.session import DatabaseSessionManager
+from trace_core.core.sealed import ALGORITHM
+from trace_core.core.sealed import KDF_ITERATIONS as ITERATIONS
 from trace_core.core.ui.theme import THEME_HEX, THEME_TOKENS
 from trace_core.devices.renderers import format_bytes
 from trace_core.imaging.domain import ImagingInterruptedError, ImagingOperation, ImagingSourceKind, ImagingState
 from trace_core.imaging.paths import bad_regions_from_payload, operation_paths
-from trace_core.imaging.service import ImagingService
-from trace_core.imaging.vault import ALGORITHM, ITERATIONS
+from trace_core.imaging.service import ImagingInspection, ImagingService
 from trace_core.tui.actions import notify_error, run_guarded
 from trace_core.tui.design.text import format_enum_label, kv_row, section_head, state_label
 from trace_core.tui.design.tokens import LABEL_LG
@@ -41,7 +42,8 @@ UTC_TIMESTAMP_FORMAT = "%d %b %Y, %H:%M UTC"
 BYTE_VERIFIED_REQUIRED = "Select a byte-verified image first."
 PIECE_HASHES = "Piece hashes"
 _PROGRESS_THROTTLE = 0.25
-_PREFLIGHT_DELAY = 0.15
+_PAGE_LIMIT = 100
+_LATEST_UNAVAILABLE = object()
 
 
 class _Stage(NamedTuple):
@@ -51,7 +53,10 @@ class _Stage(NamedTuple):
 
 _STAGES = {
     "preflight": _Stage(THEME_HEX["blue"], "0% | checking"),
+    "validating": _Stage(THEME_HEX["blue"], "{percent}% | validating saved bytes"),
     "acquiring": _Stage(THEME_HEX["green"]),
+    "publishing": _Stage(THEME_HEX["blue"], "{percent}% | publishing"),
+    "committing": _Stage(THEME_HEX["blue"], "Saving audit record"),
     "verifying": _Stage(THEME_HEX["amber"], "{percent}% | verifying"),
     "success": _Stage(THEME_HEX["green"], "100% | verified"),
     "sealed": _Stage(THEME_HEX["violet"], "100% | sealed"),
@@ -62,7 +67,14 @@ _STAGES = {
 
 
 class _InspectModal(_BaseModal):
-    CSS = PALETTE_CSS + PALETTE_TITLE_CSS
+    CSS = (
+        PALETTE_CSS
+        + PALETTE_TITLE_CSS
+        + """
+#inspect-scroll { height: 14; }
+#inspect-page { height: 1; color: $muted; }
+"""
+    )
 
     def _head(self, title: str) -> ComposeResult:
         with Vertical(id="palette-box"), Horizontal(id="palette-head"):
@@ -70,33 +82,84 @@ class _InspectModal(_BaseModal):
             yield Static("esc", id="palette-esc")
 
 
-class PieceHashesModal(_InspectModal):
-    def __init__(self, hashes: list[str]) -> None:
+class _PagedInspectModal(_InspectModal):
+    PAGE_ROWS = 100
+    BINDINGS = [
+        *_InspectModal.BINDINGS,
+        Binding("pageup", "previous_page", "Previous", show=False),
+        Binding("pagedown", "next_page", "Next", show=False),
+    ]
+    heading = ""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._start = 0
+
+    def _row_count(self) -> int:
+        raise NotImplementedError
+
+    def _row_text(self, index: int) -> str:
+        raise NotImplementedError
+
+    def compose(self) -> ComposeResult:
+        yield from self._head(self.heading)
+        with VerticalScroll(id="inspect-scroll"):
+            yield Static(id="inspect-body")
+        yield Static(id="inspect-page")
+
+    def on_mount(self) -> None:
+        self._paint()
+
+    def _paint(self) -> None:
+        total = self._row_count()
+        end = min(self._start + self.PAGE_ROWS, total)
+        body = "\n".join(self._row_text(index) for index in range(self._start, end))
+        self.query_one("#inspect-body", Static).update(body or "No entries.")
+        pages = max((total - 1) // self.PAGE_ROWS + 1, 1)
+        self.query_one("#inspect-page", Static).update(
+            f"{self._start + 1}-{end} of {total} · PgUp/PgDn · page {self._start // self.PAGE_ROWS + 1}/{pages}"
+        )
+
+    def action_next_page(self) -> None:
+        if self._start + self.PAGE_ROWS < self._row_count():
+            self._start += self.PAGE_ROWS
+            self._paint()
+
+    def action_previous_page(self) -> None:
+        if self._start:
+            self._start = max(self._start - self.PAGE_ROWS, 0)
+            self._paint()
+
+
+class PieceHashesModal(_PagedInspectModal):
+    heading = PIECE_HASHES
+
+    def __init__(self, hashes: list) -> None:
         super().__init__()
         self._hashes = hashes
 
-    def compose(self) -> ComposeResult:
-        yield from self._head(PIECE_HASHES)
-        yield ListView(*[ListItem(Static(f"{index + 1}: {value}")) for index, value in enumerate(self._hashes)])
+    def _row_count(self) -> int:
+        return len(self._hashes)
+
+    def _row_text(self, index: int) -> str:
+        return f"{index + 1}: {self._hashes[index]}"
 
 
-class BadRegionsModal(_InspectModal):
+class BadRegionsModal(_PagedInspectModal):
+    heading = "Bad regions"
+
     def __init__(self, regions: list[dict]) -> None:
         super().__init__()
         self._regions = regions
 
-    def compose(self) -> ComposeResult:
-        yield from self._head("Bad regions")
-        yield ListView(
-            *[
-                ListItem(
-                    Static(
-                        f"Offset {int(region.get('offset', 0)):,} · Length {int(region.get('length', 0)):,} "
-                        "· Zero-filled · Original data not recovered"
-                    )
-                )
-                for region in self._regions
-            ]
+    def _row_count(self) -> int:
+        return len(self._regions)
+
+    def _row_text(self, index: int) -> str:
+        region = self._regions[index]
+        return (
+            f"Offset {int(region.get('offset', 0)):,} · Length {int(region.get('length', 0)):,} "
+            "· Zero-filled · Original data not recovered"
         )
 
 
@@ -218,6 +281,9 @@ class ImagingProgressModal(_BaseModal):
             self._timer = None
 
     def set_stage(self, stage: str, note: str = "") -> None:
+        if stage != self._stage and stage in {"acquiring", "validating", "publishing", "verifying"}:
+            self._started = monotonic()
+            self._total = self._done = self._resume_offset = 0
         self._stage = stage if stage in _STAGES else "acquiring"
         self._note = note
         self._note_widget.update(note)
@@ -225,6 +291,8 @@ class ImagingProgressModal(_BaseModal):
         self.update_progress(self._done, self._total)
 
     def update_progress(self, done: int, total: int) -> None:
+        if self._stage == "acquiring" and self._total == 0:
+            self._resume_offset = done
         self._done = done
         self._total = total
         elapsed = max(0, int(monotonic() - self._started))
@@ -250,8 +318,6 @@ class ImagingProgressModal(_BaseModal):
         self._elapsed_widget.update(f"{elapsed // 60:02d}:{elapsed % 60:02d}")
         self._speed_widget.update(speed)
         self._bad_widget.update(bad)
-        if total and done >= total and self._stage == "acquiring":
-            self.set_stage("verifying")
 
 
 class _Verdicts(NamedTuple):
@@ -294,10 +360,16 @@ def _acquisition_verdict(state: ImagingState, expected: int, copied: int, bad_re
 
 
 def _integrity_verdict(
-    state: ImagingState, digest: str, readback: str, latest_verified: bool | None = None
+    state: ImagingState,
+    digest: str,
+    readback: str,
+    latest_verified: bool | None = None,
+    latest_unavailable: bool = False,
 ) -> tuple[str, str]:
     if state is ImagingState.QUARANTINED:
         return "VERIFICATION FAILED", THEME_HEX["red"]
+    if latest_unavailable:
+        return "CHECK UNAVAILABLE", THEME_HEX["amber"]
     if latest_verified is False:
         return "LATEST CHECK FAILED", THEME_HEX["red"]
     if state is ImagingState.VERIFYING:
@@ -310,6 +382,8 @@ def _integrity_verdict(
 
 
 def _evidence_warning(operation: ImagingOperation, verdicts: _Verdicts) -> str | None:
+    if operation.blocker_mode.value == "DIRECT":
+        return "Direct capture. Protection was not checked. Other software may have changed the drive."
     if verdicts.evidence_class == "SOFTWARE_ONLY":
         return "Software-only write blocking. Not evidentiary."
     if operation.blocker_mode.value == "NONE" and operation.source_kind is not ImagingSourceKind.FILE:
@@ -321,10 +395,18 @@ def _evidence_warning(operation: ImagingOperation, verdicts: _Verdicts) -> str |
 
 def _evidence_verdict(operation: ImagingOperation, manifest: dict[str, object]) -> tuple[str, str, str]:
     evidence_class = str(manifest.get("evidence_class") or "")
-    if evidence_class == "HARDWARE_WRITE_BLOCK" or (
-        evidence_class != "SOFTWARE_ONLY" and operation.blocker_mode.value == "HARDWARE"
+    if operation.blocker_mode.value == "DIRECT":
+        return "DIRECT · NOT EVIDENTIARY", THEME_HEX["red"], "DIRECT"
+    source = manifest.get("source")
+    if (
+        evidence_class == "HARDWARE_WRITE_BLOCK"
+        and operation.blocker_mode.value == manifest.get("blocker_mode") == "HARDWARE"
+        and isinstance(source, dict)
+        and source.get("hardware_write_block") is True
+        and source.get("protection") == operation.source_protection == "READ_ONLY"
+        and operation.source_kind is ImagingSourceKind.OS
     ):
-        return "HARDWARE VERIFIED", THEME_HEX["green"], evidence_class
+        return "HARDWARE ATTESTED", THEME_HEX["green"], evidence_class
     if evidence_class == "SOFTWARE_ONLY":
         return "SOFTWARE-ONLY", THEME_HEX["amber"], evidence_class
     if operation.source_kind is ImagingSourceKind.FILE:
@@ -351,7 +433,7 @@ class ImagingView(TablePane[ImagingOperation]):
     BINDINGS = [
         Binding("n", "reserve", "Reserve"),
         Binding("a", "acquire", "Acquire"),
-        Binding("p", "acquire_physical", "Physical"),
+        Binding("p", "acquire_physical", "Protected physical"),
         Binding("b", "acquire_no_blocker", "No blocker (NOT EVIDENTIARY)"),
         Binding("v", "verify", "Verify"),
         Binding("s", "seal", "Seal"),
@@ -386,9 +468,9 @@ class ImagingView(TablePane[ImagingOperation]):
         self._advanced = False
         self._manifest_error_id: UUID | None = None
         self._dossier_manifest: dict[str, object] = {}
-        self._manifest_cache: dict[UUID, dict[str, object]] = {}
-        self._check_cache: dict[UUID, dict[str, object] | None] = {}
-        self._seal_cache: dict[UUID, dict[str, object] | None] = {}
+        self._inspection_cache: dict[UUID, ImagingInspection] = {}
+        self._inspection_unavailable: set[UUID] = set()
+        self._latest_cache: dict[UUID, object] = {}
         self._total: int | None = None
 
     @property
@@ -441,17 +523,26 @@ class ImagingView(TablePane[ImagingOperation]):
         return self._total
 
     def refresh_data(self) -> None:
-        self._manifest_cache.clear()
-        self._check_cache.clear()
-        self._seal_cache.clear()
+        self._inspection_cache.clear()
+        self._inspection_unavailable.clear()
+        self._latest_cache = {}
         query = self.query_one("#imaging-search", Input).value.strip() or None
         try:
             if self._case_number:
                 operations = self._service.list_for_case(self._case_number, search=query)
-                self._total = self._service.count_for_case(self._case_number, search=query)
+                total = (
+                    None
+                    if len(operations) < _PAGE_LIMIT
+                    else self._service.count_for_case(self._case_number, search=query)
+                )
             else:
                 operations = self._service.list_recent(search=query)
-                self._total = self._service.count_recent(search=query)
+                total = None if len(operations) < _PAGE_LIMIT else self._service.count_recent(search=query)
+            self._total = len(operations) if total is None else total
+            try:
+                self._latest_cache.update(self._service.latest_verifications(operations))
+            except Exception:
+                self._latest_cache = {}
         except Exception as exc:
             notify_error(self.app, exc)
             return
@@ -503,15 +594,24 @@ class ImagingView(TablePane[ImagingOperation]):
     def action_bad_regions(self) -> None:
         raw = self._dossier_manifest.get("bad_regions")
         regions = [region for region in raw if isinstance(region, dict)] if isinstance(raw, list) else []
-        if regions:
+        operation = self._selected_operation()
+        if operation and self._dossier_manifest.get("bad_region_count", len(regions)) != len(regions):
+            self.run_worker(self._piece_worker(operation.id, damage=True), group="imaging-actions", exclusive=True)
+        elif regions:
             self.app.push_screen(BadRegionsModal(regions))
 
     def action_piece_hashes(self) -> None:
-        raw = self._dossier_manifest.get("piecewise")
-        piece = raw if isinstance(raw, dict) else {}
-        hashes = piece.get("hashes")
-        if isinstance(hashes, list) and hashes:
-            self.app.push_screen(PieceHashesModal([str(value) for value in hashes]))
+        operation = self._selected_operation()
+        if operation is None:
+            if self._preview:
+                piece = self._dossier_manifest.get("piecewise")
+                hashes = piece.get("hashes") if isinstance(piece, dict) else None
+                if isinstance(hashes, list) and hashes:
+                    self.app.push_screen(PieceHashesModal(hashes))
+            return
+        self.run_worker(
+            self._piece_worker(operation.id), name="imaging-pieces", group="imaging-actions", exclusive=True
+        )
 
     @staticmethod
     def _sample_operation() -> ImagingOperation:
@@ -550,7 +650,7 @@ class ImagingView(TablePane[ImagingOperation]):
             "manifest_version": "trace-imaging-manifest-v1",
             "format": "RAW",
             "byte_integrity": "verified",
-            "tool_version": "0.7.5",
+            "tool_version": "0.7.6",
             "expected_bytes": 8_000_000_000,
             "copied_bytes": 7_812_345_678,
             "acquisition_sha256": digest,
@@ -589,7 +689,9 @@ class ImagingView(TablePane[ImagingOperation]):
         copied = operation.copied_bytes or 0
         bad = manifest.get("bad_regions")
         bad_regions = [region for region in bad if isinstance(region, dict)] if isinstance(bad, list) else []
-        zero_filled = sum(int(region.get("length", 0)) for region in bad_regions)
+        size = manifest.get("bad_region_bytes")
+        zero_filled = size if isinstance(size, int) else sum(int(region.get("length", 0)) for region in bad_regions)
+        count = manifest.get("bad_region_count")
         piece_raw = manifest.get("piecewise")
         piece = piece_raw if isinstance(piece_raw, dict) else {}
         encryption_raw = manifest.get("encryption")
@@ -606,7 +708,19 @@ class ImagingView(TablePane[ImagingOperation]):
         self._dossier_header(body, operation, manifest, progress, expected, copied, bad_regions, digest, readback)
         self._dossier_acquisition(body, operation, primary=not advanced)
         self._dossier_source(body, operation, manifest)
-        self._dossier_results(body, copied, expected, zero_filled, bad_regions, primary=not advanced)
+        if not isinstance(bad, list):
+            section_head(body, "ACQUISITION RESULTS")
+            kv_row(body, "Coverage", "Damage record unavailable", LABEL_LG)
+        else:
+            self._dossier_results(
+                body,
+                copied,
+                expected,
+                zero_filled,
+                bad_regions,
+                count=count if isinstance(count, int) else len(bad_regions),
+                primary=not advanced,
+            )
         self._dossier_artifacts(body, image_path, manifest_path, sealed, primary=not advanced)
         if advanced:
             self._dossier_advanced(
@@ -639,10 +753,11 @@ class ImagingView(TablePane[ImagingOperation]):
         digest: str,
         readback: str,
         latest_verified: bool | None = None,
+        latest_unavailable: bool = False,
     ) -> _Verdicts:
         state = operation.state
         acquisition, acquisition_style = _acquisition_verdict(state, expected, copied, bad_regions)
-        integrity, integrity_style = _integrity_verdict(state, digest, readback, latest_verified)
+        integrity, integrity_style = _integrity_verdict(state, digest, readback, latest_verified, latest_unavailable)
         evidence, evidence_style, evidence_class = _evidence_verdict(operation, manifest)
         return _Verdicts(
             acquisition,
@@ -664,6 +779,7 @@ class ImagingView(TablePane[ImagingOperation]):
         verdicts: _Verdicts,
         manifest_available: bool = True,
         latest: dict[str, object] | None = None,
+        latest_unavailable: bool = False,
     ) -> list[str]:
         warnings: list[str] = []
         if copied == 0:
@@ -681,7 +797,9 @@ class ImagingView(TablePane[ImagingOperation]):
             warnings.append("Acquisition failed before completion.")
         if verdicts.integrity == "HASH MISMATCH":
             warnings.append("Image bytes no longer match the recorded digest.")
-        if latest is not None and latest.get("verified") is False:
+        if latest_unavailable:
+            warnings.append("The latest image recheck could not be read.")
+        elif latest is not None and latest.get("verified") is False:
             checked = latest.get("checked_at")
             when = f" at {checked}" if checked else ""
             warnings.append(f"The latest image recheck failed{when}. Open the audit record for details.")
@@ -702,9 +820,13 @@ class ImagingView(TablePane[ImagingOperation]):
         readback: str,
     ) -> None:
         latest = self._latest_check(operation)
-        recorded = latest.get("verified") if latest is not None else None
+        latest_unavailable = latest is _LATEST_UNAVAILABLE
+        latest_record = latest if isinstance(latest, dict) else None
+        recorded = latest_record.get("verified") if latest_record is not None else None
         latest_verified = recorded if isinstance(recorded, bool) else None
-        verdicts = self._verdicts(operation, manifest, expected, copied, bad_regions, digest, readback, latest_verified)
+        verdicts = self._verdicts(
+            operation, manifest, expected, copied, bad_regions, digest, readback, latest_verified, latest_unavailable
+        )
         acquisition, acquisition_style, integrity, integrity_style, evidence, evidence_style, _ = verdicts
         body.append(f"{operation.source_model or '—'}\n", style=f"bold {THEME_HEX['title']}")
         body.append(f"RAW acquisition · {operation.case_number}\n\n", style=THEME_TOKENS["accent"])
@@ -715,7 +837,15 @@ class ImagingView(TablePane[ImagingOperation]):
         ):
             kv_row(body, label, value, LABEL_LG)
         for warning in self._warnings(
-            operation, manifest, copied, expected, bad_regions, verdicts, bool(manifest), latest
+            operation,
+            manifest,
+            copied,
+            expected,
+            bad_regions,
+            verdicts,
+            bool(manifest),
+            latest_record,
+            latest_unavailable,
         ):
             body.append(f"{warning}\n", style=f"bold {THEME_HEX['amber']}")
         body.append("\n")
@@ -784,6 +914,7 @@ class ImagingView(TablePane[ImagingOperation]):
         bad_regions: list[dict],
         *,
         primary: bool,
+        count: int,
     ) -> None:
         section_head(body, "ACQUISITION RESULTS")
         kv_row(body, "Source read", f"{copied - zero_filled:,} bytes", LABEL_LG)
@@ -799,7 +930,6 @@ class ImagingView(TablePane[ImagingOperation]):
         if not bad_regions:
             body.append("No acquisition exceptions recorded\n", style="dim")
             return
-        count = len(bad_regions)
         label = "unreadable region" if count == 1 else "unreadable regions"
         body.append(f"{count} {label}\n", style=THEME_HEX["amber"])
         for region in bad_regions[:8]:
@@ -820,9 +950,9 @@ class ImagingView(TablePane[ImagingOperation]):
     ) -> None:
         section_head(body, "EVIDENCE ARTIFACTS")
         rows = (
-            (PurePath(image_path).name, "Available" if image_path else "Not available"),
-            (PurePath(manifest_path).name, "Available" if manifest_path else "Not available"),
-            (PurePath(sealed).name, "Sealed" if sealed else "Not present"),
+            (PurePath(image_path).name, self._service.artifact_status(image_path)),
+            (PurePath(manifest_path).name, self._service.artifact_status(manifest_path)),
+            (PurePath(sealed).name, self._service.artifact_status(sealed) if sealed else "Not present"),
         )
         for name, status in rows:
             if not primary or status != "Not present":
@@ -844,7 +974,7 @@ class ImagingView(TablePane[ImagingOperation]):
         kv_row(body, "Piece size", f"{int(piece.get('chunk_size', 0)):,} bytes" if piece else "", LABEL_LG)
         kv_row(body, "Piece count", str(piece.get("count", "")) if piece else "", LABEL_LG)
         hashes = piece.get("hashes")
-        count = len(hashes) if isinstance(hashes, list) else 0
+        count = len(hashes) if isinstance(hashes, list) else int(piece.get("hash_count", 0))
         kv_row(body, PIECE_HASHES, f"Recorded ({count:,})  Ctrl+K", LABEL_LG)
 
     def _advanced_acquisition(
@@ -912,36 +1042,67 @@ class ImagingView(TablePane[ImagingOperation]):
         self._advanced_manifest(body, manifest, facts)
         self._advanced_diagnostics(body, operation, manifest)
 
-    def _seal_metadata(self, operation: ImagingOperation) -> dict[str, object] | None:
-        if operation.id not in self._seal_cache:
-            try:
-                self._seal_cache[operation.id] = self._service.seal_metadata(operation.id)
-            except Exception:
-                self._seal_cache[operation.id] = None
-        return self._seal_cache[operation.id]
-
-    def _latest_check(self, operation: ImagingOperation) -> dict[str, object] | None:
-        if operation.id not in self._check_cache:
-            try:
-                self._check_cache[operation.id] = self._service.latest_verification(operation.id)
-            except Exception:
-                self._check_cache[operation.id] = None
-        return self._check_cache[operation.id]
-
-    def _manifest_for_render(self, operation: ImagingOperation) -> dict[str, object]:
-        cached = self._manifest_cache.get(operation.id)
+    def _inspection(self, operation: ImagingOperation) -> ImagingInspection | None:
+        cached = self._inspection_cache.get(operation.id)
         if cached is not None:
             return cached
+        if operation.id in self._inspection_unavailable:
+            return None
         try:
-            manifest = self._service.manifest_for(operation.id)
-        except Exception as exc:
+            inspection = self._service.inspect(operation.id, include_latest=operation.id not in self._latest_cache)
+        except Exception:
+            self._inspection_unavailable.add(operation.id)
+            return None
+        self._inspection_cache.clear()
+        self._inspection_cache[operation.id] = inspection
+        return inspection
+
+    def _seal_metadata(self, operation: ImagingOperation) -> dict[str, object] | None:
+        inspection = self._inspection(operation)
+        return None if inspection is None else inspection.seal
+
+    def _latest_check(self, operation: ImagingOperation) -> object:
+        if operation.id in self._latest_cache:
+            return self._latest_cache[operation.id]
+        inspection = self._inspection(operation)
+        return _LATEST_UNAVAILABLE if inspection is None else inspection.latest
+
+    def _manifest_for_render(self, operation: ImagingOperation) -> dict[str, object]:
+        inspection = self._inspection(operation)
+        if inspection is None:
+            return {}
+        if inspection.manifest_error:
             if self._manifest_error_id != operation.id:
                 self._manifest_error_id = operation.id
-                self.app.notify(f"Manifest unavailable: {exc}", severity="error")
+                self.app.notify(f"Manifest unavailable: {inspection.manifest_error}", severity="error")
             return {}
         self._manifest_error_id = None
-        self._manifest_cache[operation.id] = manifest
-        return manifest
+        return inspection.manifest
+
+    async def _piece_worker(self, operation_id: UUID, *, damage: bool = False) -> None:
+        try:
+            inspection = await asyncio.to_thread(self._service.inspect, operation_id, include_hashes=True)
+            if inspection.manifest_error:
+                self.app.notify(inspection.manifest_error, severity="error")
+                return
+            manifest = inspection.manifest
+        except Exception as exc:
+            notify_error(self.app, exc)
+            return
+        selected = self._selected_operation()
+        if selected is None or selected.id != operation_id:
+            return
+        if damage:
+            raw = manifest.get("bad_regions")
+            if isinstance(raw, list):
+                self.app.push_screen(BadRegionsModal(raw))
+            return
+        piece = manifest.get("piecewise")
+        hashes = piece.get("hashes") if isinstance(piece, dict) else None
+        if not isinstance(hashes, list) or not hashes:
+            self.app.notify("No piece hashes are recorded for this image.", severity="warning")
+            return
+        self.app.push_screen(PieceHashesModal(hashes))
 
     def action_change_case(self) -> None:
         def _load(term: str) -> list[tuple[str, str]]:
@@ -1012,13 +1173,22 @@ class ImagingView(TablePane[ImagingOperation]):
                 severity="warning",
             )
             return
+        if operation.state is ImagingState.VERIFYING:
+            self._start_acquisition(
+                operation.id,
+                operation.source_node or "verification",
+                physical=False,
+                no_write_blocker=operation.blocker_mode.value == "DIRECT",
+                software_write_block=operation.blocker_mode.value == "SOFTWARE",
+            )
+            return
         title = "Physical device node" if physical else "Fixture source path"
         if physical and not software_write_block and not no_write_blocker:
-            title += " · hardware write blocker attested"
+            title += " · read-only check required"
         if software_write_block:
             hint = "Linux device, e.g. /dev/sdb · SOFTWARE-ONLY · NOT EVIDENTIARY"
         elif no_write_blocker:
-            hint = "device node, e.g. \\\\.\\PhysicalDrive1 · NO WRITE BLOCKER · NOT EVIDENTIARY"
+            hint = "device node, e.g. \\\\.\\PhysicalDrive1 · DIRECT · NOT EVIDENTIARY · Source may change"
         elif physical:
             hint = "device node, e.g. \\\\.\\PhysicalDrive1"
         else:
@@ -1047,9 +1217,9 @@ class ImagingView(TablePane[ImagingOperation]):
     ) -> None:
         if not path:
             return
-        prior_cancel = self._cancel
-        if prior_cancel is not None:
-            prior_cancel.set()
+        if self._cancel is not None:
+            self.app.notify("An imaging operation is already active.", severity="warning")
+            return
         prior_modal = self._progress_modal
         if prior_modal is not None and prior_modal.is_mounted:
             prior_modal.dismiss(None)
@@ -1125,19 +1295,20 @@ class ImagingView(TablePane[ImagingOperation]):
         hardware_write_block: bool = False,
         no_write_blocker: bool = False,
     ) -> None:
-        import time as _time
+        last = 0.0
+        current = ""
 
-        last = [0.0]
+        def _phase(stage: str, done: int, total: int) -> None:
+            nonlocal last, current
+            now = monotonic()
+            if stage != current:
+                current = stage
+                self.app.call_from_thread(self._set_acquire_stage, token, stage)
+                last = 0.0
+            if now - last >= _PROGRESS_THROTTLE or done == total:
+                last = now
+                self.app.call_from_thread(self._update_progress, done, total, token)
 
-        def _progress(done: int, total: int) -> None:
-            now = _time.monotonic()
-            if now - last[0] < _PROGRESS_THROTTLE and done != total:
-                return
-            last[0] = now
-            self.app.call_from_thread(self._update_progress, done, total, token)
-
-        self._set_acquire_stage(token, "preflight")
-        await asyncio.sleep(_PREFLIGHT_DELAY)
         try:
             if cancel.is_set():
                 await self._show_acquire_outcome(
@@ -1149,7 +1320,6 @@ class ImagingView(TablePane[ImagingOperation]):
                     1.0,
                 )
                 return
-            self._set_acquire_stage(token, "acquiring")
             operation = await asyncio.to_thread(
                 self._service.acquire,
                 operation_id,
@@ -1158,15 +1328,20 @@ class ImagingView(TablePane[ImagingOperation]):
                 allow_software_write_block=software_write_block,
                 attest_hardware_write_block=hardware_write_block,
                 no_write_blocker=no_write_blocker,
-                progress=_progress,
+                phase=_phase,
                 cancelled=cancel.is_set,
             )
         except ImagingInterruptedError:
+            message = (
+                "Stopped. Artifacts retained. Partial direct copies require a fresh capture."
+                if no_write_blocker
+                else "Stopped. Durable progress retained."
+            )
             await self._show_acquire_outcome(
                 token,
                 "cancelled",
-                "Acquisition stopped. Partial image kept for resume.",
-                "Acquisition stopped; partial image kept for resume.",
+                message,
+                message,
                 "warning",
                 1.0,
             )
@@ -1191,7 +1366,7 @@ class ImagingView(TablePane[ImagingOperation]):
         try:
             regions = bad_regions_from_payload(self._service.manifest_for(operation.id))
         except Exception:
-            return "Image byte-verified."
+            return "Readback matched. Damage record unavailable."
         if not regions:
             return "Image byte-verified."
         return f"Readback matched; {sum(region.length for region in regions)} bytes were unreadable and zero-filled."
@@ -1332,6 +1507,7 @@ class ImagingView(TablePane[ImagingOperation]):
             "imaging-reserve": self.action_reserve,
             "imaging-acquire": self.action_acquire,
             "imaging-acquire-physical": self.action_acquire_physical,
+            "imaging-acquire-direct": self.action_acquire_no_blocker,
             "imaging-verify": self.action_verify,
             "imaging-seal": self.action_seal,
             "imaging-unseal": self.action_unseal,

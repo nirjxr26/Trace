@@ -139,6 +139,7 @@ class BlockDeviceSource(_SourceBase):
         self._source = source
         self.sector_size = 512
         self._identity: tuple[int, int] | None = None
+        self._native: int | None = None
 
     def _open(self, offset: int) -> BinaryIO:
         fd: int | None = None
@@ -151,6 +152,7 @@ class BlockDeviceSource(_SourceBase):
             handle = os.fdopen(fd, "rb", buffering=0)
             fd = None
             self._identity = identity
+            self._native = native
             return handle
         except (OSError, ValueError, ImagingSourceChangedError) as exc:
             if fd is not None:
@@ -166,10 +168,16 @@ class BlockDeviceSource(_SourceBase):
         handle = self._handle
         if handle is None:
             return False
-        return self._identity_of(handle.fileno()) == self._identity
+        sector = self.sector_size
+        try:
+            self._validate_handle(handle.fileno(), self._native)
+            return self.sector_size == sector and self._identity_of(handle.fileno()) == self._identity
+        except (OSError, ValueError) as exc:
+            raise ImagingSourceChangedError("The physical source identity could not be confirmed.") from exc
 
     def _reset(self) -> None:
         self._identity = None
+        self._native = None
 
     def _open_read_only(self) -> tuple[int | None, int]:
         if os.name == "nt" and self.node.startswith("\\\\.\\"):
@@ -194,9 +202,11 @@ class BlockDeviceSource(_SourceBase):
 
     def _validate_handle(self, fd: int, native: int | None) -> None:
         if native is not None:
-            from trace_core.devices.win32 import handle_identity
+            from trace_core.devices.win32 import _is_writable, handle_identity
 
             serial, size, sector = handle_identity(native)
+            if self._source.protection == "READ_ONLY" and _is_writable(native) is not False:
+                raise ImagingSourceChangedError("The source no longer reports read-only protection.")
         else:
             info = os.fstat(fd)
             if self._expected is None or not os.path.samestat(info, self._expected):
@@ -208,13 +218,17 @@ class BlockDeviceSource(_SourceBase):
             if sys.platform != "linux" or not stat.S_ISBLK(info.st_mode):
                 raise ImagingSourceChangedError("Cannot establish the physical device identity.")
             dev = Path("/sys/dev/block") / f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
+            if self._source.protection == "READ_ONLY" and (dev / "ro").read_text().strip() != "1":
+                raise ImagingSourceChangedError("The source no longer reports read-only protection.")
             serial_path = dev / "device/serial"
             if not serial_path.is_file():
                 serial_path = dev / "serial"
             serial = serial_path.read_text(encoding="utf-8").strip()
             size = int((dev / "size").read_text()) * 512
             sector = int((dev / "queue/logical_block_size").read_text())
-        if not serial or serial != self._source.serial or size != self._source.size_bytes or sector <= 0:
+        if not serial or serial != self._source.serial or size != self._source.size_bytes:
+            raise ImagingSourceChangedError("The open device does not match the inspection.")
+        if sector not in (512, 1024, 2048, 4096) or size <= 0 or size % sector:
             raise ImagingSourceChangedError("The open device does not match the inspection.")
         self.sector_size = sector
 

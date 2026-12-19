@@ -163,7 +163,7 @@ def read_sysfs_ro(device_name: str) -> bool | None:
 def lsblk_json(*, cap: int = STDOUT_CAP) -> Any:
     """One `lsblk -J` call. Stdout is capped before parse [D21]."""
     raw = run_capped(
-        ["lsblk", "-J", "-o", "NAME,SIZE,MODEL,SERIAL,TRAN,ROTA,RO,WWN", "--bytes"],
+        ["lsblk", "-J", "-o", "NAME,SIZE,MODEL,SERIAL,TRAN,ROTA,WWN", "--bytes"],
         cap=cap,
         timeout_cause=UnknownCause.UNKNOWN_OTHER,
         malformed_cause=UnknownCause.LSBLK_MALFORMED,

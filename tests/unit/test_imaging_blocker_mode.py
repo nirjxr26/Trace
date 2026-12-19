@@ -23,6 +23,7 @@ from trace_core.imaging.domain import (
     ImagingSourceUnavailableError,
     ImagingState,
 )
+from trace_core.imaging.paths import start_details
 from trace_core.imaging.service import ImagingService, OperationPaths
 
 pytestmark = pytest.mark.unit
@@ -92,10 +93,10 @@ def test_no_blocker_conflicts_with_other_modes() -> None:
 
 
 def test_start_details_carry_blocker_mode_and_non_evidentiary_flag() -> None:
-    no_blocker = ImagingService._start_details(_os_source(), None, resumed=False)
+    no_blocker = start_details(_os_source(), None, resumed=False)
     assert no_blocker["blocker_mode"] == "NONE"
     assert no_blocker["non_evidentiary"] is True
-    hardware = ImagingService._start_details(_os_source(hardware=True), None, resumed=False)
+    hardware = start_details(_os_source(hardware=True), None, resumed=False)
     assert hardware["blocker_mode"] == "HARDWARE"
     assert hardware["non_evidentiary"] is False
 

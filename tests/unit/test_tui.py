@@ -19,9 +19,8 @@ from trace_core.tui.app import TraceApp
 pytestmark = [pytest.mark.unit, pytest.mark.anyio]
 
 
-@pytest.fixture
-def seeded_manager(session_manager: DatabaseSessionManager) -> DatabaseSessionManager:
-    """Two cases (one edited) in the shared in-memory database."""
+def _seed_cases(session_manager: DatabaseSessionManager) -> DatabaseSessionManager:
+    """Two cases (one edited) in the given database."""
     from trace_core.core.clock import reset_clock, set_clock
 
     set_clock(TickClock())
@@ -35,6 +34,16 @@ def seeded_manager(session_manager: DatabaseSessionManager) -> DatabaseSessionMa
         return session_manager
     finally:
         reset_clock()
+
+
+@pytest.fixture
+def seeded_manager(session_manager: DatabaseSessionManager) -> DatabaseSessionManager:
+    return _seed_cases(session_manager)
+
+
+@pytest.fixture
+def seeded_file_manager(file_session_manager: DatabaseSessionManager) -> DatabaseSessionManager:
+    return _seed_cases(file_session_manager)
 
 
 async def test_tui_pilot_flow(seeded_manager: DatabaseSessionManager) -> None:
@@ -696,7 +705,7 @@ def test_the_header_count_stays_within_the_table_width() -> None:
 
 
 async def test_the_anchor_command_verifies_a_file_and_reports_the_verdict(
-    seeded_manager: DatabaseSessionManager, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    seeded_file_manager: DatabaseSessionManager, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from textual.widgets import Input
 
@@ -705,14 +714,14 @@ async def test_the_anchor_command_verifies_a_file_and_reports_the_verdict(
     from trace_core.core.canonical import canonical_json
     from trace_core.tui.screens.audit import AuditView
 
-    svc = AuditService(seeded_manager)
+    svc = AuditService(seeded_file_manager)
     seq, chain = svc.head()
     envelope = {"last_seq": seq, "last_chain": chain}
     key_id, signature = sign_bytes(canonical_json(envelope))
     anchor = tmp_path / "anchor.json"
     anchor.write_text(json.dumps({**envelope, "key_id": key_id, "signature": signature}), encoding="utf-8")
 
-    app = TraceApp(seeded_manager)
+    app = TraceApp(seeded_file_manager)
     notices: list[tuple[str, dict]] = []
     async with app.run_test(size=(120, 32)) as pilot:
         monkeypatch.setattr(app, "notify", lambda message, **kwargs: notices.append((message, kwargs)))

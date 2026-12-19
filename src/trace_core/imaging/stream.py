@@ -22,7 +22,7 @@ class HashLike(Protocol):
 
 
 Progress = Callable[[int, int], None]
-ProgressWithDigest = Callable[[int, int, str], None]
+PhaseProgress = Callable[[str, int, int], None]
 Cancelled = Callable[[], bool]
 
 
@@ -37,32 +37,65 @@ def _read_chunk(source: RawSource, wanted: int) -> bytes:
     return chunk
 
 
-def _next_chunk(source: RawSource, wanted: int, offset: int, regions: list[ImagingBadRegion]) -> bytes:
+def check_cancelled(cancelled: Cancelled | None) -> None:
+    if cancelled is not None and cancelled():
+        raise ImagingInterruptedError("Acquisition cancelled; durable progress was preserved.")
+
+
+def _next_chunk(
+    source: RawSource,
+    wanted: int,
+    offset: int,
+    regions: list[ImagingBadRegion],
+    cancelled: Cancelled | None = None,
+) -> bytes | bytearray:
+    check_cancelled(cancelled)
     try:
         return _read_chunk(source, wanted)
     except ImagingMediaError:
         source.seek(offset)
     sector = int(getattr(source, "sector_size", 512))
-    if wanted > sector:
-        left = max(sector, (wanted // (2 * sector)) * sector)
-        first = _next_chunk(source, left, offset, regions)
-        if len(first) < left:
-            return first
-        return first + _next_chunk(source, wanted - left, offset + left, regions)
-    try:
-        return _read_chunk(source, wanted)
-    except ImagingMediaError as exc:
-        source.seek(offset + wanted)
-        cause = str(exc)[:512]
-        if regions and regions[-1].offset + regions[-1].length == offset and regions[-1].cause == cause:
-            previous = regions.pop()
-            regions.append(ImagingBadRegion(offset=previous.offset, length=previous.length + wanted, cause=cause))
-        else:
-            regions.append(ImagingBadRegion(offset=offset, length=wanted, cause=cause))
-        return bytes(wanted)
+    if sector <= 0:
+        raise ValueError("Invalid source sector size.")
+    output = bytearray(wanted)
+
+    def recover(start: int, size: int) -> int:
+        if size > sector:
+            left = max(sector, (size // (2 * sector)) * sector)
+            for position, length in ((start, left), (start + left, size - left)):
+                check_cancelled(cancelled)
+                try:
+                    data = _read_chunk(source, length)
+                except ImagingMediaError:
+                    source.seek(offset + position)
+                    count = recover(position, length)
+                else:
+                    output[position : position + len(data)] = data
+                    count = len(data)
+                if count != length:
+                    return position - start + count
+            return size
+        check_cancelled(cancelled)
+        try:
+            data = _read_chunk(source, size)
+        except ImagingMediaError as exc:
+            source.seek(offset + start + size)
+            cause = str(exc)[:512]
+            if regions and regions[-1].offset + regions[-1].length == offset + start and regions[-1].cause == cause:
+                previous = regions.pop()
+                regions.append(ImagingBadRegion(offset=previous.offset, length=previous.length + size, cause=cause))
+            else:
+                regions.append(ImagingBadRegion(offset=offset + start, length=size, cause=cause))
+            return size
+        output[start : start + len(data)] = data
+        return len(data)
+
+    count = recover(0, wanted)
+    del output[count:]
+    return output
 
 
-def _write_chunk(chunk: bytes, destination: BinaryIO, digest: HashLike) -> int:
+def _write_chunk(chunk: bytes | bytearray, destination: BinaryIO, digest: HashLike) -> int:
     view = memoryview(chunk)
     written_total = 0
     while written_total < len(view):
@@ -81,7 +114,6 @@ def copy_raw_with_regions(
     *,
     offset: int = 0,
     progress: Progress | None = None,
-    progress_with_digest: ProgressWithDigest | None = None,
     digest: HashLike | None = None,
     cancelled: Cancelled | None = None,
     regions: list[ImagingBadRegion] | None = None,
@@ -97,18 +129,27 @@ def copy_raw_with_regions(
     remaining = expected_bytes - offset
 
     while copied < remaining:
-        if cancelled is not None and cancelled():
-            raise ImagingInterruptedError("Acquisition cancelled; a resume checkpoint was written.")
         wanted = min(CHUNK_SIZE, remaining - copied)
         recovered: list[ImagingBadRegion] = []
-        chunk = _next_chunk(source, wanted, offset + copied, recovered)
-        bad_regions.extend(recovered)
+        chunk = _next_chunk(source, wanted, offset + copied, recovered, cancelled)
+        check_cancelled(cancelled)
         copied += _write_chunk(chunk, destination, hasher)
-        if progress_with_digest is not None:
-            progress_with_digest(offset + copied, expected_bytes, hasher.hexdigest())
+        bad_regions.extend(recovered)
         if progress is not None:
             progress(offset + copied, expected_bytes)
-    return copied, hasher.hexdigest(), tuple(bad_regions)
+    return copied, hasher.hexdigest(), merge_regions(bad_regions)
+
+
+def merge_regions(regions: list[ImagingBadRegion]) -> tuple[ImagingBadRegion, ...]:
+    merged: list[ImagingBadRegion] = []
+    for region in regions:
+        if merged and merged[-1].offset + merged[-1].length == region.offset and merged[-1].cause == region.cause:
+            previous = merged.pop()
+            region = ImagingBadRegion(
+                offset=previous.offset, length=previous.length + region.length, cause=region.cause
+            )
+        merged.append(region)
+    return tuple(merged)
 
 
 def copy_raw(source: RawSource, destination: BinaryIO, expected_bytes: int, **kwargs) -> tuple[int, str]:
@@ -117,7 +158,13 @@ def copy_raw(source: RawSource, destination: BinaryIO, expected_bytes: int, **kw
 
 
 def verify_raw_with_pieces(
-    image: BinaryIO, expected_bytes: int, expected_sha256: str, piece_size: int = PIECE_SIZE
+    image: BinaryIO,
+    expected_bytes: int,
+    expected_sha256: str,
+    piece_size: int = PIECE_SIZE,
+    *,
+    cancelled: Cancelled | None = None,
+    progress: Progress | None = None,
 ) -> tuple[bool, tuple[str, ...], str | None, int]:
     if expected_bytes < 0 or piece_size <= 0:
         raise ValueError("Byte count and piece size must be positive.")
@@ -128,6 +175,7 @@ def verify_raw_with_pieces(
     count = 0
     piece_count = 0
     while True:
+        check_cancelled(cancelled)
         chunk = image.read(piece_size - piece_count)
         if chunk is None:
             raise BlockingIOError(IMAGE_READ_FAILED)
@@ -139,6 +187,8 @@ def verify_raw_with_pieces(
         digest.update(chunk)
         piece.update(chunk)
         piece_count += len(chunk)
+        if progress is not None:
+            progress(count, expected_bytes)
         if piece_count == piece_size:
             pieces.append(piece.hexdigest())
             piece = hashlib.sha256()

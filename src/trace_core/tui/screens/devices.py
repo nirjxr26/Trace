@@ -5,7 +5,9 @@ REPL use, so the three surfaces cannot drift. Hardware strings are attacker-cont
 bytes, so every value reaching the terminal goes through `sanitize_terminal`.
 """
 
+import asyncio
 from collections.abc import Callable
+from typing import Any
 
 from rich.text import Text
 from textual.app import ComposeResult
@@ -34,7 +36,6 @@ DEVICE_SUMMARY_ID = "device-summary"
 TABLE_COLUMNS = (("Device", 15), ("Size", 9))
 MAX_PICKER_ROWS = 200
 POLL_SECONDS = 1.0
-_RECENT_IMAGING_LIMIT = 50
 _IMAGING_ROWS_SHOWN = 2
 _KIND_CYCLE = {"all": "file", "file": "os", "os": "all"}
 _KIND_LABELS = {"all": "All device types", "file": "Image-backed devices", "os": "Physical devices"}
@@ -98,6 +99,7 @@ class DevicesView(TablePane[DeviceInfoDto]):
         self._summary_widget: Static | None = None
         self._serials: dict[str, str] = {}
         self._history: list[ObservationDto] = []
+        self._busy: set[str] = set()
 
     def on_mount(self) -> None:
         super().on_mount()
@@ -186,13 +188,12 @@ class DevicesView(TablePane[DeviceInfoDto]):
     async def _scan(self, generation: int, kind: str, token: tuple[str, ...] | None, quiet: bool) -> None:
         import asyncio
 
-        from trace_core.devices.helpers import do_enumerate, do_observed_devices
+        from trace_core.devices.helpers import do_enumerate
 
         error: Exception | None = None
         devices: list[DeviceInfoDto] = []
         try:
-            observed = do_observed_devices(self._manager)
-            devices = await asyncio.to_thread(do_enumerate, self._manager, kind, observed=observed)
+            devices = await asyncio.to_thread(do_enumerate, self._manager, kind)
         except Exception as exc:  # boundary: a service failure becomes a toast, never a crash
             error = exc
         if generation != self._scan_generation or not self.is_attached:
@@ -342,13 +343,13 @@ class DevicesView(TablePane[DeviceInfoDto]):
     def _append_imaging(self, body: Text, node: str) -> None:
         from trace_core.imaging.service import ImagingService
 
+        inspection = self._inspected
+        serial = inspection.fingerprint.serial if inspection and inspection.device.node == node else None
         if node not in self._imaging_cache:
             try:
-                self._imaging_cache[node] = [
-                    op
-                    for op in ImagingService(self._manager).list_recent(_RECENT_IMAGING_LIMIT)
-                    if op.source_node == node
-                ]
+                self._imaging_cache[node] = ImagingService(self._manager).list_recent_for_node(
+                    node, _IMAGING_ROWS_SHOWN, serial=serial
+                )
             except Exception:
                 self._imaging_cache[node] = None
         operations = self._imaging_cache[node]
@@ -358,7 +359,9 @@ class DevicesView(TablePane[DeviceInfoDto]):
         if not operations:
             body.append("  No imaging operations recorded.\n", style="dim")
             return
-        for operation in operations[:_IMAGING_ROWS_SHOWN]:
+        if not serial:
+            body.append("  Node match only. Device identity is unconfirmed.\n", style="dim")
+        for operation in operations:
             state = state_label(operation.state.value)
             copied = format_bytes(operation.copied_bytes) if operation.copied_bytes is not None else "—"
             digest = (operation.acquisition_sha256 or "")[:12]
@@ -453,35 +456,63 @@ class DevicesView(TablePane[DeviceInfoDto]):
             lambda answer: then(bool(answer)) if answer else self.app.notify("Cancelled.", severity="warning"),
         )
 
+    def _run_device_action(self, key: str, work: Callable[[], Any], done: Callable[[Any], None]) -> None:
+        if key in self._busy:
+            self.app.notify("That device action is already running.", severity="warning")
+            return
+        self._busy.add(key)
+
+        async def run() -> None:
+            try:
+                result = await asyncio.to_thread(work)
+            except Exception as exc:  # boundary: a service failure becomes a toast, never a crash
+                notify_error(self.app, exc)
+            else:
+                done(result)
+            finally:
+                self._busy.discard(key)
+
+        self.run_worker(run(), name=key, group="device-actions")
+
     def _do_inspect(self, node: str, allow_real_hardware: bool) -> None:
         from trace_core.devices.helpers import do_inspect
 
-        def _run() -> str:
-            inspection = do_inspect(self._manager, node, allow_real_hardware=allow_real_hardware)
+        def _done(inspection: InspectionDto) -> None:
             self._inspected = inspection
             self._refresh_node(node)
-            return f"Recorded fingerprint for {sanitize_terminal(node)}."
+            self.app.notify(f"Recorded fingerprint for {sanitize_terminal(node)}.")
 
-        run_guarded(self, _run)
+        self._run_device_action(
+            f"inspect:{node}",
+            lambda: do_inspect(self._manager, node, allow_real_hardware=allow_real_hardware),
+            _done,
+        )
 
     def _do_check(self, node: str, allow_real_hardware: bool, acknowledge: bool = False) -> None:
         from trace_core.devices.helpers import do_check
 
-        def _run() -> str:
-            check = do_check(
-                self._manager,
-                node,
-                allow_real_hardware=allow_real_hardware,
-                acknowledge_unverified_source=acknowledge,
-            )
+        def _done(check: WpCheckDto) -> None:
             self._gate = check
             self._gate_node = node
             self._refresh_node(node)
             if acknowledge and check.verdict == WpVerdict.UNKNOWN:
-                return "Source is UNKNOWN - accepted unverified; the override is in the ledger."
-            return f"Write protection: {check.verdict.value}."
+                self.app.notify(
+                    "Source is UNKNOWN - accepted unverified; the override is in the ledger.",
+                    severity="warning",
+                )
+            else:
+                self.app.notify(f"Write protection: {check.verdict.value}.")
 
-        run_guarded(self, _run)
+        self._run_device_action(
+            f"check:{node}",
+            lambda: do_check(
+                self._manager,
+                node,
+                allow_real_hardware=allow_real_hardware,
+                acknowledge_unverified_source=acknowledge,
+            ),
+            _done,
+        )
 
     def action_acknowledge(self) -> None:
         node = self._require_node()
@@ -680,9 +711,12 @@ class DevicesView(TablePane[DeviceInfoDto]):
         from trace_core.core.database.session import db_manager
         from trace_core.devices.exporter import export_observations
 
-        def _export() -> str:
+        def _work() -> object:
             with (self._manager or db_manager).session() as session:
-                out = export_observations(session, path)
-            return f"Exported device observations to {out}."
+                return export_observations(session, path)
 
-        run_guarded(self, _export)
+        self._run_device_action(
+            f"export:{path}",
+            _work,
+            lambda out: self.app.notify(f"Exported device observations to {out}."),
+        )

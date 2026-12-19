@@ -104,6 +104,14 @@ def tests_never_touch_the_real_database() -> None:
 
 
 @pytest.fixture
+def file_session_manager(tmp_path: Path) -> DatabaseSessionManager:
+    """File-backed SQLite so worker threads and the UI thread share one database."""
+    mgr = DatabaseSessionManager(f"sqlite:///{(tmp_path / 'session.sqlite').as_posix()}")
+    mgr.init_schema()
+    return mgr
+
+
+@pytest.fixture
 def service(session_manager: DatabaseSessionManager) -> CaseService:
     """Provide an isolated CaseService instance wired to an in-memory database."""
     return CaseService(session_manager)

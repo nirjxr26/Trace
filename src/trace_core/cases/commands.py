@@ -125,22 +125,23 @@ def reserve_imaging(
 
 def _acquire_operation(operation_id: UUID, options: _AcquireOptions, force: bool) -> None:
     with capture_cli_errors("Imaging Acquisition Failed"):
+        if options.no_write_blocker:
+            console.print("[bold red]DIRECT · NOT EVIDENTIARY · Other software may change the drive.[/bold red]")
         if not force:
             _confirm_or_exit(f"Acquire {options.source}?", "Acquisition")
-        if options.no_write_blocker:
-            console.print("[bold red]NO WRITE BLOCKER · NOT EVIDENTIARY[/bold red]")
         import time
 
         from trace_core.devices.renderers import format_bytes
 
         last = [0.0]
 
-        def _progress(done: int, total: int) -> None:
+        def _progress(stage: str, done: int, total: int) -> None:
             now = time.monotonic()
-            if now - last[0] < 0.25:
+            if done not in (0, total) and now - last[0] < 0.25:
                 return
             last[0] = now
-            console.print(f"  [dim]{format_bytes(done)} / {format_bytes(total)}[/dim]")
+            counts = f"{format_bytes(done)} / {format_bytes(total)}" if total else ""
+            console.print(f"  [dim]{stage}: {counts}[/dim]")
 
         imaging = ImagingService()
         operation = imaging.acquire(
@@ -151,7 +152,7 @@ def _acquire_operation(operation_id: UUID, options: _AcquireOptions, force: bool
             allow_software_write_block=options.software_write_block,
             attest_hardware_write_block=options.hardware_write_block,
             no_write_blocker=options.no_write_blocker,
-            progress=_progress,
+            phase=_progress,
         )
         try:
             manifest = imaging.manifest_for(operation.id)
@@ -183,7 +184,7 @@ def acquire_imaging(
     no_write_blocker: bool = typer.Option(
         False,
         "--no-write-blocker",
-        help="Image without a write blocker; development and training only, NOT EVIDENTIARY",
+        help="Direct physical read; skips protection checks. Other software may change the drive. NOT EVIDENTIARY",
     ),
     force: bool = typer.Option(False, "--yes", "-y", help=SKIP_CONFIRM_HELP),
 ) -> None:

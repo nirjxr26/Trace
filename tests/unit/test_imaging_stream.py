@@ -24,6 +24,29 @@ def test_copy_raw_preserves_bytes_and_hash(size: int) -> None:
     assert digest == hashlib.sha256(data).hexdigest()
 
 
+def test_cancellation_stops_sector_recovery() -> None:
+    from trace_core.imaging.domain import ImagingInterruptedError, ImagingMediaError
+    from trace_core.imaging.stream import copy_raw_with_regions
+
+    class FailingSource:
+        sector_size = 512
+
+        def __init__(self) -> None:
+            self.reads = 0
+
+        def read(self, size: int) -> bytes:
+            self.reads += 1
+            raise ImagingMediaError("unreadable")
+
+        def seek(self, offset: int, /) -> int:
+            return offset
+
+    source = FailingSource()
+    with pytest.raises(ImagingInterruptedError):
+        copy_raw_with_regions(source, BytesIO(), 1024 * 1024, cancelled=lambda: source.reads >= 3)
+    assert source.reads == 3
+
+
 def test_copy_raw_rejects_premature_eof() -> None:
     with pytest.raises(EOFError, match="Source ended"):
         copy_raw(BytesIO(b"abc"), BytesIO(), 4)

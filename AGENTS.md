@@ -113,6 +113,10 @@ You MUST NOT:
 - Expose secrets/credentials in logs, errors, commits, config, or example files.
 - Log passwords, tokens, MFA secrets, API keys, or session identifiers.
 - Disable or bypass security controls, even temporarily or "for testing".
+  Owner-approved imaging policy: an explicit direct acquisition may read a writable
+  physical drive without probing or changing write protection. Trace must open it
+  read-only, exclude system and destination disks, and record it as non-evidentiary.
+  Protected acquisition remains the default and must never fall back to direct.
 - Trust client-side authorization.
 - Implement custom cryptography where a vetted library exists.
 - Build queries via string concatenation. Use parameterized queries only.

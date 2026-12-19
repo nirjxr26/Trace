@@ -13,7 +13,7 @@ from trace_core.audit.service import AuditService
 from trace_core.core.database.session import DatabaseSessionManager
 from trace_core.core.ui.renderers import sanitize_terminal
 from trace_core.core.ui.theme import THEME_TOKENS
-from trace_core.tui.actions import notify_error, run_guarded
+from trace_core.tui.actions import notify_error
 from trace_core.tui.design.text import format_enum_label, kv_row, section_head
 from trace_core.tui.design.widgets import ListDetailConfig, ListDetailPane, unknown_command
 from trace_core.tui.forms import RawModal, TextInputModal
@@ -321,6 +321,11 @@ class AuditView(TablePane[AuditEventSummaryDto]):
     def _anchor_verified(self, path: str | None) -> None:
         if not path:
             return
+        self.run_worker(self._anchor_worker(path), name="audit-anchor", group="audit-verify", exclusive=True)
+
+    async def _anchor_worker(self, path: str) -> None:
+        import asyncio
+
         from trace_core.audit.anchor import verify_against_anchor
         from trace_core.audit.helpers import enforce_verify_policy
 
@@ -331,7 +336,13 @@ class AuditView(TablePane[AuditEventSummaryDto]):
             enforce_verify_policy(res)
             return f"Ledger verified; tail matches {sanitize_terminal(path)}."
 
-        run_guarded(self, _run)
+        try:
+            message = await asyncio.to_thread(_run)
+        except Exception as exc:  # boundary: a service failure becomes a toast, never a crash
+            notify_error(self.app, exc)
+        else:
+            self.app.notify(message)
+            self.refresh_data()
 
     def action_scope(self) -> None:
         self.app.push_screen(TextInputModal("Scope to case (blank clears)", "2026-CR-0001"), self._scoped)

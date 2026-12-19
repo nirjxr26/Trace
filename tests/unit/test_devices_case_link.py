@@ -682,12 +682,35 @@ def test_export_case_filter_never_materialises_the_node_list(session_manager, de
     assert all("case_devices" in stmt for stmt in seen), f"the node list was fetched client-side first: {seen}"
 
 
-def test_a_linked_device_read_outage_is_stated_in_the_dossier(session_manager, case, monkeypatch) -> None:
+def test_the_device_dossier_scopes_the_observation_lookup(session_manager, case, monkeypatch, tmp_path) -> None:
+    from trace_core.devices import helpers as device_helpers
+    from trace_core.tui.screens.cases import CasesView
+
+    node = str(tmp_path / "disk-a.dd")
+    device_helpers.do_link(session_manager, node, case.number)
+    seen = []
+
+    def _observed(manager, nodes=None):  # type: ignore[no-untyped-def]
+        seen.append(nodes)
+        return {}
+
+    monkeypatch.setattr(device_helpers, "do_observed_devices", _observed)
+    view = CasesView.__new__(CasesView)
+    view._manager = session_manager
+    view._device_cache = {}
+    view._imaging_cache = {}
+    _render_meta(view, case)
+    assert seen == [{node}]
+
+
+def test_a_linked_device_read_outage_is_stated_in_the_dossier(session_manager, case, monkeypatch, tmp_path) -> None:
     from trace_core.core.errors import ApplicationError
     from trace_core.devices import helpers as device_helpers
     from trace_core.tui.screens.cases import CasesView
 
-    def _boom(manager):  # type: ignore[no-untyped-def]
+    device_helpers.do_link(session_manager, str(tmp_path / "disk-a.dd"), case.number)
+
+    def _boom(manager, nodes=None):  # type: ignore[no-untyped-def]
         raise ApplicationError("database unreachable")
 
     monkeypatch.setattr(device_helpers, "do_observed_devices", _boom)

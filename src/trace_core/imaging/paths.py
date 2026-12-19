@@ -74,6 +74,9 @@ def manifest_matches(payload: dict[str, object], operation: ImagingOperation, pi
             manifest.case_id == operation.case_id,
             manifest.case_number == operation.case_number,
             manifest.image_relpath == operation.image_relpath,
+            manifest.source.node == operation.source_node,
+            manifest.source.adapter == operation.source_adapter,
+            manifest.limitations == limitations(manifest.source),
             manifest.source.serial == operation.source_serial,
             manifest.source.kind == operation.source_kind,
             manifest.source.size_bytes == operation.source_size_bytes,
@@ -118,6 +121,8 @@ def bad_regions_from_payload(payload: dict[str, object]) -> tuple[ImagingBadRegi
 
 
 def evidence_class(source: ImagingSource) -> EvidenceClass:
+    if source.blocker_mode is BlockerMode.DIRECT:
+        return "DIRECT"
     if source.software_write_block is not None:
         return "SOFTWARE_ONLY"
     if source.kind is ImagingSourceKind.FILE:
@@ -144,7 +149,7 @@ def start_details(source: ImagingSource, paths: OperationPaths | None, *, resume
         "evidence_class": evidence_class(source),
         "hardware_write_block": source.hardware_write_block,
         "blocker_mode": source.blocker_mode.value,
-        "non_evidentiary": source.blocker_mode is BlockerMode.NONE,
+        "non_evidentiary": evidence_class(source) != "HARDWARE_WRITE_BLOCK",
         "software_write_block": (
             source.software_write_block.model_dump(mode="json") if source.software_write_block is not None else None
         ),
@@ -152,6 +157,10 @@ def start_details(source: ImagingSource, paths: OperationPaths | None, *, resume
 
 
 def limitations(source: ImagingSource) -> tuple[str, ...]:
+    if source.blocker_mode is BlockerMode.DIRECT:
+        return BASE_MANIFEST_LIMITATIONS + (
+            "DIRECT · NOT EVIDENTIARY. Protection was not checked. Other software may have changed the source.",
+        )
     software_block = source.software_write_block
     if software_block is not None:
         return BASE_MANIFEST_LIMITATIONS + (

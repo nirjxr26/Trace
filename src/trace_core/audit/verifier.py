@@ -176,7 +176,11 @@ def _row_mismatch(m: AuditEventModel, prev_chain: str) -> tuple[str, str, str] |
     return None
 
 
-def verify_rows(rows: Iterable[AuditEventModel], on_progress: Callable[[int], None] | None = None) -> VerifyResultDto:
+def verify_rows(
+    rows: Iterable[AuditEventModel],
+    on_progress: Callable[[int], None] | None = None,
+    on_row: Callable[[AuditEventModel], None] | None = None,
+) -> VerifyResultDto:
     """Recompute every link from stored payloads. Policy: hash/prev_chain mismatch =
     tamper (fail fast at first seq); missing seqs = gaps (warning — a middle delete
     already fails as prev_chain mismatch at the next row, while a pure tail delete
@@ -202,6 +206,8 @@ def verify_rows(rows: Iterable[AuditEventModel], on_progress: Callable[[int], No
         if mismatch is not None:
             mismatch_type, expected, actual = mismatch
             return _mismatch(m, idx, first_seq, last_seq, gaps, mismatch_type, expected, actual)  # type: ignore[arg-type]
+        if on_row is not None:
+            on_row(m)
         prev_chain = m.chain_hash
         prev_seq = m.seq
     if not has_rows:
